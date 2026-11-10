@@ -24,6 +24,23 @@ function sandboxError() {
   return error;
 }
 
+// The real location of the deepest part of `target` that exists. A link that points nowhere counts as outside
+// (nothing can be told about where a folder made through it would land).
+async function realpathOfDeepestExisting(target) {
+  let current = target;
+  for (;;) {
+    try {
+      return await fs.realpath(current);
+    } catch (error) {
+      if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
+      if (await fs.lstat(current).then(() => true, () => false)) throw sandboxError();
+      const parent = path.dirname(current);
+      if (parent === current) throw error;
+      current = parent;
+    }
+  }
+}
+
 // v1 folder policy: the run's cwd is always inside the workspace sandbox.
 // Defaults to <sandbox>/runs-work/<agentId>; an explicit folder must resolve
 // (via realpath, so a symlink can't escape either) inside the same sandbox.
@@ -46,6 +63,12 @@ export async function resolveRunCwd(agentId, folder) {
   const relative = path.relative(sandboxRoot, candidate);
   if (relative.startsWith("..") || path.isAbsolute(relative)) throw sandboxError();
 
+  // Nothing may be created outside the Workspace, not even through a link inside it: the deepest part of the path that
+  // already exists is resolved first, and only a place inside the sandbox may be built on.
+  const existing = await realpathOfDeepestExisting(candidate);
+  const existingRelative = path.relative(sandboxRoot, existing);
+  if (existingRelative.startsWith("..") || path.isAbsolute(existingRelative)) throw sandboxError();
+
   await fs.mkdir(candidate, { recursive: true });
   const real = await fs.realpath(candidate);
   const realRelative = path.relative(sandboxRoot, real);
@@ -67,10 +90,14 @@ export async function makeRunDir(agentId) {
   return dir;
 }
 
-function validatePrompt(body) {
-  const prompt = String(body?.prompt ?? "");
+function cleanPrompt(value) {
+  const prompt = String(value ?? "");
   if (!prompt.trim() || prompt.length > MAX_PROMPT_LENGTH) return null;
   return prompt;
+}
+
+function validatePrompt(body) {
+  return cleanPrompt(body?.prompt);
 }
 
 // Only a boolean allowEdits is ever read; any other key in body.options
@@ -148,6 +175,76 @@ function mapStartRunError(error, res, next) {
     return;
   }
   next(error);
+}
+
+// The one place a coding-agent run is started from a request: the Run dialog's route below and the
+// connected-apps endpoint (server/runtime/mcp/server.js) both call it, so a run started either way
+// passes exactly the same checks, in the same order: gate, prompt, folder, brain, command line, run cap.
+// It answers { ok: true, run } or { ok: false, status, error, message?, body } (`body` is the exact JSON
+// the route sends) and never throws for a refusal; unexpected errors still throw.
+//   origin       "mcp" is written on the run's metadata (the run manager drops any other value)
+//   autoContinue false skips "continue automatically after a plan limit": that can move a run to a paid
+//                brain, so a run started by another app never does it by itself
+//   brainChoice  the one-run brain choice ({ mode, model }); undefined means the saved setting
+//   allowPaidBrain false refuses a run whose brain (the saved one) is OpenRouter, so another app can never spend money
+//   options.readOnlyLock true (only ever set by server code; validateOptions never copies it from a request) locks a
+//                Claude Code run to read-only, see agents/claude.js
+export async function startAgentRun({ adapter, prompt: rawPrompt, folder, options: given = {}, brainChoice, origin, autoContinue = true, allowPaidBrain = true }) {
+  const refuse = (status, body) => ({ ok: false, status, error: body.error, ...(body.message ? { message: body.message } : {}), body });
+  if (!(await isExecutionEnabled())) return refuse(403, { error: "execution_gate_off" });
+  const prompt = cleanPrompt(rawPrompt);
+  if (!prompt) return refuse(400, { ok: false, error: "prompt must be a non-empty string of at most 20000 characters" });
+  let cwd;
+  try {
+    cwd = await resolveRunCwd(adapter.id, folder);
+  } catch (error) {
+    if (error.code === "folder_outside_sandbox") return refuse(403, { error: "folder_outside_sandbox" });
+    throw error;
+  }
+  const detected = await adapter.detect();
+  // A copy, because the brain is added to it below.
+  const options = { ...given };
+  try {
+    const brain = await resolveBrainForRun(adapter.id, brainChoice, { prepare: true });
+    if (brain) options.brain = brain;
+  } catch (error) {
+    const mapped = builderErrorResponse(error);
+    if (mapped) return refuse(mapped.status, mapped.body);
+    throw error;
+  }
+  if (!allowPaidBrain && options.brain?.mode === "openrouter") {
+    return refuse(403, {
+      error: "paid_brain_not_allowed",
+      message: "Runs from a connected app only use your plan or a model on this computer. This agent is set to OpenRouter on its Agents page."
+    });
+  }
+  const runDir = await makeRunDir(adapter.id);
+  let plan;
+  try {
+    plan = await adapter.buildRun({ prompt, cwd, detected, runDir, options });
+  } catch (error) {
+    await fs.rm(runDir, { recursive: true, force: true }).catch(() => {});
+    if (error?.code === "allow_edits_not_supported" || error?.code === "read_only_lock_not_supported") {
+      return refuse(400, { error: error.code, message: error.message });
+    }
+    const mapped = builderErrorResponse(error);
+    if (mapped) return refuse(mapped.status, mapped.body);
+    throw error;
+  }
+  try {
+    const planned = withTaskLine(plan, prompt);
+    const run = await getRunManager().startRun(origin ? { ...planned, meta: { ...(planned.meta || {}), origin } } : planned);
+    // A Claude Code / Codex / Cursor run that ends at a plan limit may be
+    // continued by itself, if the person set "continue automatically".
+    if (autoContinue && BUILDER_IDS.has(adapter.id)) watchForLimit(run.id, continueDeps());
+    return { ok: true, run };
+  } catch (error) {
+    // Nothing started, so drop the private folder (and any settings file in it).
+    await fs.rm(runDir, { recursive: true, force: true }).catch(() => {});
+    if (error?.code === "too_many_runs") return refuse(429, { error: "too_many_runs" });
+    if (error?.code === "blocked_flag") return refuse(400, { error: "blocked_flag" });
+    throw error;
+  }
 }
 
 export function createAgentsRouter() {
@@ -243,7 +340,8 @@ export function createAgentsRouter() {
 
   router.post("/:id/runs", requireAdapter, async (req, res, next) => {
     try {
-      const adapter = req.adapter;
+      // The gate is read before the confirm check so a closed gate still answers 403 first.
+      // startAgentRun() reads it again; one more small read costs nothing.
       if (!(await isExecutionEnabled())) {
         res.status(403).json({ error: "execution_gate_off" });
         return;
@@ -252,48 +350,18 @@ export function createAgentsRouter() {
         res.status(400).json({ ok: false, error: "confirm must be true" });
         return;
       }
-      const prompt = validatePrompt(req.body);
-      if (!prompt) {
-        res.status(400).json({ ok: false, error: "prompt must be a non-empty string of at most 20000 characters" });
+      const result = await startAgentRun({
+        adapter: req.adapter,
+        prompt: req.body?.prompt,
+        folder: req.body?.folder,
+        options: validateOptions(req.body),
+        brainChoice: req.body?.options?.brain
+      });
+      if (!result.ok) {
+        res.status(result.status).json(result.body);
         return;
       }
-      let cwd;
-      try {
-        cwd = await resolveRunCwd(adapter.id, req.body?.folder);
-      } catch (error) {
-        if (error.code === "folder_outside_sandbox") {
-          res.status(403).json({ error: "folder_outside_sandbox" });
-          return;
-        }
-        throw error;
-      }
-      const detected = await adapter.detect();
-      const options = validateOptions(req.body);
-      if (!(await resolveBrain(adapter.id, req.body, options, res, { prepare: true }))) return;
-      const runDir = await makeRunDir(adapter.id);
-      let plan;
-      try {
-        plan = await adapter.buildRun({ prompt, cwd, detected, runDir, options });
-      } catch (error) {
-        await fs.rm(runDir, { recursive: true, force: true }).catch(() => {});
-        if (error?.code === "allow_edits_not_supported") {
-          res.status(400).json({ error: error.code, message: error.message });
-          return;
-        }
-        if (sendBuilderError(error, res)) return;
-        throw error;
-      }
-      try {
-        const run = await getRunManager().startRun(withTaskLine(plan, prompt));
-        // A Claude Code / Codex / Cursor run that ends at a plan limit may be
-        // continued by itself, if the person set "continue automatically".
-        if (BUILDER_IDS.has(adapter.id)) watchForLimit(run.id, continueDeps());
-        res.json(run);
-      } catch (error) {
-        // Nothing started, so drop the private folder (and any settings file in it).
-        await fs.rm(runDir, { recursive: true, force: true }).catch(() => {});
-        mapStartRunError(error, res, next);
-      }
+      res.json(result.run);
     } catch (error) {
       next(error);
     }

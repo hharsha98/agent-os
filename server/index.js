@@ -195,6 +195,8 @@ import { createSecretsRouter } from "./runtime/secrets/routes.js";
 import { createOpenRouterCallbackHandler, createOpenRouterStartHandler } from "./runtime/setup/openrouter-oauth.js";
 import { setServerPort } from "./runtime/server-info.js";
 import { createHooksRouter } from "./runtime/sessions/hooks.js";
+import { createMcpAccessRouter } from "./runtime/mcp/routes.js";
+import { createMcpRouter } from "./runtime/mcp/server.js";
 import { createClaudeAgentsPoller } from "./runtime/sessions/claude-agents-poll.js";
 import { getSessionManager } from "./runtime/sessions/manager.js";
 import { createOpenclawApprovals } from "./runtime/sessions/openclaw-approvals.js";
@@ -265,6 +267,13 @@ app.use(securityHeadersMiddleware());
 // before any work (H5). The Host allowlist and the Origin check above still
 // run first, and outside local mode every /hooks address answers 403.
 app.use("/hooks", createHooksRouter({ manager: getSessionManager() }));
+// "Connected apps (MCP)" (server/runtime/mcp/server.js): another app on this computer, such as LoopBay, calls
+// /mcp, not a browser, so it has no session cookie and sits outside the cookie-gated /api/ prefix. Instead EVERY
+// request (any method) needs the key the person made on the Safety page, as "Authorization: Bearer <key>", or it
+// answers 401. It comes before the 2 MB JSON parser because the router reads its own body (at most 1 MB). The
+// Host allow-list and the Origin check above still run first, so a web page from another origin is refused
+// before the key is even looked at, and outside local mode every /mcp address answers 404.
+app.use("/mcp", createMcpRouter());
 app.use(express.json({ limit: "2mb" }));
 // Local-mode only: every /api and /oauth request needs
 // the session cookie or the x-agent-os-token header. Demo and public mode
@@ -1079,6 +1088,8 @@ const sessionManager = getSessionManager();
 // person's click (POST /api/sessions/approvals/resolve).
 const openclawApprovals = createOpenclawApprovals({ manager: sessionManager });
 registerShutdownTask("openclaw-approvals", () => openclawApprovals.stop());
+// The Safety page's controls for the key and the start switch: cookie-gated like every /api address.
+app.use("/api/mcp-access", requireLocalMode, createMcpAccessRouter({ getPort: () => port }));
 app.use("/api/sessions", requireLocalMode, createSessionsRouter({ manager: sessionManager, approvals: openclawApprovals }));
 app.use("/api/recordings", requireLocalMode, createRecordingsRouter({ manager: sessionManager }));
 // Agent updates (SP5): which agents have a newer version, and the one service that updates them (a Setup

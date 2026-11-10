@@ -168,6 +168,24 @@ Three levels. A fresh install starts at level 0. [More on this below](#safety-by
 
 The Safeguards table words each row by the mode that is on, for example "OpenClaw asks before risky commands" when OpenClaw is on `auto`. When a session would use another Hermes or OpenClaw profile than the one the Agents page reads, that page says so and the Safety row shows its status as unknown instead of repeating a setting the session does not use.
 
+### Connect from LoopBay (MCP)
+
+Another app on your computer can look at your agents and start small, read-only Claude Code runs through Agent OS. LoopBay is the first one tried, but any MCP client (a standard way for apps to talk to AI tools) that can send one header will work.
+
+For now this runs only from source on this branch: start Agent OS with `npm start`, and its address is `http://127.0.0.1:8090/mcp`.
+
+1. In Agent OS, open Safety, then Connected apps (MCP), and press Create key. Copy the header value (it starts with `Bearer`). It is shown only once.
+2. In LoopBay, open Plugins, then Custom MCP server. Set Address to that URL, Header name to `Authorization`, and Header value to the `Bearer ...` text you copied. Untick "Read tools only" if LoopBay should be able to start runs.
+3. To let it start runs, turn on "Let connected apps start runs" in Agent OS. It is off by default, and starting also needs level 1 (Run agents). At level 0 every start is refused.
+
+The desktop app picks a new port each time it starts, so for now use `npm start` (port 8090), where the address stays the same.
+
+It can list your agents, show the safety level, and start, read and stop runs started from a connected app. Only Claude Code can be started this way (Codex and Cursor can't yet be locked down as tightly), and at most 2 such runs go at once. A run is limited to Claude Code's reading tools (Read, Glob, Grep), with editing, shell and web tools also denied and your own MCP servers not loaded; a Claude Code too old for any of that is refused. It cannot start Hermes or OpenClaw, see your other runs, change the safety level, or open terminals. Replacing or revoking the key stops the other app at once.
+
+Reading, honestly: a run can read the files in its Workspace folder, and other files only if your own Claude Code settings allow it. What it prints goes back to the other app, so connect only apps you trust.
+
+Money: it never uses an OpenRouter brain. Runs on your plan count against your plan's limits.
+
 ### What each agent runs with
 
 This is what Agent OS passes when you start a **run** from the Runs page (checked in `server/runtime/agents/`). A session is different: it is the agent's own terminal, and the agent asks its own permissions inside your folder, as it does in Terminal.

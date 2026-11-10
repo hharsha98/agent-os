@@ -21,6 +21,7 @@ import type { ExecutionGateStatus } from "../types";
 import Banner from "../ui/components/Banner";
 import PageHeader from "../ui/components/PageHeader";
 import SafetyApprovals from "../ui/components/SafetyApprovals";
+import SafetyConnectedApps from "../ui/components/SafetyConnectedApps";
 import SafetyLevels from "../ui/components/SafetyLevels";
 import SafetySafeguards from "../ui/components/SafetySafeguards";
 import SafetyStopInfo from "../ui/components/SafetyStopInfo";
@@ -449,6 +450,7 @@ export default function SafetyPage() {
         changing={pending === "look-only" ? 0 : pending === "run-agents" ? 1 : null}
         onPick={pickLevel}
       />
+      <SafetyConnectedApps />
       <SafetySafeguards
         hermes={hermes.detail}
         openclaw={openclaw.detail}

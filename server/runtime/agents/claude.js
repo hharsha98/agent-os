@@ -48,6 +48,10 @@ async function detectFeatures(binPath) {
     verbose: /--verbose\b/.test(text),
     permissionMode: /--permission-mode\b/.test(text),
     addDir: /--add-dir\b/.test(text),
+    // Only needed for a read-only locked run (options.readOnlyLock): deny rules beat the person's own allow rules.
+    tools: /(^|\s)--tools\b/.test(text),
+    disallowedTools: /--disallowed-?tools\b/i.test(text),
+    strictMcpConfig: /--strict-mcp-config\b/.test(text),
     // Only needed for a run on OpenRouter/Local, or one continued after a limit.
     settings: /--settings\b/.test(text),
     model: /--model\b/.test(text),
@@ -137,8 +141,28 @@ async function buildRun({ prompt, cwd, detected, runDir, options = {} }) {
 
   const modes = features.permissionModes || [];
   let mode = modes.includes("dontAsk") ? "dontAsk" : null;
-  if (options.allowEdits === true && modes.includes("acceptEdits")) mode = "acceptEdits";
+  // options.readOnlyLock is set only by server code (the connected-apps start path), never from a request body.
+  // The lock is an ALLOW-list with every part required: only the reading tools exist for the run (--tools), the
+  // editing, shell and web tools are also denied (deny rules win over the person's own allow rules, which dontAsk
+  // alone still honours), and the person's own MCP servers are not loaded. If this Claude Code lacks any one of the
+  // parts the run is refused, before anything is written: a half lock would only look safe.
+  const locked = options.readOnlyLock === true;
+  if (locked && !(features.tools && features.disallowedTools && features.strictMcpConfig && features.permissionMode && modes.includes("dontAsk"))) {
+    const error = new Error("This version of Claude Code can't be locked to read-only. Update Claude Code, then try again.");
+    error.code = "read_only_lock_not_supported";
+    throw error;
+  }
+  if (options.allowEdits === true && !locked && modes.includes("acceptEdits")) mode = "acceptEdits";
   if (mode && features.permissionMode) args.push("--permission-mode", mode);
+
+  if (locked) {
+    // These and --add-dir take lists, so they go before it; the task itself arrives on stdin.
+    args.push(
+      "--tools", "Read,Glob,Grep",
+      "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,Monitor,EnterWorktree,ExitWorktree,PowerShell,WebFetch,WebSearch",
+      "--strict-mcp-config"
+    );
+  }
 
   if (features.addDir) args.push("--add-dir", cwd);
 

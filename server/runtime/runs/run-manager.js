@@ -29,8 +29,11 @@ export const TERMINAL_RUN_STATUSES = new Set(["succeeded", "failed", "stopped", 
 // was missed (a run owned by another process never sends one to us at all).
 const WAIT_POLL_MS = 500;
 // What a plan may put on its run's metadata (plan.meta): which brain paid for
-// it, the task it was given, and which run it continues. Nothing else is copied.
-const PLAN_META_KEYS = ["brain", "task", "continuedFrom"];
+// it, the task it was given, which run it continues, and (only the exact word "mcp") that a connected app
+// started it. Nothing else is copied.
+const PLAN_META_KEYS = ["brain", "task", "continuedFrom", "origin"];
+// The only origin a plan may record: a run started by a connected app (server/runtime/mcp/server.js).
+const ALLOWED_ORIGINS = new Set(["mcp"]);
 // What annotateRun() may change on a finished run.
 const ANNOTATE_KEYS = ["continuedBy"];
 
@@ -374,6 +377,7 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
     // plan.meta: the few things an adapter may record on its run (see PLAN_META_KEYS).
     if (plan.meta && typeof plan.meta === "object") {
       for (const key of PLAN_META_KEYS) {
+        if (key === "origin" && !ALLOWED_ORIGINS.has(plan.meta[key])) continue;
         if (plan.meta[key] !== undefined) meta[key] = plan.meta[key];
       }
     }

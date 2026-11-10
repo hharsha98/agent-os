@@ -1,9 +1,14 @@
 // Read-only + stream + stop HTTP surface for runs. There is deliberately no
-// POST route that starts a run from a request: only server-side adapters call
-// manager.startRun(plan) directly with a plan built from fixed recipes. The one
-// exception is continuing a run that stopped at a plan limit (below): it takes
-// no command or task from the request, only a choice among options the server
-// itself worked out from the finished run.
+// POST route here that starts a run from a request: only server-side adapters call
+// manager.startRun(plan) directly with a plan built from fixed recipes. Two
+// exceptions, both narrow:
+//   1. continuing a run that stopped at a plan limit (below): it takes no command
+//      or task from the request, only a choice among options the server itself
+//      worked out from the finished run;
+//   2. the connected-apps endpoint (server/runtime/mcp/server.js): an app that holds
+//      the person's key may start read-only runs of Claude Code, Codex or Cursor
+//      (no edits, no brain choice, no automatic continue) when the person has
+//      switched that on and the safety level allows runs. See SECURITY.md.
 import express from "express";
 import { continueDeps } from "../agents/routes.js";
 import { continueOptions, continueRun } from "../builders/continue.js";

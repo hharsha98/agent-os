@@ -50,6 +50,7 @@ async function detectFeatures(binPath) {
     addDir: /--add-dir\b/.test(text),
     // Only needed for a read-only locked run (options.readOnlyLock): deny rules beat the person's own allow rules.
     tools: /(^|\s)--tools\b/.test(text),
+    settingSources: /--setting-sources\b/.test(text),
     disallowedTools: /--disallowed-?tools\b/i.test(text),
     strictMcpConfig: /--strict-mcp-config\b/.test(text),
     // Only needed for a run on OpenRouter/Local, or one continued after a limit.
@@ -147,7 +148,7 @@ async function buildRun({ prompt, cwd, detected, runDir, options = {} }) {
   // alone still honours), and the person's own MCP servers are not loaded. If this Claude Code lacks any one of the
   // parts the run is refused, before anything is written: a half lock would only look safe.
   const locked = options.readOnlyLock === true;
-  if (locked && !(features.tools && features.disallowedTools && features.strictMcpConfig && features.permissionMode && modes.includes("dontAsk"))) {
+  if (locked && !(features.tools && features.disallowedTools && features.strictMcpConfig && features.settingSources && features.permissionMode && modes.includes("dontAsk"))) {
     const error = new Error("This version of Claude Code can't be locked to read-only. Update Claude Code, then try again.");
     error.code = "read_only_lock_not_supported";
     throw error;
@@ -160,7 +161,10 @@ async function buildRun({ prompt, cwd, detected, runDir, options = {} }) {
     args.push(
       "--tools", "Read,Glob,Grep",
       "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,Monitor,EnterWorktree,ExitWorktree,PowerShell,WebFetch,WebSearch",
-      "--strict-mcp-config"
+      "--strict-mcp-config",
+      // The run starts INSIDE the named folder, and Claude Code would load that folder's own settings (hooks run
+      // commands!) and .mcp.json from there. Only the person's own settings may load.
+      "--setting-sources", "user"
     );
   }
 
@@ -208,7 +212,9 @@ async function buildRun({ prompt, cwd, detected, runDir, options = {} }) {
     title: `Claude Code (${transport} transport${where})`,
     command: detected.path,
     args,
-    cwd: runDir,
+    // A locked run (connected apps) starts in the folder it named, so it looks there first; runDir stays the
+    // private folder for the run's own files. Every other run starts in runDir, as always.
+    cwd: locked ? cwd : runDir,
     stdin: prompt,
     timeoutMs: RUN_TIMEOUT_MS,
     ...runRecord({ prompt, cwd, brain, options }),

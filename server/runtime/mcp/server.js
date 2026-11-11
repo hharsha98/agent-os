@@ -69,10 +69,14 @@ const TOOLS = [
   },
   {
     name: "get_run",
-    description: "Show one run started from a connected app: its status and the last 40 lines of its output.",
+    description:
+      "Show one run started from a connected app: its status, how long it has run and, once it is finished, the agent's answer. Set includeLog to true to also get the last 40 lines of its raw output.",
     inputSchema: {
       type: "object",
-      properties: { runId: { type: "string", description: "The run's id, as given by start_run or list_runs." } },
+      properties: {
+        runId: { type: "string", description: "The run's id, as given by start_run or list_runs." },
+        includeLog: { type: "boolean", description: "Also return the last 40 lines of the raw output. Default false." }
+      },
       required: ["runId"],
       additionalProperties: false
     },
@@ -194,19 +198,72 @@ async function listRuns(manager) {
   return toolResult(runs.length ? "Runs started from a connected app, newest first." : "No runs have been started from a connected app yet.", { runs });
 }
 
+function cut(text, max) {
+  const clean = String(text).trim();
+  return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean;
+}
+
+function elapsedSeconds(meta) {
+  const start = Date.parse(meta.startedAt || meta.createdAt || "");
+  if (Number.isNaN(start)) return 0;
+  const end = meta.endedAt ? Date.parse(meta.endedAt) : Date.now();
+  return Math.max(0, Math.floor(((Number.isNaN(end) ? Date.now() : end) - start) / 1000));
+}
+
+// A run's answer: what Claude Code's final "result" says, or (if it ended without one) the text it wrote along the
+// way. Never the raw line, setup, usage or system events: those are the agent's plumbing, not an answer.
+function answerOf(events) {
+  const results = events.filter((event) => event?.type === "result" && typeof event.text === "string" && event.text.trim());
+  const text = results.length
+    ? results[results.length - 1].text
+    : events
+        .filter((event) => event?.type === "text" && typeof event.text === "string" && event.text.trim())
+        .map((event) => event.text)
+        .join("\n\n");
+  if (!text.trim()) return null;
+  return text.length > OUTPUT_CHARS ? text.slice(text.length - OUTPUT_CHARS) : text;
+}
+
 async function getRun(manager, args) {
+  if (args.includeLog !== undefined && typeof args.includeLog !== "boolean") {
+    return refusal("includeLog must be true or false.", "invalid_include_log");
+  }
   const meta = await ownRun(manager, args.runId);
   if (!meta) return refusal(NO_SUCH_RUN);
   const events = await manager.readEvents(meta.id, 0);
+  const active = meta.status === "queued" || meta.status === "running";
+  const seconds = elapsedSeconds(meta);
+  const answer = active ? null : answerOf(events);
+  const activity = active
+    ? events
+        .filter((event) => (event?.type === "tool" || event?.type === "text") && typeof event.text === "string" && event.text.trim())
+        .slice(-3)
+        .map((event) => cut(event.text, 200))
+    : [];
+  const error = meta.error ? String(meta.error).slice(0, 300) : "";
   const run = {
     ...runSummary(meta),
-    ...(meta.exitCode !== null && meta.exitCode !== undefined ? { exitCode: meta.exitCode } : {}),
-    ...(meta.signal ? { signal: meta.signal } : {}),
+    elapsedSeconds: seconds,
+    answer,
+    activity,
+    ...(meta.nearLimit === true ? { nearLimit: true } : {}),
     ...(meta.limit ? { limit: meta.limit } : {}),
-    ...(meta.error ? { error: String(meta.error).slice(0, 300) } : {}),
-    output: lastOutputLines(events)
+    ...(meta.exitCode !== null && meta.exitCode !== undefined ? { exitCode: meta.exitCode } : {}),
+    ...(error ? { error } : {}),
+    ...(args.includeLog === true ? { log: lastOutputLines(events) } : {})
   };
-  return toolResult(`Run ${meta.id} is ${meta.status}.`, run);
+  let sentence;
+  if (active) {
+    sentence =
+      `Run ${meta.id} is running (${seconds} s so far). No answer yet.` +
+      (activity.length ? ` Latest: ${cut(activity[activity.length - 1].replace(/\s+/g, " "), 120)}.` : "") +
+      (meta.nearLimit === true ? " Claude Code says your plan is near its limit, so this may be slow or pause." : "");
+  } else if (meta.status === "succeeded") {
+    sentence = answer === null ? `Run ${meta.id} finished after ${seconds} s without an answer.` : `Run ${meta.id} finished after ${seconds} s. Its answer is below.`;
+  } else {
+    sentence = `Run ${meta.id} ${meta.status} after ${seconds} s.${error ? ` ${error.replace(/\s+/g, " ")}` : ""}`;
+  }
+  return toolResult(sentence, run);
 }
 
 // What a refused start says, in words the person can act on.

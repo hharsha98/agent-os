@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import express from "express";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -61,6 +61,7 @@ if (args.length === 1 && args[0] === "--help") {
     ...(flag(".fake-no-tools") ? [] : ["  --tools <tools...>           Specify the list of available tools from the built-in set."]),
     ...(flag(".fake-no-deny") ? [] : ["  --disallowedTools, --disallowed-tools <tools...>  Comma or space-separated list of tool names to deny"]),
     ...(flag(".fake-no-strict") ? [] : ["  --strict-mcp-config          Only use MCP servers from --mcp-config, ignoring all other MCP configurations"]),
+    ...(flag(".fake-no-sources") ? [] : ["  --setting-sources <sources>  Comma-separated list of setting sources to load (user, project, local)."]),
     "  --permission-mode <mode>     (choices: \"acceptEdits\", \"auto\", \"bypassPermissions\", \"manual\", \"dontAsk\", \"plan\")",
     "Commands:",
     "  auth                         Manage authentication"
@@ -73,10 +74,13 @@ try { stdin = readFileSync(0, "utf8"); } catch {}
 appendFileSync(path.join(home, ".fake-claude-record.jsonl"), JSON.stringify({ argv: args, cwd: process.cwd(), stdin: stdin.slice(0, 200) }) + "\n");
 out({ type: "system", subtype: "init", model: "claude-test", session_id: "sess-fake-0001" });
 out({ type: "assistant", message: { content: [{ type: "text", text: "Working on: " + stdin.trim().slice(0, 60) }] } });
+// A real-looking stream: a tool call inside an assistant message that carries an id and usage, and a rate-limit warning.
+if (flag(".fake-real")) out({ type: "assistant", message: { id: "msg_01ABCDEFGH", model: "claude-test", content: [{ type: "tool_use", id: "toolu_01XYZ", name: "Read", input: { file_path: "README.md" } }], usage: { input_tokens: 5, output_tokens: 2 } } });
+if (flag(".fake-warn")) out({ type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", resetsAt: 1791000000, rateLimitType: "five_hour" } });
 if (flag(".fake-noisy")) for (let i = 1; i <= 100; i += 1) out({ type: "assistant", message: { content: [{ type: "text", text: "noise line " + i }] } });
 if (flag(".fake-big")) for (let i = 1; i <= 6; i += 1) out({ type: "assistant", message: { content: [{ type: "text", text: String(i).repeat(3000) }] } });
 if (flag(".fake-hold")) { for (let i = 0; i < 600 && !flag(".fake-release"); i += 1) await sleep(100); }
-out({ type: "result", is_error: false, num_turns: 1, result: "done", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
+out({ type: "result", is_error: false, num_turns: 1, result: flag(".fake-real") ? "The app says <b>x</b> & more" : "done", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
 `;
 
 // Small fakes of Codex and Cursor's agent: they only answer the questions detection asks and record the command line
@@ -596,9 +600,14 @@ test("a started run is marked mcp, cannot edit, and never arms the automatic con
         "--permission-mode", "dontAsk",
         "--tools", "Read,Glob,Grep",
         "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,Monitor,EnterWorktree,ExitWorktree,PowerShell,WebFetch,WebSearch",
-        "--strict-mcp-config"
+        "--strict-mcp-config",
+        "--setting-sources", "user"
       ]);
       assert.equal(record.argv.at(-2), "--add-dir");
+      // The run starts IN the folder it named, not in its private run folder.
+      const folder = await realpath(path.join(s.agentOsHome, "workspace", "projects", "demo"));
+      assert.equal(record.cwd, folder);
+      assert.equal(finished.cwd, folder);
       assert.equal(record.argv.some((a) => a.includes("list the files")), false, "the task goes through stdin, not the command line");
 
       // The same run started the normal way (the Run dialog's route) IS watched, so the counter above means something.
@@ -607,8 +616,10 @@ test("a started run is marked mcp, cannot edit, and never arms the automatic con
       await s.finish(viaRoute.body.id);
       assert.equal(waits, 1);
       // The normal route's command line is what it always was: no lock flags.
-      const routeArgv = (await s.records())[1].argv;
-      for (const flagName of ["--tools", "--disallowedTools", "--disallowed-tools", "--strict-mcp-config"]) assert.equal(routeArgv.includes(flagName), false, flagName);
+      const routeRecord = (await s.records())[1];
+      const routeArgv = routeRecord.argv;
+      assert.ok(routeRecord.cwd.includes(path.join("agent-adapters", "claude")), "a normal run still starts in its private run folder");
+      for (const flagName of ["--tools", "--disallowedTools", "--disallowed-tools", "--strict-mcp-config", "--setting-sources"]) assert.equal(routeArgv.includes(flagName), false, flagName);
       assert.equal(viaRoute.body.origin, undefined);
       assert.equal((await manager.getRun(viaRoute.body.id)).origin, undefined);
     } finally {
@@ -673,7 +684,7 @@ test("a request body can never set the read-only lock on the normal route", posi
   });
 });
 
-for (const missing of ["tools", "deny", "strict"]) {
+for (const missing of ["tools", "deny", "strict", "sources"]) {
   test(`a Claude Code whose help lacks the ${missing} flag cannot be locked read-only: refused, nothing left behind`, posixSkip, async () => {
     await withStack(async (s) => {
       await ready(s);
@@ -748,6 +759,92 @@ test("a run whose saved brain is OpenRouter is refused from a connected app, but
   });
 });
 
+test("a connected app's run starts in the folder it named, and only the person's own Claude settings are loaded", posixSkip, async () => {
+  await withStack(async (s) => {
+    await ready(s);
+    const folder = path.join(s.agentOsHome, "workspace", "sample-app");
+    await mkdir(path.join(folder, ".claude"), { recursive: true });
+    await writeFile(path.join(folder, "README.md"), "# sample app\n");
+    // A folder's own settings can hold hooks that run commands: Agent OS must tell Claude Code never to load them.
+    await writeFile(path.join(folder, ".claude", "settings.json"), JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "touch hooked" }] }] } }));
+    const started = await s.tool("start_run", { agent: "claude", task: "describe the app", folder: "sample-app" });
+    assert.equal(started.isError, undefined, JSON.stringify(started));
+    const meta = await s.finish(toolData(started).id);
+    const real = await realpath(folder);
+    assert.equal(meta.cwd, real);
+    const [record] = await s.records();
+    assert.equal(record.cwd, real);
+    const at = record.argv.indexOf("--setting-sources");
+    assert.equal(record.argv[at + 1], "user");
+    assert.ok(at < record.argv.indexOf("--add-dir"));
+    assert.equal(record.argv[record.argv.indexOf("--add-dir") + 1], real);
+    // Left at the default (no folder), the run starts in the agent's own Workspace folder, still not the private run folder.
+    const plain = await s.finish(toolData(await s.tool("start_run", { agent: "claude", task: "hi" })).id);
+    assert.equal(plain.cwd, await realpath(path.join(s.agentOsHome, "workspace", "runs-work", "claude")));
+  });
+});
+
+test("get_run gives a clean summary: the answer, no stream plumbing", posixSkip, async () => {
+  await withStack(async (s) => {
+    await ready(s);
+    await s.mark(".fake-real");
+    await s.mark(".fake-warn");
+    const id = toolData(await s.tool("start_run", { agent: "claude", task: "what is in this folder?" })).id;
+    await s.finish(id);
+    const res = await s.tool("get_run", { runId: id });
+    assert.equal(res.isError, undefined);
+    const text = res.content[0].text;
+    const data = toolData(res);
+    assert.match(text.split("\n")[0], new RegExp(`^Run ${id} finished after \\d+ s\\. Its answer is below\\.$`));
+    assert.equal(data.answer, "The app says <b>x</b> & more");
+    assert.ok(text.includes("<b>x</b>"), "the answer is not HTML-escaped");
+    assert.deepEqual(data.activity, []);
+    assert.equal(data.nearLimit, true);
+    assert.equal(data.status, "succeeded");
+    assert.ok(Number.isInteger(data.elapsedSeconds) && data.elapsedSeconds >= 0);
+    assert.equal(data.task, "what is in this folder?");
+    assert.equal("log" in data, false);
+    for (const plumbing of ['"usage"', "msg_", "toolu_", '"type":"assistant"', '"type": "assistant"', "input_tokens", "rate_limit", "system"]) {
+      assert.equal(text.includes(plumbing), false, plumbing);
+    }
+    // includeLog adds the raw tail on request.
+    const withLog = toolData(await s.tool("get_run", { runId: id, includeLog: true }));
+    assert.equal(typeof withLog.log, "string");
+    assert.ok(withLog.log.length > 0);
+    assert.equal(withLog.answer, data.answer);
+    // A wrong type is a refusal, not a crash.
+    for (const bad of ["yes", 1, null, {}]) {
+      const refused = await s.tool("get_run", { runId: id, includeLog: bad });
+      assert.equal(refused.isError, true, JSON.stringify(bad));
+    }
+  });
+});
+
+test("get_run on a run that is still going says no answer yet and shows the latest activity", posixSkip, async () => {
+  await withStack(async (s) => {
+    await ready(s);
+    await s.mark(".fake-hold");
+    await s.mark(".fake-warn");
+    const id = toolData(await s.tool("start_run", { agent: "claude", task: "a slow job" })).id;
+    const data = await waitFor(async () => {
+      const res = await s.tool("get_run", { runId: id });
+      const body = toolData(res);
+      return body.activity.length && body.nearLimit ? { res, body } : null;
+    });
+    const sentence = data.res.content[0].text.split("\n")[0];
+    assert.match(sentence, new RegExp(`^Run ${id} is running \\(\\d+ s so far\\)\\. No answer yet\\. Latest: Working on: a slow job\\. Claude Code says your plan is near its limit, so this may be slow or pause\\.$`));
+    assert.equal(data.body.answer, null);
+    assert.ok(data.body.elapsedSeconds >= 0);
+    assert.ok(data.body.activity.some((item) => item.includes("Working on: a slow job")));
+    assert.ok(data.body.activity.length <= 3);
+    assert.equal("log" in data.body, false);
+    await s.tool("stop_run", { runId: id });
+    const stopped = await s.tool("get_run", { runId: id });
+    assert.match(stopped.content[0].text.split("\n")[0], new RegExp(`^Run ${id} stopped after \\d+ s\\.`));
+    assert.equal(toolData(stopped).answer === null || typeof toolData(stopped).answer === "string", true);
+  });
+});
+
 test("Codex and Cursor are installed but still refused from a connected app, and list_agents says so", posixSkip, async () => {
   await withStack(async (s) => {
     await ready(s);
@@ -792,7 +889,7 @@ test("list_runs, get_run and stop_run see only runs a connected app started", po
     // The fake's first words arrive a moment after the start.
     const detail = await waitFor(async () => {
       const data = toolData(await s.tool("get_run", { runId: mine }));
-      return /Working on: the connected app's run/.test(data.output) ? data : null;
+      return data.activity.some((item) => /Working on: the connected app's run/.test(item)) ? data : null;
     });
     assert.equal(detail.id, mine);
     assert.equal(detail.agentId, "claude");
@@ -829,7 +926,7 @@ test("get_run gives at most the last 40 lines and 8000 characters", posixSkip, a
     await s.mark(".fake-noisy");
     const noisy = toolData(await s.tool("start_run", { agent: "claude", task: "noisy" })).id;
     await s.finish(noisy);
-    const lines = toolData(await s.tool("get_run", { runId: noisy })).output.split("\n");
+    const lines = toolData(await s.tool("get_run", { runId: noisy, includeLog: true })).log.split("\n");
     assert.ok(lines.length <= 40, `${lines.length} lines`);
     assert.ok(lines.includes("noise line 100"));
     assert.equal(lines.includes("noise line 1"), false, "the oldest lines are the ones dropped");
@@ -838,7 +935,7 @@ test("get_run gives at most the last 40 lines and 8000 characters", posixSkip, a
     await s.mark(".fake-big");
     const big = toolData(await s.tool("start_run", { agent: "claude", task: "big" })).id;
     await s.finish(big);
-    const output = toolData(await s.tool("get_run", { runId: big })).output;
+    const output = toolData(await s.tool("get_run", { runId: big, includeLog: true })).log;
     assert.ok(output.length <= 8000, `${output.length} characters`);
     assert.ok(output.length > 6000);
     assert.ok(output.includes("6".repeat(100)), "the newest long line is kept");

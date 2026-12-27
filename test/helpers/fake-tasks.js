@@ -1,0 +1,140 @@
+// Fakes for the handed-task tests: a run manager that never starts a program, adapters that only say what they would
+// do, and a task manager wired to them. Nothing here starts a real agent or opens a real app.
+// A helper, not a test file: the runner only runs test/*.test.js.
+import { mkdtemp } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+import { createTaskManager } from "../../server/runtime/tasks/manager.js";
+import { createTaskStore } from "../../server/runtime/tasks/store.js";
+
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export async function until(predicate, { timeoutMs = 5000, intervalMs = 10 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = await predicate();
+    if (value) return value;
+    await sleep(intervalMs);
+  }
+  throw new Error("timed out waiting for condition");
+}
+
+// Starts nothing. `emit` adds an event to a run, `finish` ends it.
+export function fakeRunManager() {
+  const runs = new Map();
+  let counter = 0;
+  const api = {
+    started: [],
+    stopped: [],
+    failNext: null,
+    async startRun(plan) {
+      if (api.failNext) {
+        const error = api.failNext;
+        api.failNext = null;
+        throw error;
+      }
+      counter += 1;
+      const id = `run_fake_${counter}`;
+      const entry = { meta: { id, status: "running" }, events: [], subs: new Set(), waiters: [] };
+      runs.set(id, entry);
+      api.started.push({ id, plan });
+      return { ...entry.meta };
+    },
+    subscribe(id, fn) {
+      const entry = runs.get(id);
+      entry?.subs.add(fn);
+      return () => entry?.subs.delete(fn);
+    },
+    waitForRun(id) {
+      const entry = runs.get(id);
+      if (entry.meta.status !== "running") return Promise.resolve({ ...entry.meta });
+      return new Promise((resolve) => entry.waiters.push(resolve));
+    },
+    async readEvents(id) {
+      return [...runs.get(id).events];
+    },
+    async getRun(id) {
+      return { ...runs.get(id).meta };
+    },
+    async stopRun(id) {
+      api.stopped.push(id);
+      api.finish(id, "stopped");
+      return { ...runs.get(id).meta };
+    },
+    emit(id, event) {
+      const entry = runs.get(id);
+      const full = { seq: entry.events.length, t: new Date().toISOString(), stream: "stdout", ...event };
+      entry.events.push(full);
+      for (const sub of entry.subs) sub(full);
+    },
+    finish(id, status, events = []) {
+      const entry = runs.get(id);
+      if (entry.meta.status !== "running") return;
+      for (const event of events) api.emit(id, event);
+      entry.meta.status = status;
+      for (const waiter of entry.waiters.splice(0)) waiter({ ...entry.meta });
+    }
+  };
+  return api;
+}
+
+export function fakeAdapter(id, label, { installed = true, support = () => ({ ok: true }), withTask = true } = {}) {
+  const adapter = {
+    id,
+    label,
+    builds: [],
+    detected: { installed, path: `/fake/${id}`, version: "1", features: {} },
+    async detect() {
+      return adapter.detected;
+    },
+    ...(withTask
+      ? {
+          taskSupport: (detected, access) => support(detected, access),
+          async buildTaskRun(args) {
+            adapter.builds.push(args);
+            if (adapter.buildError) throw adapter.buildError;
+            return { agentId: id, command: "/fake/run", args: [], cwd: args.runDir, kind: "agent" };
+          }
+        }
+      : {})
+  };
+  return adapter;
+}
+
+// A task manager on fakes. `env` is changed by a test to change what the person's Agent OS says.
+export async function makeTaskStack(overrides = {}) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "agent-os-tasks-"));
+  const env = { level: 1, allowStart: true, machine: true, clock: Date.now(), alerts: [], locks: [] };
+  const runManager = fakeRunManager();
+  const hermes = fakeAdapter("hermes", "Hermes Agent");
+  const openclaw = fakeAdapter("openclaw", "OpenClaw", { withTask: false });
+  const apps = {
+    notes: { name: "Notes", path: "/Applications/Notes.app", realName: "Notes" },
+    safari: { name: "Safari", path: "/Applications/Safari.app", realName: "Safari" },
+    mail: { name: "Mail", path: "/Applications/Mail.app", realName: "Mail" },
+    maps: { name: "Maps", path: "/Applications/Maps.app", realName: "Maps" },
+    terminal: { name: "Terminal", path: "/System/Applications/Utilities/Terminal.app", realName: "Terminal" },
+    sneaky: { name: "Sneaky", path: "/Applications/Sneaky.app", realName: "Terminal" }
+  };
+  const manager = createTaskManager({
+    runManager,
+    adapters: { hermes, openclaw },
+    store: createTaskStore({ dir: path.join(dir, "tasks") }),
+    now: () => env.clock,
+    gate: async () => ({ level: env.level }),
+    access: async () => ({ allowStart: env.allowStart }),
+    machineControl: async () => env.machine,
+    resolveApp: async (name) => apps[String(name).toLowerCase()] || null,
+    platform: "darwin",
+    printAlert: (payload) => env.alerts.push(payload),
+    packaged: () => true,
+    makeRunDir: async () => mkdtemp(path.join(dir, "run-")),
+    controlCheckMs: 20,
+    stopWaitMs: 500,
+    ...overrides
+  });
+  return { dir, env, runManager, hermes, openclaw, apps, manager };
+}
+
+export const ASK = { agent: "hermes", task: "Say hi", access: "talk", askedBy: "Claude Code" };

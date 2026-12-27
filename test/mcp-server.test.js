@@ -34,7 +34,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SYSTEM_PATH_DIRS = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 const TERMINAL = new Set(["succeeded", "failed", "stopped", "timed_out", "interrupted"]);
 const TOKEN = "test-mcp-server-token-456";
-const ALL_TOOLS = ["get_run", "get_safety_level", "list_agents", "list_runs", "start_run", "stop_run"];
+const ALL_TOOLS = ["get_run", "get_safety_level", "get_task", "give_task", "list_agents", "list_runs", "start_run", "stop_run", "stop_task"];
 
 // ---- the fake Claude Code ---------------------------------------------------------------------------
 // Behaviour comes from marker files in $HOME: .fake-noisy (100 short lines), .fake-big (a few very long lines),
@@ -436,7 +436,7 @@ test("transport details: notification 202, GET 405, DELETE 200, batch and bad JS
   });
 });
 
-test("tools/list: exactly the six tools, readers marked read-only, start_run and stop_run not", posixSkip, async () => {
+test("tools/list: exactly the nine tools, readers marked read-only, the others not", posixSkip, async () => {
   await withStack(async (s) => {
     await s.makeKey();
     const { tools } = (await s.rpc("tools/list")).result;
@@ -470,7 +470,7 @@ test("list_agents says what is installed and what can be started, with no paths 
     const { agents } = toolData(result);
     assert.deepEqual(agents.map((a) => a.id).sort(), ["claude", "codex", "cursor", "hermes", "openclaw"]);
     const by = Object.fromEntries(agents.map((a) => [a.id, a]));
-    assert.deepEqual(by.claude, { id: "claude", name: "Claude Code", installed: true, version: by.claude.version, ready: true, canStartFromHere: true });
+    assert.deepEqual(by.claude, { id: "claude", name: "Claude Code", installed: true, version: by.claude.version, ready: true, canStartFromHere: true, canTakeTasks: false, access: [] });
     assert.match(by.claude.version, /^2\.1\.281/);
     assert.equal(by.codex.installed, false);
     assert.equal(by.codex.version, null);
@@ -478,7 +478,8 @@ test("list_agents says what is installed and what can be started, with no paths 
     assert.equal(by.cursor.canStartFromHere, false);
     assert.equal(by.hermes.canStartFromHere, false);
     assert.equal(by.openclaw.canStartFromHere, false);
-    for (const agent of agents) assert.deepEqual(Object.keys(agent).sort(), ["canStartFromHere", "id", "installed", "name", "ready", "version"]);
+    for (const agent of agents) assert.deepEqual(Object.keys(agent).sort(), ["access", "canStartFromHere", "canTakeTasks", "id", "installed", "name", "ready", "version"]);
+    for (const agent of agents) assert.equal(agent.canTakeTasks, false, "none of them is installed with task support here");
     const text = result.content[0].text;
     assert.equal(text.includes(s.home), false, "no path from this computer");
     assert.equal(text.includes("fake-bin"), false);

@@ -313,6 +313,16 @@ export function localSessionGate(port) {
   };
 }
 
+// "Is this request from the Agent OS window itself?" The launch token also lets a SCRIPT in (see hasSessionProof), so
+// for the few things only the window may do (a Yes on a handed task) the token header is ignored on purpose: only the
+// session cookie AND the page key count. Same compare rules as the gate, no second copy. `port` is a number or a getter.
+export function requestIsFromWindow(req, port) {
+  return hasSessionProof(
+    { cookieHeader: req.get("cookie") || "", tokenHeader: "", keyHeader: req.get(PAGE_KEY_HEADER) || "" },
+    cookieNameFor(resolvePort(port))
+  );
+}
+
 // Single-user localhost app: keyed on remote address, reset every minute.
 const claimAttempts = new Map();
 

@@ -1,0 +1,77 @@
+// The window's side of handed tasks. Mounted at /api/tasks in local mode, behind the session like every /api address,
+// so only the person at this computer's Agent OS window can answer. A connected app's MCP key opens /mcp and nothing
+// here: it can ask a question but never answer it.
+//
+//   GET  /              { tasks: TaskView[] }          newest first, waiting and working ones first, at most 30
+//   POST /:id/answer    (a "yes" only from the window's own page, not with the launch token alone) { answer: "yes"|"no", fingerprint } -> 200 { task } | 400 | 404 { error:"not_found" } | 409 { error, message }
+//   POST /:id/stop      -> 200 { task } | 404
+import express from "express";
+import { TASK_ID_PATTERN } from "./store.js";
+import { getTaskManager } from "./manager.js";
+
+// `isWindow(req)` says whether a request comes from the Agent OS window itself (not a script holding the launch token).
+// It is asked for every "yes". With none given, a "yes" is refused: this fails closed.
+export function createTasksRouter({ manager, isWindow } = {}) {
+  const router = express.Router();
+  const tasks = () => manager || getTaskManager();
+
+  router.use((_req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    next();
+  });
+
+  router.get("/", async (_req, res, next) => {
+    try {
+      res.json({ tasks: await tasks().list() });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post("/:id/answer", async (req, res, next) => {
+    try {
+      if (!TASK_ID_PATTERN.test(req.params.id)) {
+        res.status(404).json({ error: "not_found" });
+        return;
+      }
+      const { answer, fingerprint } = req.body || {};
+      if ((answer !== "yes" && answer !== "no") || typeof fingerprint !== "string") {
+        res.status(400).json({ error: "invalid_answer", message: "Send answer (yes or no) and the card's fingerprint." });
+        return;
+      }
+      if (answer === "yes" && !(typeof isWindow === "function" && isWindow(req) === true)) {
+        res.status(403).json({ error: "window_only", message: "Only the Agent OS window can say Yes." });
+        return;
+      }
+      const result = await tasks().answer(req.params.id, { answer, fingerprint });
+      if (result.ok) {
+        res.json({ task: result.task });
+      } else if (result.error === "not_found") {
+        res.status(404).json({ error: "not_found" });
+      } else {
+        res.status(409).json({ error: result.error, message: result.message });
+      }
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post("/:id/stop", async (req, res, next) => {
+    try {
+      if (!TASK_ID_PATTERN.test(req.params.id)) {
+        res.status(404).json({ error: "not_found" });
+        return;
+      }
+      const task = await tasks().stop(req.params.id);
+      if (!task) {
+        res.status(404).json({ error: "not_found" });
+        return;
+      }
+      res.json({ task });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  return router;
+}

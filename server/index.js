@@ -10,6 +10,7 @@ import {
   localSessionStatusHandler,
   loginLine,
   originCheckMiddleware,
+  requestIsFromWindow,
   requireLocalMode,
   securityHeadersMiddleware
 } from "./runtime/local-session.js";
@@ -197,6 +198,9 @@ import { setServerPort } from "./runtime/server-info.js";
 import { createHooksRouter } from "./runtime/sessions/hooks.js";
 import { createMcpAccessRouter } from "./runtime/mcp/routes.js";
 import { createMcpRouter } from "./runtime/mcp/server.js";
+import { refuseTurningOnWhileComputerTaskWorks } from "./runtime/tasks/lock.js";
+import { createTasksRouter } from "./runtime/tasks/routes.js";
+import { getTaskManager } from "./runtime/tasks/manager.js";
 import { createClaudeAgentsPoller } from "./runtime/sessions/claude-agents-poll.js";
 import { getSessionManager } from "./runtime/sessions/manager.js";
 import { createOpenclawApprovals } from "./runtime/sessions/openclaw-approvals.js";
@@ -322,7 +326,8 @@ app.get("/api/execution-gate", requireAdminWhenPublic, async (_req, res, next) =
   }
 });
 
-app.post("/api/admin/execution-gate", async (req, res, next) => {
+// While a helper controls this Mac, the level can go down but not up (tasks/lock.js): the helper could be the one clicking.
+app.post("/api/admin/execution-gate", refuseTurningOnWhileComputerTaskWorks("enabled"), async (req, res, next) => {
   try {
     assertAdminRequest(req);
     const enabling = req.body?.enabled === true || req.body?.enabled === "true" || req.body?.enabled === 1 || req.body?.enabled === "1";
@@ -344,7 +349,7 @@ app.get("/api/admin/machine-control", requireAdminWhenPublic, async (_req, res, 
   }
 });
 
-app.post("/api/admin/machine-control", async (req, res, next) => {
+app.post("/api/admin/machine-control", refuseTurningOnWhileComputerTaskWorks("enable"), async (req, res, next) => {
   try {
     assertAdminRequest(req);
     res.json(await setMachineControlStatus(req.body || {}));
@@ -1090,6 +1095,8 @@ const openclawApprovals = createOpenclawApprovals({ manager: sessionManager });
 registerShutdownTask("openclaw-approvals", () => openclawApprovals.stop());
 // The Safety page's controls for the key and the start switch: cookie-gated like every /api address.
 app.use("/api/mcp-access", requireLocalMode, createMcpAccessRouter({ getPort: () => port }));
+// Tasks handed over by a connected app: the person's Yes or No lives here, behind the session like every /api address.
+app.use("/api/tasks", requireLocalMode, createTasksRouter({ manager: getTaskManager(), isWindow: (req) => requestIsFromWindow(req, () => port) }));
 app.use("/api/sessions", requireLocalMode, createSessionsRouter({ manager: sessionManager, approvals: openclawApprovals }));
 app.use("/api/recordings", requireLocalMode, createRecordingsRouter({ manager: sessionManager }));
 // Agent updates (SP5): which agents have a newer version, and the one service that updates them (a Setup
@@ -1879,6 +1886,8 @@ const server = app.listen(port, bindHost, () => {
   // Any run left "running"/"queued" on disk belonged to a process that is
   // gone now; mark it interrupted instead of leaving stale state around.
   getRunManager().recoverStaleRuns().catch((error) => console.error(error));
+  // Handed tasks that were waiting or working when the last process died: say so on their records.
+  getTaskManager().recover().catch((error) => console.error(error));
   // Same for Team Rooms that were mid-discussion when the last process died.
   recoverStaleRooms().catch((error) => console.error(error));
   // Planning decision Q23: start reading the login shell's environment now,

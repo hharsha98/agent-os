@@ -9,6 +9,7 @@
 import express from "express";
 import { createMcpKey, getMcpAccessStatus, revokeMcpKey, setMcpAllowStart } from "../mcp-access.js";
 import { getServerPort } from "../server-info.js";
+import { computerTaskLockBody, isComputerTaskWorking } from "../tasks/lock.js";
 
 // `getPort` is a function, not a number: with PORT=0 the real port is only known after listen().
 export function createMcpAccessRouter({ getPort = getServerPort } = {}) {
@@ -30,6 +31,11 @@ export function createMcpAccessRouter({ getPort = getServerPort } = {}) {
 
   router.post("/key", async (_req, res, next) => {
     try {
+      // A new key opens a new way in: not while a helper controls this Mac (deleting a key always works).
+      if (isComputerTaskWorking()) {
+        res.status(409).json(computerTaskLockBody());
+        return;
+      }
       const { key, ...status } = await createMcpKey();
       res.json({ key, headerValue: `Bearer ${key}`, ...status });
     } catch (error) {
@@ -49,6 +55,10 @@ export function createMcpAccessRouter({ getPort = getServerPort } = {}) {
     try {
       if (typeof req.body?.on !== "boolean") {
         res.status(400).json({ error: "on must be true or false" });
+        return;
+      }
+      if (req.body.on === true && isComputerTaskWorking()) {
+        res.status(409).json(computerTaskLockBody());
         return;
       }
       res.json(await setMcpAllowStart(req.body.on));

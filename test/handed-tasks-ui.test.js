@@ -110,6 +110,8 @@ test("result wording", () => {
   assert.deepEqual([d.text, d.canShowAnswer], ["Done. The answer went back to Claude Code.", true]);
   assert.equal(h.resultView(task({ state: "failed", note: "It ran into a problem." })).text, "It ran into a problem.");
   assert.equal(h.resultView(task({ state: "timed_out" })).canShowAnswer, false);
+  const no = h.resultView(task({ state: "declined", note: "The person said No. Nothing was started." }));
+  assert.equal(no.text, "You said No. Nothing was started.", "the note is written for the other app, not for this window");
   assert.equal(h.toolsText({ toolsUsed: [{ name: "web_search", count: 3 }] }), "web_search ×3");
   assert.equal(h.toolsText({ toolsUsed: [] }), "No tools were used.");
 });

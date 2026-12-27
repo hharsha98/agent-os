@@ -301,7 +301,7 @@ export interface ResultView {
 }
 
 const ENDED_FALLBACK: Record<string, string> = {
-  declined: "You said no. Nothing was started.",
+  declined: "You said No. Nothing was started.",
   expired: "Nobody answered in time, so nothing was started.",
   cancelled: "The app withdrew the question. Nothing was started.",
   failed: "The task did not finish.",
@@ -314,8 +314,10 @@ export function resultView(task: TaskView): ResultView {
   if (task.state === "done") {
     return { tone: "ok", text: `Done. The answer went back to ${askerName(task)}.`, canShowAnswer: true };
   }
+  // The server's note is written for the other app ("The person said No"); here the person reads it.
+  const note = task.state === "declined" ? "" : task.note;
   const tone = task.state === "declined" || task.state === "expired" || task.state === "cancelled" || task.state === "stopped" ? "neutral" : "warn";
-  return { tone, text: task.note || ENDED_FALLBACK[task.state] || "The task ended.", canShowAnswer: Boolean(task.answer) };
+  return { tone, text: note || ENDED_FALLBACK[task.state] || "The task ended.", canShowAnswer: Boolean(task.answer) };
 }
 
 // "web_search ×3, read_page ×1" for the tools the helper really used (from the event log, not its word).

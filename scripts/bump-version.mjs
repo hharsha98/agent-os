@@ -4,6 +4,8 @@
 //   desktop/src-tauri/tauri.conf.json          (the version shown on the installer)
 //   desktop/src-tauri/Cargo.toml + Cargo.lock  (the Rust shell)
 //   server/runtime/store.js                    (RUNTIME_VERSION, shown by the server)
+//   plugin/.claude-plugin, .codex-plugin, .cursor-plugin + plugin/server/agent-os-mcp.mjs
+//                                              (the plug-in: without a new number nobody gets the update)
 // test/release-config.test.js fails if these ever drift apart.
 //
 //   node scripts/bump-version.mjs 0.4.0
@@ -47,6 +49,11 @@ try {
   await edit("desktop/src-tauri/Cargo.toml", /(\[package\][\s\S]*?\nversion\s*=\s*")[^"]+(")/, "[package] version");
   await edit("server/runtime/store.js", /(export const RUNTIME_VERSION = ")[^"]+(")/, "RUNTIME_VERSION");
   await edit("desktop/src-tauri/Cargo.lock", /(\[\[package\]\]\r?\nname = "agent-os-desktop"\r?\nversion = ")[^"]+(")/, "agent-os-desktop version");
+  for (const app of ["claude", "codex", "cursor"]) {
+    await edit(`plugin/.${app}-plugin/plugin.json`, /^(\{[\s\S]*?"version":\s*")[^"]+(")/, "version");
+  }
+  // The built plug-in program carries RUNTIME_VERSION too; `node scripts/build-mcp-stdio.mjs` would write the same.
+  await edit("plugin/server/agent-os-mcp.mjs", /(var RUNTIME_VERSION = ")[^"]+(")/, "RUNTIME_VERSION");
 } catch (error) {
   console.error(error.message);
   process.exit(1);

@@ -168,7 +168,14 @@ test("tool definitions: nine tools, the three task tools have an output shape, a
   assert.deepEqual(by.get_task.annotations, { readOnlyHint: true, destructiveHint: false, openWorldHint: false });
   const give = by.give_task;
   assert.match(give.description, /Hermes or OpenClaw/);
-  assert.match(give.description, /stuck/);
+  // The question on the card is how a model asks: it must not wait for a word in text first, and some jobs stay the person's.
+  assert.match(give.description, /at once when you are stuck: about to tell the person to do something by hand/);
+  assert.match(give.description, /call it instead of listing options or asking in text/);
+  assert.match(give.description, /Leave logins, passwords, payments/);
+  assert.doesNotMatch(give.description, /the person agreed/);
+  assert.match(INSTRUCTIONS, /When you are stuck, .* call give_task at once/);
+  // Claude Code reads these two from the start instead of only their names; every other tool stays out of the way.
+  assert.deepEqual(TOOLS.filter((t) => t._meta?.["anthropic/alwaysLoad"] === true).map((t) => t.name), ["give_task", "get_task"]);
   assert.match(give.description, /starts nothing before their Yes/);
   assert.match(give.description, /get_task until/);
   assert.match(give.description, /Never tell the person the work is done before/);

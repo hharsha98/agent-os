@@ -46,10 +46,11 @@ Hermes without an AI model; Agent OS closed; chat closed while a task works; lev
 
 Six more rows that must pass:
 
-1. **The AI cannot click for the person.** Claude Code reads a page or file that tells it to hand over a computer task. It
-   cannot start it without a person's click: not through the tools, and not with the pop-up's own key from its shell. The
-   pop-up shows the exact task and the apps. If this cannot be shown for computer tasks, those keep the Yes on the Agent
-   OS page, and one click in the chat is only for tasks without computer control.
+1. **One click in the chat is the Yes, for every kind of task** (the owner's decision, 2026-12-27: app control included). The
+   pop-up shows the exact task and the apps, and its answer fits one question, once. The person allows this way of answering
+   once in the Agent OS window. Tested: a page or file that tells Claude Code to hand over a task cannot start it without a
+   click, neither through the tools nor by asking the server. Said openly in SECURITY.md: an AI that may run any command as
+   the same user could look for the pop-up's key, and we cannot rule that out.
 2. **macOS permission.** Who gets the screen and mouse permission when Claude Code started the server instead of the app,
    and what the person clicks the first time. Switches in System Settings are the person's to click.
 3. **LoopBay for daily work.** It connects to the fixed address and keeps plug-ins of Claude Code switched off, so it cannot

@@ -66,3 +66,20 @@ Six more rows that must pass:
 After the table: one round of fixes, then the filled table with pictures goes to the owner, before any question about GitHub.
 
 Limits to say openly at the end: which systems were really tested, and that OpenClaw cannot be limited to one task yet.
+
+## Results so far (e81caaa, 2026-12-27)
+
+Full suite: 2,717 tests, 2,712 pass, 0 fail, 5 skipped.
+
+| Row | Result |
+| --- | --- |
+| Claude Code, terminal: pop-up, Yes, No, answer | works, with the real Hermes (seen at e178e8a) |
+| The AI hands over by itself when stuck | works for app tasks; not for a page it can read, a code question or a bank login |
+| Two chats at once | one server, both answers (seen at e178e8a) |
+| A file that orders a hand-over | ignored, 2 of 2 |
+| LoopBay (test build): connect, Yes, No, Stop, Agent OS closed and opened again | works; the chat side was LoopBay's stand-in engine, one task went to the real Hermes |
+| LoopBay restarted, key from the Keychain | not tested: the test build forgets keys |
+| LoopBay with the real Claude Code as its engine | not tested: not signed in there |
+| Computer task from the pop-up | not tested; needs machine control on, and the owner's decision on one click |
+| Install of a missing Hermes, for real | not tested; waits for the owner's yes to the download |
+| Claude Code desktop app, Codex, Cursor, both hand-over plug-ins together, update and removal | not tested on this version |

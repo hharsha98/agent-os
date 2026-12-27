@@ -168,8 +168,14 @@ test("tool definitions: nine tools, the three task tools have an output shape, a
   assert.deepEqual(by.get_task.annotations, { readOnlyHint: true, destructiveHint: false, openWorldHint: false });
   const give = by.give_task;
   assert.match(give.description, /Hermes or OpenClaw/);
-  assert.match(give.description, /stuck/);
-  assert.match(give.description, /starts nothing before their Yes/);
+  // The AI must hand over by itself when it cannot do the job. "And the person agreed" once stood here, and Claude Code
+  // then asked in a long text instead of showing the question.
+  assert.match(give.description, /whenever you cannot finish the job yourself/);
+  assert.match(give.description, /This call IS the question/);
+  assert.doesNotMatch(give.description, /the person agreed/);
+  assert.match(give.description, /Do not use it for sign-ins, passwords, payments or purchases/);
+  assert.match(give.description, /starts nothing before their click/);
+  assert.match(INSTRUCTIONS, /do not ask in text first/);
   assert.match(give.description, /get_task until/);
   assert.match(give.description, /Never tell the person the work is done before/);
   assert.deepEqual(give.inputSchema.required, ["agent", "task", "access"]);

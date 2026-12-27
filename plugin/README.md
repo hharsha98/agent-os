@@ -20,6 +20,16 @@ You don't need the plug-in. The connection alone does the same work: see [Connec
 - **End.** The server ends by itself after 30 minutes with nothing waiting or working, no page open and no call from a program. It also ends, once nothing works, when the plug-in has been removed or when the Agent OS app has taken over.
 - **After you remove the plug-in.** The server ends by itself when idle and takes away its key file, its lock and its copy. What stays is the Agent OS data folder (`~/.hermes-agent-os`, or the folder you chose): your settings, the list of tasks and the log. Delete that folder yourself if you want everything gone.
 
+## Always ready (optional, Mac only)
+
+Apps that cannot start Agent OS themselves, such as LoopBay, reach it only at the fixed address `127.0.0.1:47329` with a key. For them there is a switch under Safety, Connected apps: **Always ready**. It is off until you turn it on, and only in the Agent OS window.
+
+- **What it writes.** `~/Library/LaunchAgents/dev.agentos.plugin.plist` (only you can read it; it runs a starter once at login, with no KeepAlive) and, in the Agent OS data folder, `always-ready/start.mjs` plus `always-ready/plugin.json` (which plug-in folder it came from). No key, token or link is in any of them.
+- **What happens.** At login the starter starts Agent OS through the same code as the plug-in (one server only, from the private copy) and ends. While it is on, the server does not end for being idle. It still ends when another Agent OS (the app) takes over, and when the plug-in was removed: then the entry, the starter and the copy are taken away first.
+- **Updates.** Claude Code may keep each plug-in version in its own folder. A vanished folder with a newer version beside it counts as an update: nothing is removed, the starter looks at the new folder. A folder that stays gone for a few minutes with no newer one counts as removed.
+- **Off.** The switch removes the entry and the starter; Agent OS then ends when idle again. Off works at any time, also when the files are already gone.
+- **By hand.** `launchctl bootout gui/$(id -u)/dev.agentos.plugin`, then delete `~/Library/LaunchAgents/dev.agentos.plugin.plist` and the folder `always-ready/` in the data folder.
+
 Do not install it next to another plug-in called agent-os in the same program: the second one would replace the first.
 
 ## Install

@@ -30,6 +30,8 @@ export const LOCK_STALE_MS = 60000;
 export const START_WAIT_MS = 30000;
 export const LOG_CAP_BYTES = 256 * 1024;
 export const SERVER_META = "agent-os/server";
+// "Always ready": how long the login starter watches the server it started for an early crash before it leaves.
+export const ALWAYS_READY_SETTLE_MS = 3000;
 
 const TAKEOVER_STALE_MS = 10000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -313,7 +315,7 @@ async function openLog(home) {
 
 // `look()` -> { connection, meta } when an Agent OS answers, else null. The caller (stdio.mjs) gives it, so this file
 // has no second way to reach the app.
-export function createSelfStart({ home, appDir, look, nodePath = process.execPath, env = process.env, platform = process.platform, testRun = false, startWaitMs = START_WAIT_MS, offText = "Connecting programs is switched off in Agent OS, so nothing was started.", spawnImpl = spawn, note = () => {} }) {
+export function createSelfStart({ home, appDir, originDir = appDir, look, nodePath = process.execPath, env = process.env, platform = process.platform, testRun = false, startWaitMs = START_WAIT_MS, offText = "Connecting programs is switched off in Agent OS, so nothing was started.", spawnImpl = spawn, note = () => {} }) {
   const lock = createLock(home);
 
   const outdated = (state, expected) => state.meta?.startedBy === "plugin" && state.meta.busy === false && typeof state.meta.version === "string" && versionLess(state.meta.version, expected);
@@ -332,7 +334,9 @@ export function createSelfStart({ home, appDir, look, nodePath = process.execPat
   }
 
   async function startServer(expected, { openPage = false } = {}) {
-    const { dir } = await ensureAppCopy({ appDir, home });
+    // An app folder that already is one of this data folder's private copies is used as it is (the "Always ready" starter
+    // may have nothing else left): copying it again would make a second copy under another name.
+    const { dir } = path.dirname(appDir) === path.join(home, APP_COPIES_DIR) ? { dir: appDir } : await ensureAppCopy({ appDir, home });
     await removeUnusedCopies({ home, keep: path.basename(dir) });
     const { handle, file: logFile } = await openLog(home);
     let child;
@@ -341,7 +345,7 @@ export function createSelfStart({ home, appDir, look, nodePath = process.execPat
         cwd: dir,
         detached: true,
         stdio: ["ignore", handle.fd, handle.fd],
-        env: { ...cleanChildEnv({ env, home, copyDir: dir, appDir, platform, testRun }), ...(openPage ? { AGENT_OS_OPEN_PAGE: "1" } : {}) },
+        env: { ...cleanChildEnv({ env, home, copyDir: dir, appDir: originDir, platform, testRun }), ...(openPage ? { AGENT_OS_OPEN_PAGE: "1" } : {}) },
         windowsHide: true
       });
     } finally {
@@ -375,11 +379,14 @@ export function createSelfStart({ home, appDir, look, nodePath = process.execPat
   }
 
   // -> { ok: true, connection } | { ok: false, text }
-  async function ensure({ signal, openPage = false } = {}) {
+  // `alwaysReady`: the person asked for Agent OS to be there from login on (the starter of "Always ready" calls it). Then a
+  // switched-off "Programs on this Mac" does not stop the start (apps with a key use the fixed address), a server of ours
+  // that is already alive counts as started, and it returns soon after the start instead of waiting for the connection file.
+  async function ensure({ signal, openPage = false, alwaysReady = false } = {}) {
     let state = await look();
     const expected = await readBundleVersion(appDir);
     if (state && !outdated(state, expected)) return { ok: true, connection: state.connection };
-    if (!state && (await connectingIsOff(home))) return openPage ? openWhileOff(expected) : { ok: false, text: offText };
+    if (!alwaysReady && !state && (await connectingIsOff(home))) return openPage ? openWhileOff(expected) : { ok: false, text: offText };
     const deadline = Date.now() + startWaitMs;
     while (Date.now() < deadline && !signal?.aborted) {
       if (await lock.acquire()) {
@@ -390,11 +397,13 @@ export function createSelfStart({ home, appDir, look, nodePath = process.execPat
           if (state) await retire(state, signal);
           // One of ours is alive but does not answer (yet): wait for it. Starting another would leave two running.
           if (await aliveCopy({ home, platform })) {
+            if (alwaysReady) return { ok: true, alive: true };
             await sleep(500);
             continue;
           }
           started = await startServer(expected);
-          while (Date.now() < deadline && !signal?.aborted) {
+          const settleUntil = alwaysReady ? Math.min(deadline, Date.now() + ALWAYS_READY_SETTLE_MS) : deadline;
+          while (Date.now() < settleUntil && !signal?.aborted) {
             state = await look();
             if (state && !outdated(state, expected)) return { ok: true, connection: state.connection };
             if (started.early()) {
@@ -403,6 +412,7 @@ export function createSelfStart({ home, appDir, look, nodePath = process.execPat
             }
             await sleep(150);
           }
+          if (alwaysReady && !started.early()) return { ok: true, started: true };
         } catch (error) {
           note(`could not start the server: ${error?.code || error?.message || error}`);
           return { ok: false, text: "Agent OS could not be started from here. Ask the person to open the Agent OS app instead." };

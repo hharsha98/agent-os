@@ -49,6 +49,7 @@ import { withTimeout } from "../homeShared";
 import Banner from "./Banner";
 import { CopyButton, SnippetTabs } from "./ConnectSnippets";
 import type { Snippet } from "./ConnectSnippets";
+import SafetyAlwaysReady from "./SafetyAlwaysReady";
 import SetupModal from "./SetupModal";
 
 // These are small local reads and writes, like the rest of the Safety page.
@@ -292,6 +293,8 @@ export default function SafetyConnectedApps() {
 
             <SnippetTabs idPrefix="os-saf-mcp-key" label="Another app with a key" snippets={keySnippets} />
           </div>
+
+          <SafetyAlwaysReady />
 
           <label className="os-saf-mcp__switch">
             <input

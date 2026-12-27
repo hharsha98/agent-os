@@ -252,6 +252,7 @@ export function createBridge({
   env = process.env,
   moduleFile = null,
   appDir = appFolderNextTo(moduleFile),
+  originDir = appDir,
   startWaitMs,
   execFileImpl = execFile,
   getuid,
@@ -288,7 +289,7 @@ export function createBridge({
 
   // Only a program with a server bundle next to it can start one.
   const selfStart = appDir
-    ? createSelfStart({ home, appDir, look, nodePath: process.execPath, env, platform, offText: `Agent OS lets no program connect right now, so nothing was started. The person can turn on "${localConnectName(platform)}" under Safety, Connected apps; open_agent_os opens that page. Open it only if they agree.`, testRun: isTestRun(env), startWaitMs: startWaitMs ?? (isTestRun(env) && Number(env.AGENT_OS_START_WAIT_MS) > 0 ? Number(env.AGENT_OS_START_WAIT_MS) : undefined), note })
+    ? createSelfStart({ home, appDir, originDir, look, nodePath: process.execPath, env, platform, offText: `Agent OS lets no program connect right now, so nothing was started. The person can turn on "${localConnectName(platform)}" under Safety, Connected apps; open_agent_os opens that page. Open it only if they agree.`, testRun: isTestRun(env), startWaitMs: startWaitMs ?? (isTestRun(env) && Number(env.AGENT_OS_START_WAIT_MS) > 0 ? Number(env.AGENT_OS_START_WAIT_MS) : undefined), note })
     : null;
 
   const emit = (message) => {
@@ -522,6 +523,8 @@ export function createBridge({
       emit(rpcError(null, -32600, "That message is too large."));
     },
     inflightCount: () => inflight.size,
+    // Starts Agent OS (or finds it running) without any tool call: for the login starter of "Always ready".
+    ensureServer: (options) => (selfStart ? selfStart.ensure(options) : Promise.resolve({ ok: false, text: "No server bundle lies next to this program." })),
     // The client closed its input. Calls still going get a moment to answer; then everything ends.
     async close() {
       if (closing) return;
@@ -577,6 +580,16 @@ export function createLineReader({ onLine, onTooLong, maxChars = MAX_LINE_CHARS 
       buffer = "";
     }
   };
+}
+
+// ---- the login starter of "Always ready" ----
+
+// Called by <data folder>/always-ready/start.mjs (server/runtime/always-ready.js), with the plug-in folder it found. It starts
+// Agent OS through the same code as a tool call (one lock, one server, a private copy) and says nothing anywhere.
+// `appDir` is the server bundle to start from; `originDir` the plug-in folder the server must watch (it may be gone).
+export function startAlwaysReady({ home, appDir, originDir = appDir, env = process.env, platform = process.platform }) {
+  const bridge = createBridge({ home, output: () => {}, platform, env, appDir, originDir });
+  return bridge.ensureServer({ alwaysReady: true });
 }
 
 // ---- the program ------------------------------------------------------------------------------------------------------------

@@ -40,6 +40,8 @@ const REFUSED = "Your Mac did not accept the start file, so Agent OS will not st
 
 const xml = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+// ProcessType: "Background" would make the Mac slow the starter down, and the server it starts inherits that for good (on a
+// busy Mac it then took over 40 seconds to answer instead of 4). The person waits for this server, so "Interactive".
 // The entry the Mac reads. No KeepAlive: the starter runs once at login and ends, the server it started keeps itself running.
 export function plistText({ node, starter }) {
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -58,7 +60,7 @@ export function plistText({ node, starter }) {
   <key>AbandonProcessGroup</key>
   <true/>
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Interactive</string>
   <key>StandardOutPath</key>
   <string>/dev/null</string>
   <key>StandardErrorPath</key>

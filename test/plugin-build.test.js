@@ -47,5 +47,6 @@ test("the plug-in is built with everything in plugin/, the server bundle, every 
 
 test("build/ is not in git, and the npm script exists", async () => {
   assert.match(await readFile(path.join(root, ".gitignore"), "utf8"), /^build$/m);
-  assert.equal(JSON.parse(await readFile(path.join(root, "package.json"), "utf8")).scripts["build:plugin"], "node scripts/build-plugin.mjs");
+  // The page is built first, every time: an old dist/ once ended up in a plug-in, which then said "Agent OS is locked".
+  assert.equal(JSON.parse(await readFile(path.join(root, "package.json"), "utf8")).scripts["build:plugin"], "npm run build && node scripts/build-plugin.mjs");
 });

@@ -80,8 +80,27 @@ Full suite on the version with the model check: 2,725 tests, 2,720 pass, 0 fail,
 | LoopBay (test build): connect, Yes, No, Stop, Agent OS closed and opened again | works; the chat side was LoopBay's stand-in engine, one task went to the real Hermes |
 | LoopBay restarted, key from the Keychain | not tested: the test build forgets keys |
 | LoopBay with the real Claude Code as its engine | not tested: not signed in there |
-| Computer task from the pop-up | not tested; needs machine control on, and the owner's decision on one click |
+| Computer task from the pop-up (17 x 23 in Calculator, normal Hermes profile with "always allow" saved) | works at 96ff3f7: pop-up by itself, one click, 391 back in the chat after about 24 s; a second hand-over in the same chat worked without the page |
 | Install of a missing Hermes, for real | not tested; waits for the owner's yes to the download |
 | Cursor (its command-line chat, MCP settings instead of the plug-in): Yes, No, handing over by itself | works, one task with the real Hermes; its app window is not tested |
-| A new Hermes with only its sample model | tested with stand-ins: the question comes back with "choose a model"; the real Hermes answers the check in 0.1 s |
+| A new Hermes with only its sample model | works with a real Hermes on a throwaway profile without a sign-in: back to the question after 1.4 s, and the chat says why |
 | Claude Code desktop app, Codex, both hand-over plug-ins together, update and removal | not tested on this version |
+
+### Stop, proven with Hermes's own log
+
+"No helper process left" proves nothing, because Hermes works in its own background program. A case counts only when Hermes's log says `Turn ended: reason=interrupted…`. Real Hermes, normal profile, local time on 2026-12-27.
+
+| Case | How | Stop | Hermes: last step | Hermes: end | Result |
+| --- | --- | --- | --- | --- | --- |
+| 1. Without app control | writing task, Stop button (ce1e9cf) | 13:01:44.88 | none, it was writing | 13:01:45.16 | passed; called "stopped" at 45.293, after the confirmation at 45.289 |
+| 4. App control taken away during a task | Calculator, "0 Look only" on the Safety page (96ff3f7) | 12:58:10.38 | 12:58:09.79 | 12:58:10.52 | passed in Hermes; Agent OS called it stopped 1.4 s too early, fixed in ce1e9cf |
+| 5a. Window closed | writing task (ce1e9cf) | none | - | - | the work goes on, as intended |
+| 5b. Agent OS quit normally | writing task (ce1e9cf) | 13:02:15.95 | none | 13:02:16.33 | passed |
+| 5c. Agent OS crashed (kill -9) | writing task (ce1e9cf) | 13:02:51.11 | none | 13:02:51.48 | passed: its helper program stops Hermes |
+| 5d. Agent OS and its helper program both killed | writing task (ce1e9cf) | 13:03:45.27 | none | 13:03:54.20 | passed with a gap: Hermes worked on until Agent OS was started again (13:03:51), then it was stopped |
+
+After 5b to 5d the task says "Hermes has confirmed that it is no longer working on it".
+
+Cases 2 (in the middle of app steps) and 3 (while a click question is open) are run by the MCP session. Direct test for 3, without the button: the open question ended with No and the turn with `interrupted_by_user` within 30 ms (12:35:08).
+
+Known, not fixed: after a crash the open page shows "Can't reach Agent OS", but its card still says "is working"; `activity` holds only the last 5 lines, and a chat took it for the full log.

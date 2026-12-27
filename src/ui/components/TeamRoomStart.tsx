@@ -8,7 +8,7 @@ import { getAgentDetail, getExecutionGateStatus, listAgents, listTeamRooms, star
 import { navigateTo } from "../../nav";
 import type { AgentSummary, ExecutionGateStatus, TeamRoomSummary } from "../../types";
 import { withTimeout } from "../homeShared";
-import { COST_CAP_NOTE, OPENCLAW_MODEL_PATTERN, agentLabel, agentMaker, roomStatusView, teamRoomTalkOnlyText, usd } from "../teamRoomShared";
+import { COST_CAP_NOTE, OPENCLAW_MODEL_PATTERN, agentLabel, agentMaker, roomStatusView, teamRoomBlock, teamRoomTalkOnlyText, usd } from "../teamRoomShared";
 import AgentConfirmModal from "./AgentConfirmModal";
 import Banner from "./Banner";
 import EmptyState from "./EmptyState";
@@ -156,6 +156,8 @@ export default function TeamRoomStart({ onOpenRoom }: { onOpenRoom: (id: string)
   const capSet = !costBlank && costValid;
   const formValid = taskValid && turnsValue !== null && minutesValue !== null && costValid && modelValid;
   const gateOff = gate !== null && (!gate.enabled || gate.level === 0);
+  // Known missing agent (not merely unknown): Start stays off and one sentence says why.
+  const missingAgents = teamRoomBlock(agents);
 
   async function confirmStart() {
     if (!formValid || turnsValue === null || minutesValue === null) return;
@@ -203,7 +205,7 @@ export default function TeamRoomStart({ onOpenRoom }: { onOpenRoom: (id: string)
           className="os-team__form"
           onSubmit={(event) => {
             event.preventDefault();
-            if (formValid && !gateOff) setConfirmOpen(true);
+            if (formValid && !gateOff && !missingAgents) setConfirmOpen(true);
           }}
         >
           <h2 className="os-team__h">The task</h2>
@@ -309,12 +311,14 @@ export default function TeamRoomStart({ onOpenRoom }: { onOpenRoom: (id: string)
           </label>
 
           <div className="os-team__go">
-            <button type="submit" className="os-btn os-btn--primary" disabled={!formValid || gateOff}>
+            <button type="submit" className="os-btn os-btn--primary" disabled={!formValid || gateOff || missingAgents !== null}>
               <Play size={16} aria-hidden="true" />
               Start room
             </button>
             <span className="os-team__hint">
-              {!formValid && taskTrimmed.length > 0
+              {missingAgents
+                ? missingAgents
+                : !formValid && taskTrimmed.length > 0
                 ? "Check the fields above: turns 2 to 12, minutes 1 to 30, cost above 0, and a plain model name."
                 : "You can stop it at any time."}
             </span>

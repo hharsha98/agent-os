@@ -742,6 +742,15 @@
 .os-modal .os-newsess__recent button.os-chip[aria-pressed="true"] {
   border-color: var(--os-text-1);
 }
+/* An agent known not to be installed: the chip is off and says so in plain sight, not only to screen readers. */
+.os-modal .os-newsess__chips button.os-chip:disabled {
+  border-color: var(--os-line-1);
+}
+.os-newsess__missing {
+  margin-left: 4px;
+  font-size: 12px;
+  font-weight: 450;
+}
 .os-newsess__recent-name {
   max-width: 220px;
   overflow: hidden;

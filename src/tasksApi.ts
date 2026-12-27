@@ -66,6 +66,8 @@ export interface TaskView {
   firstTime?: boolean;
   // Where the Yes was given: the Agent OS window, or the button in Claude Code ("chat"). Null (or missing, on an older server) before a Yes.
   answeredIn?: "chat" | "window" | null;
+  // The task is over for Agent OS, but Hermes has not confirmed that it stopped.
+  unconfirmed?: boolean;
 }
 
 // "The Yes in the chat" (server/runtime/tasks/chat-answer.js): how many chat keys are allowed, and a pairing that waits for

@@ -178,6 +178,24 @@ test("modern: a task that comes back because Hermes has no AI model says so plai
   });
 });
 
+test("modern: without Hermes's confirmation neither get_task nor stop_task says that the task was stopped", async () => {
+  await withStack(async ({ s, modernTool }) => {
+    const { taskId } = (await modernTool("give_task", GIVE)).structuredContent;
+    await yes(s, { id: taskId, fingerprint: await fingerprintOf(s, taskId) });
+    s.runManager.stopRun = async (id) => s.runManager.finish(id, "stopped", [
+      { type: "system", text: "Hermes started working.", sessionId: "local-abc" },
+      { type: "system", text: "Hermes did not confirm that the work ended." }
+    ]);
+    for (const tool of ["stop_task", "get_task"]) {
+      const got = await modernTool(tool, { taskId });
+      assert.match(got.content[0].text, /^Hermes has not confirmed that it stopped\. It may still be working\./, tool);
+      assert.match(got.structuredContent.next, /^Tell the person exactly this: "Hermes has not confirmed that it stopped\./);
+      assert.match(got.structuredContent.checked.note, /Hermes has not confirmed that it stopped/);
+      assert.equal(got.structuredContent.finished, true);
+    }
+  });
+});
+
 test("modern: a task text with newlines, HTML and direction marks goes in and comes back unchanged", async () => {
   await withStack(async ({ s, modernTool }) => {
     const task = "<img src=x onerror=alert(1)>\nSecond line\u202E reversed\n   spaced & \"quoted\"";

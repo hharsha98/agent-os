@@ -618,6 +618,13 @@ async function buildTaskRun({ taskId, task, access, apps = [], detected, runDir 
   };
 }
 
+// Ends the work of one handed task in Hermes itself, for when its helper program is gone. `ended` is true only when Hermes says so.
+async function interruptTask({ detected, sessionId }) {
+  const home = await resolveHermesHome();
+  const env = home ? { ...envWithoutServerSecrets(), HERMES_HOME: home } : envWithoutServerSecrets();
+  return interruptHermesSession({ hermesPath: detected.path, env, sessionId, timeoutMs: 6000 });
+}
+
 export default {
   id: "hermes",
   label: "Hermes Agent",
@@ -630,6 +637,7 @@ export default {
   buildRun,
   taskSupport,
   buildTaskRun,
+  interruptTask,
   parseLine,
   service,
   safetyAction

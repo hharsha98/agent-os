@@ -1917,6 +1917,8 @@ if (isLocalMode()) {
   } catch (error) {
     console.error(error);
   }
+  // A handed task from before the restart may still keep the lock (tasks/lock.js), so that is known before the first request.
+  await getTaskManager().load();
 }
 
 const server = app.listen(port, bindHost, () => {

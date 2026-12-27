@@ -13,6 +13,12 @@ export function isOpenState(state) {
   return OPEN_STATES.has(state);
 }
 
+// An app task that is over here, but Hermes never confirmed that it stopped, and the person has not said so either: it might
+// still be clicking, so it keeps the lock (lock.js).
+export function holdsLock(task) {
+  return task.access === "computer" && !isOpenState(task.state) && task.unconfirmed === true && task.endAccepted !== true;
+}
+
 export function createTaskStore({ dir } = {}) {
   // Read on every call, so a test (or a changed Agent OS folder) is always followed.
   const folder = () => dir || path.join(runtimePaths().root, "tasks");
@@ -50,7 +56,7 @@ export function createTaskStore({ dir } = {}) {
 
   // Keeps the newest 200 finished tasks. Open ones (waiting, installing, working) are never removed.
   async function prune() {
-    const finished = (await list()).filter((task) => !isOpenState(task.state));
+    const finished = (await list()).filter((task) => !isOpenState(task.state) && !holdsLock(task));
     if (finished.length <= KEEP_FINISHED) return;
     const when = (task) => Date.parse(task.endedAt || task.createdAt || "") || 0;
     finished.sort((a, b) => when(b) - when(a));

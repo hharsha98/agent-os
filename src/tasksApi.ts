@@ -68,6 +68,8 @@ export interface TaskView {
   answeredIn?: "chat" | "window" | null;
   // The task is over for Agent OS, but Hermes has not confirmed that it stopped.
   unconfirmed?: boolean;
+  // Because of that nothing can be opened wider, until Hermes confirms or the person says here that it has stopped.
+  holdsLock?: boolean;
 }
 
 // "The Yes in the chat" (server/runtime/tasks/chat-answer.js): how many chat keys are allowed, and a pairing that waits for
@@ -136,6 +138,11 @@ export function answerTask(id: string, answer: "yes" | "no", fingerprint: string
 
 export function stopTask(id: string): Promise<{ task: TaskView }> {
   return withTimeout(request<{ task: TaskView }>(`/api/tasks/${encodeURIComponent(id)}/stop`, { method: "POST" }), TASK_LIMITS_MS.stop);
+}
+
+// The person looked and says that Hermes has stopped (only for a task that keeps the lock).
+export function acceptTaskEnd(id: string): Promise<{ task: TaskView }> {
+  return withTimeout(request<{ task: TaskView }>(`/api/tasks/${encodeURIComponent(id)}/ended`, { method: "POST" }), TASK_LIMITS_MS.answer);
 }
 
 // Words for a refused or failed request: the server's own sentence when it sent one, otherwise a plain fallback.

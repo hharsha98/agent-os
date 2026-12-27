@@ -40,6 +40,17 @@ test("the words for each kind of access", () => {
   assert.equal(h.NAME_NOTE, "The app gave this name itself. Agent OS can't check it.");
 });
 
+test("a task that keeps the lock shows even after a reload, says so when done too, and goes once the person settled it", () => {
+  const held = task({ state: "stopped", unconfirmed: true, holdsLock: true, note: "" });
+  let state = h.trackTasks(h.EMPTY_TRACK, [held], NOW);
+  assert.equal(h.visibleResults(state, NOW + 86_400_000).length, 1, "never seen at work, still shown");
+  assert.equal(h.trackTasks(state, [held], NOW + 1000), state, "once");
+  assert.equal(h.resultView(task({ state: "done", unconfirmed: true, holdsLock: true, note: "", answer: "4" })).tone, "warn");
+  state = h.dismissResult(h.trackTasks(state, [{ ...held, holdsLock: false }], NOW + 1000), held.id);
+  assert.equal(h.visibleResults(h.trackTasks(state, [{ ...held, holdsLock: false }], NOW + 2000), NOW + 2000).length, 0);
+  assert.equal(h.trackTasks(h.EMPTY_TRACK, [{ ...held, holdsLock: false }], NOW).results.length, 0, "settled: not shown after a reload");
+});
+
 test("a result that is not confirmed stays until it is dismissed, and changes when Hermes confirms later", () => {
   const id = task().id;
   let state = h.trackTasks(h.EMPTY_TRACK, [task({ id, state: "working" })], NOW);

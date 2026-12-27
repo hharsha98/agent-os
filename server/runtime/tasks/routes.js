@@ -5,7 +5,8 @@
 //   GET  /              { tasks: TaskView[], chatAnswer }  newest first, waiting and working ones first, at most 30; chatAnswer is
 //                       { allowed, pending: { code } | null } (the Yes in the chat, ./chat-answer.js) or null if it cannot be read
 //   POST /:id/answer    (a "yes" only from the window's own page, not with the launch token alone) { answer: "yes"|"no", fingerprint } -> 200 { task } | 400 | 404 { error:"not_found" } | 409 { error, message }
-//   POST /:id/stop      -> 200 { task } | 404
+//   POST /:id/stop      -> 200 { task } | 404   (on a task whose end Hermes has not confirmed: asks Hermes once more)
+//   POST /:id/ended     (window only, like a "yes") the person says that Hermes has stopped -> 200 { task } | 403 | 404
 import express from "express";
 import { TASK_ID_PATTERN } from "./store.js";
 import { getChatAnswer } from "./chat-answer.js";
@@ -70,6 +71,23 @@ export function createTasksRouter({ manager, isWindow, chatStatus = () => getCha
         return;
       }
       const task = await tasks().stop(req.params.id, { byPerson: true });
+      if (!task) {
+        res.status(404).json({ error: "not_found" });
+        return;
+      }
+      res.json({ task });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post("/:id/ended", async (req, res, next) => {
+    try {
+      if (!(typeof isWindow === "function" && isWindow(req) === true)) {
+        res.status(403).json({ error: "window_only", message: "Only the Agent OS window can say that." });
+        return;
+      }
+      const task = TASK_ID_PATTERN.test(req.params.id) ? await tasks().acceptEnd(req.params.id) : null;
       if (!task) {
         res.status(404).json({ error: "not_found" });
         return;

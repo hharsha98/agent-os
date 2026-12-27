@@ -5,15 +5,23 @@
 // "let connected apps start runs" switch on, a Yes on any task). Making it LESS open (gate off, machine control off,
 // switch off, deleting the key), saying No and pressing Stop always work.
 //
+// The lock also stays when a computer task is over for Agent OS but Hermes has not confirmed that it stopped: it might
+// still be clicking. It goes when Hermes confirms, or when the person says in the window that it has stopped.
+//
 // This module imports nothing, so routes and the task manager can both use it without a loop. The task manager is the
 // only one that sets it, and it clears it on every way a computer task can end.
 let workingTaskId = null;
+let endIsUnconfirmed = false;
 
 export const COMPUTER_TASK_LOCK_MESSAGE =
   "A helper is controlling this Mac right now. You can change this when it is done, or stop it first.";
 
-export function setComputerTaskWorking(id) {
+export const UNCONFIRMED_LOCK_MESSAGE =
+  "Hermes has not confirmed that it stopped, so it may still be controlling this Mac. Open the warning in the Agent OS window first: press Stop again, or say there that it has stopped.";
+
+export function setComputerTaskWorking(id, { unconfirmed = false } = {}) {
   workingTaskId = typeof id === "string" && id ? id : null;
+  endIsUnconfirmed = workingTaskId !== null && unconfirmed === true;
 }
 
 export function isComputerTaskWorking() {
@@ -22,7 +30,7 @@ export function isComputerTaskWorking() {
 
 // The answer a route sends when it refuses because of the lock.
 export function computerTaskLockBody() {
-  return { ok: false, error: "computer_task_working", message: COMPUTER_TASK_LOCK_MESSAGE };
+  return { ok: false, error: "computer_task_working", message: endIsUnconfirmed ? UNCONFIRMED_LOCK_MESSAGE : COMPUTER_TASK_LOCK_MESSAGE };
 }
 
 // For the two safety switches in server/index.js (the gate, machine control): goes before the handler and refuses only

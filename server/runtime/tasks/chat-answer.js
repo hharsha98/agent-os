@@ -180,6 +180,12 @@ export function createChatAnswer({ now = Date.now } = {}) {
     }
   }
 
+  // Answered in the chat: no longer open there, and the page is not needed for it. If the task comes back as a question
+  // (Hermes has no AI model yet), it counts as not shown, so the page is brought forward.
+  function noteAnswered(taskId) {
+    shown.delete(taskId);
+  }
+
   function isShownInChat(taskId) {
     const when = shown.get(taskId);
     return when !== undefined && now() - when < SHOWN_MS;
@@ -190,7 +196,7 @@ export function createChatAnswer({ now = Date.now } = {}) {
     return () => listeners.delete(listener);
   }
 
-  return { pair, status, allow, refuse, revokeAll, checkKey, noteShown, isShownInChat, onPairingWaiting };
+  return { pair, status, allow, refuse, revokeAll, checkKey, noteShown, noteAnswered, isShownInChat, onPairingWaiting };
 }
 
 let singleton = null;
@@ -325,7 +331,10 @@ export function createChatRouter({ manager, chat, verifyKey = verifyMcpKey } = {
           return;
         }
       }
-      sendTaskResult(res, await tasks().answer(req.params.id, { answer, fingerprint, from: "chat" }));
+      const result = await tasks().answer(req.params.id, { answer, fingerprint, from: "chat" });
+      if (result.ok) chatState().noteAnswered(req.params.id);
+      else chatState().noteShown(req.params.id, false); // refused: the question is closed in the chat, so the page is needed
+      sendTaskResult(res, result);
     } catch (error) {
       next(error);
     }

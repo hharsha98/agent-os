@@ -316,6 +316,32 @@ const NEXT = {
   interrupted: "Tell the person Agent OS was closed while the helper worked. Do not say the task is done."
 };
 
+// Why a waiting question can't simply be answered with Yes (no AI model yet, for example), in Agent OS's own words. Without
+// it a person who already pressed "Hand over" would think that nothing happened.
+const waitingWhy = (view) => (view.state === "waiting_for_yes" ? view.blockedBy?.message || view.note || "" : "");
+
+// The reason is told at once, without the wait a caller asked for: Hermes finds out within a second, often before get_task
+// is called. Only once for each time the question waits, so that a caller that asks again does wait and never spins.
+const toldWhy = new Map(); // task id -> what was told
+function whyIsNew(view) {
+  const why = waitingWhy(view);
+  if (!why) {
+    toldWhy.delete(view.id);
+    return false;
+  }
+  const told = `${view.expiresAt} ${why}`;
+  if (toldWhy.get(view.id) === told) return false;
+  toldWhy.set(view.id, told);
+  if (toldWhy.size > 200) toldWhy.delete(toldWhy.keys().next().value);
+  return true;
+}
+
+function nextFor(view) {
+  const why = waitingWhy(view);
+  if (why) return `Tell the person exactly this: "${why}" The question waits in the Agent OS window; open_agent_os opens it if they ask. Then call get_task with waitSeconds 45.`;
+  return NEXT[view.state] || "Call get_task to see what happened.";
+}
+
 // The one shape give_task, get_task and stop_task all return. Nothing here is the helper's own claim about itself,
 // except `answer`, which is labelled as such.
 export function taskData(view) {
@@ -333,7 +359,7 @@ export function taskData(view) {
     answer: view.answer,
     toolsUsed: view.toolsUsed,
     checked: { byAgentOS: false, note: view.note || "Nothing has been checked yet." },
-    next: NEXT[view.state] || "Call get_task to see what happened."
+    next: nextFor(view)
   };
 }
 
@@ -367,10 +393,14 @@ async function getTask(tasks, args, ctx) {
     return refusal("waitSeconds must be a number from 0 to 45.", "invalid_wait");
   }
   const seconds = Math.min(MAX_WAIT_SECONDS, Math.floor(args.waitSeconds || 0));
-  const view = seconds > 0 ? await tasks.waitForChange(args.taskId, { seconds, signal: ctx?.signal }) : await tasks.get(args.taskId);
+  let view = await tasks.get(args.taskId);
+  if (view && !whyIsNew(view) && seconds > 0) {
+    view = await tasks.waitForChange(args.taskId, { seconds, signal: ctx?.signal });
+    if (view) whyIsNew(view); // told with this answer
+  }
   if (!view) return refusal(NO_SUCH_TASK);
   const where = {
-    waiting_for_yes: "Waiting for the person to answer in the Agent OS window. Nothing has started.",
+    waiting_for_yes: `${waitingWhy(view) ? `${waitingWhy(view)} ` : ""}Waiting for the person to answer in the Agent OS window. Nothing is running.`,
     installing: `Agent OS is installing Hermes, so far ${view.elapsedSeconds} s. The task starts by itself when that is done.`,
     working: `The helper is working (${view.elapsedSeconds} s so far).`,
     done: `The helper finished after ${view.elapsedSeconds} s. ${LABEL}`

@@ -51,6 +51,15 @@ export const FIRST_TIME_WARNING = "First time: Yes also lets Agent OS run agents
 
 // Who wants to know that a new question has started to wait (the plug-in's server opens the page then).
 const questionListeners = new Set();
+function tellQuestionWaits(id) {
+  for (const listener of [...questionListeners]) {
+    try {
+      listener(id);
+    } catch {
+      // a listener must never break asking
+    }
+  }
+}
 export function onQuestionWaiting(listener) {
   questionListeners.add(listener);
   return () => questionListeners.delete(listener);
@@ -606,13 +615,7 @@ export function createTaskManager(deps = {}) {
     records.set(record.id, record);
     armExpiry(record);
     await store.save(record).catch(() => {});
-    for (const listener of [...questionListeners]) {
-      try {
-        listener(record.id);
-      } catch {
-        // a listener must never break asking
-      }
-    }
+    tellQuestionWaits(record.id);
     if (packaged()) {
       printAlert({ sessionId: `task:${record.id}`, agent: record.agentLabel, kind: "approval", text: `${askedByText} asks: ${oneLine(task, 120)}` });
     }
@@ -801,6 +804,8 @@ export function createTaskManager(deps = {}) {
     }
     await update(record, patch);
     armExpiry(record);
+    // The person may have answered in the chat and never seen the page: it is brought forward like for a new question.
+    tellQuestionWaits(record.id);
   }
 
   // A task that started and found Hermes has no usable model. Nothing was done, so it goes back to the question with the note

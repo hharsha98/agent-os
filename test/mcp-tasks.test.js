@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { createMcpKey, setMcpAllowStart } from "../server/runtime/mcp-access.js";
 import { createMcpRouter } from "../server/runtime/mcp/server.js";
 import { setComputerTaskWorking } from "../server/runtime/tasks/lock.js";
+import { onQuestionWaiting } from "../server/runtime/tasks/manager.js";
 import { ASK, makeTaskStack, sleep, until } from "./helpers/fake-tasks.js";
 import { FAKE_LOGIN_SHELL } from "./helpers/fake-agents.js";
 
@@ -148,6 +149,32 @@ test("modern: No, expiry and stop reach the model in plain words", async () => {
     const stopped = (await modernTool("stop_task", { taskId: c.taskId })).structuredContent;
     assert.deepEqual([stopped.state, stopped.finished], ["cancelled", true]);
     assert.equal(s.runManager.started.length, 0);
+  });
+});
+
+test("modern: a task that comes back because Hermes has no AI model says so plainly, and the page is told again", async () => {
+  await withStack(async ({ s, modernTool }) => {
+    const told = [];
+    const off = onQuestionWaiting((id) => told.push(id));
+    try {
+      const { taskId } = (await modernTool("give_task", GIVE)).structuredContent;
+      assert.deepEqual(told, [taskId]);
+      await yes(s, { id: taskId, fingerprint: await fingerprintOf(s, taskId) });
+      s.runManager.finish(s.runManager.started[0].id, "failed", [{ type: "error", text: "no model", code: "needs_model" }]);
+      await until(async () => (await s.manager.get(taskId)).state === "waiting_for_yes");
+      await until(() => told.length === 2);
+      const asked = Date.now();
+      const back = await modernTool("get_task", { taskId, waitSeconds: 45 });
+      assert.ok(Date.now() - asked < 2000, "the reason is told at once");
+      assert.match(back.content[0].text, /^Hermes is installed but has no AI model yet\. Choose one in Setup, then answer Yes\. Waiting for the person/);
+      assert.match(back.structuredContent.next, /^Tell the person exactly this: "Hermes is installed but has no AI model yet\./);
+      assert.equal(back.structuredContent.finished, false);
+      const again = Date.now();
+      await modernTool("get_task", { taskId, waitSeconds: 1 });
+      assert.ok(Date.now() - again >= 900, "told once: the next call waits, so nothing spins");
+    } finally {
+      off();
+    }
   });
 });
 
@@ -318,8 +345,8 @@ test("when the client hangs up while get_task waits, the wait stops and the task
       return new Promise((resolve) => options.signal.addEventListener("abort", () => resolve(stack.manager.get(id)), { once: true }));
     }
   };
-  await withStack(async ({ base, key, s }) => {
-    const given = await s.manager.ask(GIVE);
+  await withStack(async ({ base, key }) => {
+    const given = await stack.manager.ask(GIVE);
     const request = http.request(`${base}/mcp`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${key}`, "mcp-protocol-version": MODERN, "mcp-method": "tools/call", "mcp-name": "get_task" }
@@ -333,7 +360,7 @@ test("when the client hangs up while get_task waits, the wait stops and the task
     assert.equal(seen.signal.aborted, false);
     request.destroy();
     await until(() => seen.signal.aborted === true);
-    assert.equal((await s.manager.get(given.task.id)).state, "waiting_for_yes", "the task itself goes on");
+    assert.equal((await stack.manager.get(given.task.id)).state, "waiting_for_yes", "the task itself goes on");
   }, { tasks });
   await rm(stack.dir, { recursive: true, force: true });
 });

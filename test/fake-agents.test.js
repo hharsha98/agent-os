@@ -246,8 +246,10 @@ test("agent and cursor-agent answer create-chat with a fresh uuid (spike S6); FA
     assert.deepEqual([slow.killed, slow.stdout], [true, ""], "slow: still waiting when the caller gives up");
 
     // Only the Cursor names answer it, and only as exactly `create-chat`.
-    assert.doesNotMatch((await runProbe(bin.paths.claude, ["create-chat"], env)).stdout, /[0-9a-f]{8}-[0-9a-f]{4}-/);
-    assert.doesNotMatch((await runProbe(bin.paths.agent, ["create-chat", "--extra"], env)).stdout.split("FAKE_ARGV")[0], /[0-9a-f]{8}-[0-9a-f]{4}-/);
+    // Whole lines, because the rest of the output shows folder names, and a folder may have a uuid in its name.
+    const uuidLines = (probe) => probe.stdout.split("\n").filter((line) => UUID_LINE.test(line.trim()));
+    assert.deepEqual(uuidLines(await runProbe(bin.paths.claude, ["create-chat"], env)), []);
+    assert.deepEqual(uuidLines(await runProbe(bin.paths.agent, ["create-chat", "--extra"], env)), []);
 
     const calls = (await readLog(log)).filter((entry) => entry.event === "create-chat");
     assert.deepEqual(

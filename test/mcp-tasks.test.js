@@ -417,7 +417,7 @@ test("real server: the MCP key cannot reach /api/tasks; the launch token can rea
     // the launch token (a script) reads the list and may say No or Stop, but a Yes needs the window itself
     let res = await rawRequest(base, "GET", "/api/tasks", { headers: session });
     assert.equal(res.status, 200);
-    assert.deepEqual(JSON.parse(res.text), { tasks: [] });
+    assert.deepEqual(JSON.parse(res.text), { tasks: [], chatAnswer: { allowed: 0, pending: null } });
     res = await rawRequest(base, "POST", "/api/tasks/task_doesnotexist1/answer", { headers: session, body });
     assert.equal(res.status, 403);
     assert.deepEqual(JSON.parse(res.text), { error: "window_only", message: "Only the Agent OS window can say Yes." });

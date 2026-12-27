@@ -202,6 +202,7 @@ import { createLocalDoor } from "./runtime/mcp/local-door.js";
 import { createMcpRouter } from "./runtime/mcp/server.js";
 import { refuseTurningOnWhileComputerTaskWorks } from "./runtime/tasks/lock.js";
 import { createTasksRouter } from "./runtime/tasks/routes.js";
+import { createChatAnswerRouter, createChatRouter } from "./runtime/tasks/chat-answer.js";
 import { getTaskManager } from "./runtime/tasks/manager.js";
 import { createClaudeAgentsPoller } from "./runtime/sessions/claude-agents-poll.js";
 import { getSessionManager } from "./runtime/sessions/manager.js";
@@ -280,6 +281,9 @@ app.use("/hooks", createHooksRouter({ manager: getSessionManager() }));
 // Host allow-list and the Origin check above still run first, so a web page from another origin is refused
 // before the key is even looked at, and outside local mode every /mcp address answers 404.
 app.use("/mcp", createMcpRouter());
+// "The Yes in the chat" (server/runtime/tasks/chat-answer.js): the Claude Code plug-in calls /chat like /mcp: same place,
+// same Host allow-list and Origin check above, MCP key needed, no session cookie, local mode only.
+app.use("/chat", requireLocalMode, createChatRouter({ manager: getTaskManager() }));
 app.use(express.json({ limit: "2mb" }));
 // Local-mode only: every /api and /oauth request needs
 // the session cookie or the x-agent-os-token header. Demo and public mode
@@ -1106,6 +1110,7 @@ process.on("exit", () => mcpConnectionFile.removeSync());
 app.use("/api/mcp-access", requireLocalMode, createMcpAccessRouter({ getPort: () => port, connectionFile: mcpConnectionFile, door: mcpDoor }));
 // Tasks handed over by a connected app: the person's Yes or No lives here, behind the session like every /api address.
 app.use("/api/tasks", requireLocalMode, createTasksRouter({ manager: getTaskManager(), isWindow: (req) => requestIsFromWindow(req, () => port) }));
+app.use("/api/chat-answer", requireLocalMode, createChatAnswerRouter({ isWindow: (req) => requestIsFromWindow(req, () => port) }));
 app.use("/api/sessions", requireLocalMode, createSessionsRouter({ manager: sessionManager, approvals: openclawApprovals }));
 app.use("/api/recordings", requireLocalMode, createRecordingsRouter({ manager: sessionManager }));
 // Agent updates (SP5): which agents have a newer version, and the one service that updates them (a Setup

@@ -887,3 +887,49 @@ test("install: canBeInstalled is true only for a missing Hermes with an offer", 
   none.hermes.detected = { installed: false };
   assert.equal(await none.manager.canBeInstalled("hermes"), false);
 });
+
+// ---- where the Yes came from (answeredIn: the window or the button in Claude Code) ------------------------------
+
+test("answeredIn: null before a Yes, 'window' by default, 'chat' only when the chat route says so; the fingerprint does not depend on it", async () => {
+  const s = await makeTaskStack();
+  const a = (await s.manager.ask(ASK)).task;
+  const b = (await s.manager.ask({ ...ASK, task: "Another" })).task;
+  const c = (await s.manager.ask({ ...ASK, task: "Third" })).task;
+  const d = (await s.manager.ask({ ...ASK, task: "Fourth" })).task;
+  assert.equal(a.answeredIn, null);
+  const fromWindow = await s.manager.answer(a.id, { answer: "yes", fingerprint: a.fingerprint });
+  assert.equal(fromWindow.task.answeredIn, "window");
+  // anything but "chat" counts as the window
+  const odd = await s.manager.answer(b.id, { answer: "yes", fingerprint: b.fingerprint, from: "somewhere" });
+  assert.equal(odd.task.answeredIn, "window");
+  // the limit of helpers at once: make room for the next Yes
+  await s.manager.stop(a.id, { byPerson: true });
+  await s.manager.stop(b.id, { byPerson: true });
+  const before = c.fingerprint;
+  assert.equal(c.answeredIn, null);
+  const chat = await s.manager.answer(c.id, { answer: "yes", fingerprint: before, from: "chat" });
+  assert.equal(chat.task.answeredIn, "chat");
+  assert.equal((await s.manager.get(c.id)).answeredIn, "chat");
+  assert.equal(chat.task.fingerprint, before);
+  // a No gives no answeredIn
+  assert.equal((await s.manager.answer(d.id, { answer: "no", fingerprint: d.fingerprint, from: "chat" })).task.answeredIn, null);
+});
+
+test("answeredIn: a chat Yes survives the install (installing -> working), and is cleared when the question comes back", async () => {
+  const s = await missingStack();
+  const card = (await s.manager.ask(ASK)).task;
+  const said = await s.manager.answer(card.id, { answer: "yes", fingerprint: card.fingerprint, from: "chat" });
+  assert.equal(said.task.state, "installing");
+  assert.equal(said.task.answeredIn, "chat");
+  await endInstall(s);
+  await until(async () => (await stateOf(s, card.id)) === "working");
+  assert.equal((await s.manager.get(card.id)).answeredIn, "chat");
+
+  const t = await missingStack();
+  t.helperSetup.hasModelResult = false;
+  const second = (await t.manager.ask(ASK)).task;
+  await t.manager.answer(second.id, { answer: "yes", fingerprint: second.fingerprint, from: "chat" });
+  await endInstall(t);
+  await until(async () => (await stateOf(t, second.id)) === "waiting_for_yes");
+  assert.equal((await t.manager.get(second.id)).answeredIn, null, "the question is open again, so nobody has said Yes to it");
+});

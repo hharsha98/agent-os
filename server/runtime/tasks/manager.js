@@ -388,6 +388,8 @@ export function createTaskManager(deps = {}) {
       answer: record.answer ?? null,
       toolsUsed: record.toolsUsed || [],
       note: record.note || "",
+      // Where the Yes came from once it was given: "window" or "chat" (the button in Claude Code). Null before.
+      answeredIn: record.answeredIn || null,
       blockedBy
     };
   }
@@ -556,7 +558,7 @@ export function createTaskManager(deps = {}) {
     return turn;
   }
 
-  async function doAnswer(id, { answer: said, fingerprint } = {}) {
+  async function doAnswer(id, { answer: said, fingerprint, from } = {}) {
     const record = await getRecord(id);
     if (!record) return refuse("not_found", "There is no such task.");
     expireIfDue(record);
@@ -569,11 +571,17 @@ export function createTaskManager(deps = {}) {
       await update(record, { state: "declined", endedAt: iso(), note: NOTES.declined });
       return { ok: true, task: toView(record) };
     }
+    // The button in a chat speaks for the person only while connected apps may start things at all.
+    if (from === "chat" && !(await getAccess())?.allowStart) {
+      return refuse("start_not_allowed", 'Handing a task over was switched off in Agent OS, under Safety. The question still waits in the Agent OS window.');
+    }
     const { blocked, detected, needsInstall } = await checkYes(record, { fresh: true });
     if (blocked) return refuse(blocked.code, blocked.message);
     // From here to the state change there is no await.
     expireIfDue(record);
     if (record.state !== "waiting_for_yes") return refuse("not_waiting", "This question has expired. Nothing was started.");
+    // Only the chat route says from "chat"; anything else is the window. It is not part of the fingerprint.
+    record.answeredIn = from === "chat" ? "chat" : "window";
     if (needsInstall) {
       // The install takes minutes, so it runs outside this queue; only its start and its end come back through it.
       // The state changes at once (update mutates before it saves) and the task joins the install before any await,
@@ -693,7 +701,7 @@ export function createTaskManager(deps = {}) {
     if (again.blocked) {
       // Not started. The question comes back with a fresh 10 minutes, without the install text, so it needs a new Yes.
       const createdMs = now();
-      Object.assign(record, { install: null, installStartedAt: null, activity: [], note: "" });
+      Object.assign(record, { install: null, installStartedAt: null, activity: [], note: "", answeredIn: null });
       const patch = {
         state: "waiting_for_yes",
         expiresAt: iso(createdMs + expiryMs),

@@ -6,6 +6,15 @@
 import { useEffect, useRef, useState } from "react";
 import { createMcpAccessKey, getMcpAccess, revokeMcpAccessKey, setMcpAllowStart, setMcpLocalConnect } from "../../mcpAccessApi";
 import { friendlyError } from "../../setupApi";
+import { getChatAnswerStatus, revokeChatAnswer } from "../../tasksApi";
+import type { ChatAnswerStatus } from "../../tasksApi";
+import {
+  CHAT_SAFETY_HEADING,
+  CHAT_SAFETY_HELP,
+  CHAT_SAFETY_TAKE_BACK,
+  canTakeBack,
+  safetyStateText
+} from "../chatAnswerShared";
 import {
   CODEX_HTTP_NOTE,
   claudeHttpCommand,
@@ -64,6 +73,8 @@ export default function SafetyConnectedApps() {
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   // True after the server said a computer task is working: nothing that widens access can be pressed until dismissed.
   const [locked, setLocked] = useState(false);
+  // "The button in Claude Code may say Yes for you": null where the server has no such thing (an older one).
+  const [chat, setChat] = useState<ChatAnswerStatus | null>(null);
   const alive = useRef(true);
 
   useEffect(() => {
@@ -77,6 +88,8 @@ export default function SafetyConnectedApps() {
       } catch {
         if (alive.current) setLoadFailed(true);
       }
+      const chatNow = await withTimeout(getChatAnswerStatus(), TIMEOUT_MS).catch(() => null);
+      if (alive.current) setChat(chatNow);
     })();
     return () => {
       alive.current = false;
@@ -124,6 +137,13 @@ export default function SafetyConnectedApps() {
       setStatus((prev) => (prev ? { ...prev, keySet: next.keySet, keyCreatedAt: next.keyCreatedAt, allowStart: next.allowStart } : prev));
       setConfirmRevoke(false);
       await readAgain();
+    });
+  }
+
+  function takeBack() {
+    return change(async () => {
+      const next = await withTimeout(revokeChatAnswer(), TIMEOUT_MS);
+      if (alive.current && next) setChat(next);
     });
   }
 
@@ -304,6 +324,22 @@ export default function SafetyConnectedApps() {
             <span>{MCP_SWITCH_LABEL}</span>
           </label>
           <p id="os-saf-mcp-switch-help" className="os-saf-mcp__note">{MCP_SWITCH_HELP}</p>
+
+          {chat ? (
+            <div className="os-saf-mcp__block" role="group" aria-labelledby="os-saf-mcp-chat-title" data-testid="chat-answer-block">
+              <h3 id="os-saf-mcp-chat-title" className="os-saf-mcp__h3">
+                {CHAT_SAFETY_HEADING} <span className="os-saf-mcp__tag">{safetyStateText(chat)}</span>
+              </h3>
+              <p className="os-saf-mcp__note">{CHAT_SAFETY_HELP}</p>
+              {canTakeBack(chat) ? (
+                <div className="os-saf-mcp__actions">
+                  <button type="button" className="os-btn os-btn--secondary" disabled={busy} onClick={() => void takeBack()}>
+                    {CHAT_SAFETY_TAKE_BACK}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           <h3 className="os-saf-mcp__h3">{MCP_TOOLS_HEADING}</h3>
           <div className="os-saf-mcp__tablewrap">

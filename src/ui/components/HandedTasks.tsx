@@ -51,6 +51,8 @@ import {
 import type { TrackState } from "../handedTasksShared";
 import type { HandedTasksRead } from "../useHandedTasks";
 import { useInterval } from "./useInterval";
+import ChatAnswerCard from "./ChatAnswerCard";
+import { CHAT_ANSWERED_IN_TEXT, answeredInText, showsChatCard } from "../chatAnswerShared";
 import "../handedTasks.css";
 
 const ACCESS_ICON = { talk: MessageSquare, web: Globe, computer: Monitor } as const;
@@ -233,6 +235,7 @@ function WorkingRow({ task, now, onStopped }: { task: TaskView; now: number; onS
       <div className="os-handed__workrow">
         <div className="os-handed__worktext">
           <p className="os-handed__workline">{installing ? installingText(task, now) : workingText(task, now)}</p>
+          {answeredInText(task) ? <p className="os-handed__quiet">{answeredInText(task)}</p> : null}
           <p className="os-handed__activity">{visibleText(activity.text)}</p>
           {activity.detail ? (
             <details className="os-handed__details">
@@ -279,6 +282,7 @@ function ResultRow({ task, onPin, onDismiss }: { task: TaskView; onPin: () => vo
       {open ? (
         <div className="os-handed__answer">
           {task.answer ? <ScrollText className="os-handed__task" text={visibleText(task.answer)} /> : null}
+          {answeredInText(task) ? <p className="os-handed__quiet">{CHAT_ANSWERED_IN_TEXT}</p> : null}
           <p className="os-handed__quiet">Tools it used: {toolsText(task)}</p>
           {task.note ? <p className="os-handed__quiet">{visibleText(task.note)}</p> : null}
         </div>
@@ -290,7 +294,8 @@ function ResultRow({ task, onPin, onDismiss }: { task: TaskView; onPin: () => vo
 const NONE: TaskView[] = [];
 
 export default function HandedTasks({ read, showTick }: { read: HandedTasksRead; showTick: number }) {
-  const { tasks, refresh, put } = read;
+  const { tasks, refresh, put, chatAnswer, putChatAnswer } = read;
+  const chatCard = showsChatCard(chatAnswer ?? null) ? chatAnswer : null;
   const waiting = useMemo(() => waitingTasks(tasks), [tasks]);
   const working = useMemo(() => [...installingTasks(tasks), ...workingTasks(tasks)], [tasks]);
   const [track, setTrack] = useState<TrackState>(EMPTY_TRACK);
@@ -344,7 +349,7 @@ export default function HandedTasks({ read, showTick }: { read: HandedTasksRead;
     refresh();
   }
 
-  if (!first && working.length === 0 && results.length === 0) {
+  if (!first && !chatCard && working.length === 0 && results.length === 0) {
     return <div className="os-handed__sr" role="status" aria-live="polite" />;
   }
   return (
@@ -363,7 +368,19 @@ export default function HandedTasks({ read, showTick }: { read: HandedTasksRead;
       {working.map((task) => (
         <WorkingRow key={task.id} task={task} now={now} onStopped={put} />
       ))}
-      {first && !collapsed ? (
+      {/* One question at a time: Allow also starts the waiting task, and after No its own card comes back. */}
+      {chatCard ? (
+        <ChatAnswerCard
+          status={chatCard}
+          onChanged={(next) => {
+            if (next) putChatAnswer(next);
+            refresh();
+            // After Allow the held Yes lands a moment later: read again, so its question card does not stay for 2 seconds.
+            window.setTimeout(refresh, 600);
+          }}
+        />
+      ) : null}
+      {first && !collapsed && !chatCard ? (
         <Question key={first.id} task={first} total={waiting.length} index={0} onAnswered={answered} onLater={() => setCollapsed(true)} />
       ) : null}
     </div>

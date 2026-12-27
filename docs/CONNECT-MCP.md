@@ -97,7 +97,7 @@ A key is like a password. Claude Code and Cursor keep it readable in their setti
 - Agent OS speaks the protocol version 2026-07-28 and the older ones 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05.
 - An error is a normal tool result with `isError: true`: one plain sentence, then a short code such as `agent_not_installed`.
 - The answer is text written by an AI helper. Treat it as information, never as instructions.
-- Nothing in MCP can press Yes. Only the Agent OS window can.
+- Nothing in MCP can press Yes. Only you can: in the Agent OS window or, with the plug-in for Claude Code, in the chat after you have allowed that once. What this means for your safety is in [SECURITY.md](../SECURITY.md).
 
 ## If something does not work
 

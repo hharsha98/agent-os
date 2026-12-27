@@ -100,6 +100,9 @@ test("the clock and the working lines", () => {
   assert.equal(h.elapsedText(-5), "0:00");
   const w = task({ state: "working", startedAt: iso(42_000), elapsedSeconds: 40 });
   assert.equal(h.workingText(w, NOW), "Hermes Agent is working for Claude Code · 0:42");
+  // Contact lost: the row must not go on saying that the helper works.
+  assert.equal(h.lostContactText(w), "Agent OS does not answer, so this page can't see whether Hermes is still working. If this stays, open Agent OS again: it then tells Hermes to stop.");
+  assert.match(h.lostContactText({ ...w, state: "installing" }), /is still being installed\. If this stays, open Agent OS again\.$/);
   assert.equal(h.controllingText(w), "Hermes is controlling this Mac");
   assert.equal(h.lastActivity(w), "Starting…");
   assert.equal(h.lastActivity({ ...w, activity: ["a", "Reading the page"] }), "Reading the page");

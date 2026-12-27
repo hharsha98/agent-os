@@ -32,6 +32,7 @@ import {
   installTitle,
   installingTasks,
   installingText,
+  lostContactText,
   pinResult,
   positionText,
   safetyButtonLabel,
@@ -207,7 +208,7 @@ function Question({
   );
 }
 
-function WorkingRow({ task, now, onStopped }: { task: TaskView; now: number; onStopped: (task: TaskView) => void }) {
+function WorkingRow({ task, now, lost, onStopped }: { task: TaskView; now: number; lost: boolean; onStopped: (task: TaskView) => void }) {
   const [stopping, setStopping] = useState(false);
   const [problem, setProblem] = useState("");
   // "Stopping…" stays until the state changes (the row is gone, or the task ended).
@@ -225,7 +226,7 @@ function WorkingRow({ task, now, onStopped }: { task: TaskView; now: number; onS
     }
   }
   const installing = task.state === "installing";
-  const computer = task.access === "computer" && !installing;
+  const computer = task.access === "computer" && !installing && !lost;
   const activity = activityView(task);
   return (
     <div className={`os-handed__work${computer ? " os-handed__work--bar" : ""}`} data-handed-work={task.id}>
@@ -237,10 +238,10 @@ function WorkingRow({ task, now, onStopped }: { task: TaskView; now: number; onS
       ) : null}
       <div className="os-handed__workrow">
         <div className="os-handed__worktext">
-          <p className="os-handed__workline">{installing ? installingText(task, now) : workingText(task, now)}</p>
+          <p className="os-handed__workline">{lost ? lostContactText(task) : installing ? installingText(task, now) : workingText(task, now)}</p>
           {answeredInText(task) ? <p className="os-handed__quiet">{answeredInText(task)}</p> : null}
-          <p className="os-handed__activity">{visibleText(activity.text)}</p>
-          {activity.detail ? (
+          {lost ? null : <p className="os-handed__activity">{visibleText(activity.text)}</p>}
+          {activity.detail && !lost ? (
             <details className="os-handed__details">
               <summary>Details</summary>
               <p className="os-handed__activity os-mono">{visibleText(activity.detail)}</p>
@@ -329,7 +330,7 @@ function ResultRow({ task, onPin, onDismiss, onChanged }: { task: TaskView; onPi
 const NONE: TaskView[] = [];
 
 export default function HandedTasks({ read, showTick }: { read: HandedTasksRead; showTick: number }) {
-  const { tasks, refresh, put, chatAnswer, putChatAnswer } = read;
+  const { tasks, stale, refresh, put, chatAnswer, putChatAnswer } = read;
   const chatCard = showsChatCard(chatAnswer ?? null) ? chatAnswer : null;
   const waiting = useMemo(() => waitingTasks(tasks), [tasks]);
   const working = useMemo(() => [...installingTasks(tasks), ...workingTasks(tasks)], [tasks]);
@@ -402,7 +403,7 @@ export default function HandedTasks({ read, showTick }: { read: HandedTasksRead;
         />
       ))}
       {working.map((task) => (
-        <WorkingRow key={task.id} task={task} now={now} onStopped={put} />
+        <WorkingRow key={task.id} task={task} now={now} lost={stale} onStopped={put} />
       ))}
       {/* One question at a time: Allow also starts the waiting task, and after No its own card comes back. */}
       {chatCard ? (

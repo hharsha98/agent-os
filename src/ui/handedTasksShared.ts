@@ -265,6 +265,13 @@ export function workingText(task: TaskView, now: number): string {
   return `${task.agentLabel} is working for ${askerName(task)} · ${elapsedText(liveSeconds(task, now))}`;
 }
 
+// The last read failed (Agent OS was closed, or crashed): never go on saying "is working", nobody here can see that.
+export function lostContactText(task: TaskView): string {
+  const name = shortAgentName(task.agentLabel);
+  if (task.state === "installing") return `Agent OS does not answer, so this page can't see whether ${name} is still being installed. If this stays, open Agent OS again.`;
+  return `Agent OS does not answer, so this page can't see whether ${name} is still working. If this stays, open Agent OS again: it then tells ${name} to stop.`;
+}
+
 export function installingText(task: TaskView, now: number): string {
   return `Installing ${shortAgentName(task.agentLabel)} for ${askerName(task)} · ${elapsedText(liveSeconds(task, now))}`;
 }

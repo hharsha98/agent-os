@@ -91,7 +91,7 @@ Full suite at 85b46a3: 2,771 tests, 2,766 pass, 0 fail, 5 skipped. (One version-
 | Claude Code: removal, and the same version installed again | works at fd2a100: about two and a half minutes after a real uninstall the server ended by itself and took its copy and key file away. Before, it did not notice, because Claude Code keeps the folder and only marks it (`.orphaned_at`); installing the same version again clears the mark |
 | Nobody answers for 10 minutes, safety level 0 | the question ended by itself after 10 minutes ("Nobody answered within 10 minutes. Nothing was started."), the level stayed at 0; the card offers "Yes, allow and start" |
 | Both hand-over plug-ins in one Claude Code (a copy of the desk's plug-in with a stand-in desk) | 8 questions in both load orders, always exactly one pop-up, never both; each answered No, a Yes was not tested. Two lines named "Agent OS" above the prompt can confuse a person |
-| Claude Code desktop app | not tested on this version |
+| Claude Code desktop app | half tested at af6993b, in an open chat of the real app: the plug-in loaded, Agent OS started by itself, the question was ready in under 4 s and was withdrawn without starting anything. Still open: a Yes with an answer, and the pop-up inside the app's chat |
 
 ### Stop, proven with Hermes's own log
 

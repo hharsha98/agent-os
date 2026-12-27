@@ -505,7 +505,7 @@ test("start_run is refused while the switch is off, and the readers still work",
     await s.makeKey();
     const refused = await s.tool("start_run", { agent: "claude", task: "say hi" });
     assert.equal(refused.isError, true);
-    assert.match(refused.content[0].text, /^Starting runs from a connected app is off\. In Agent OS, open Safety and turn on "Let connected apps start runs"\./);
+    assert.match(refused.content[0].text, /^Starting runs from a connected app is off\. In Agent OS, open Safety and turn on "Let connected apps start runs and ask for tasks"\./);
     assert.deepEqual(await getRunManager().listRuns({ limit: 50 }), []);
     for (const name of ["list_agents", "get_safety_level", "list_runs"]) assert.equal((await s.tool(name)).isError, undefined, name);
   });
@@ -1000,7 +1000,7 @@ test("the key is in no response but the one that made it, and not in any file or
     }
     // What the person's page may show: whether a key exists, never the key or its hash.
     const status = (await s.api("GET", "/api/mcp-access")).body;
-    assert.deepEqual(Object.keys(status).sort(), ["allowStart", "headerName", "keyCreatedAt", "keySet", "url"]);
+    assert.deepEqual(Object.keys(status).sort(), ["allowStart", "command", "connectionFile", "door", "headerName", "keyCreatedAt", "keySet", "localConnect", "url"]);
     assert.equal(status.headerName, "Authorization");
     assert.match(status.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
   });

@@ -178,3 +178,26 @@ export const TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
   }
 ];
+
+// ---- only in the local command (stdio) --------------------------------------------------------------------------
+// The program a client starts itself (./stdio.mjs) offers one tool more than the server does. It is kept apart from
+// TOOLS on purpose: the server at /mcp never lists it and cannot do it, because only a program that runs on this
+// computer can open an app.
+
+// The name of the switch on the Safety page, as a person reads it. The sentences a model reads use the same words.
+export function localConnectName(platform = process.platform) {
+  return platform === "darwin" ? "Programs on this Mac" : "Programs on this computer";
+}
+
+export const OPEN_AGENT_OS_TOOL = {
+  name: "open_agent_os",
+  title: "Open Agent OS",
+  description:
+    "Open the Agent OS app on this computer and wait until it answers. Use it only when another Agent OS tool says Agent OS is not open. " +
+    "It starts no task and no run. If Agent OS is already open it says so and does nothing.",
+  inputSchema: NO_INPUT,
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+};
+
+// What the local command lists: always this, whether or not the app is open.
+export const STDIO_TOOLS = [...TOOLS, OPEN_AGENT_OS_TOOL];

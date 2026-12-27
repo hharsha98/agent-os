@@ -20,6 +20,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { buildMcpStdio, PLUGIN_COPY } from "./build-mcp-stdio.mjs";
 import { copyNodePty, parseTargetArgs } from "./node-pty-bundle.mjs";
 
 const require = createRequire(import.meta.url);
@@ -87,6 +88,10 @@ async function main() {
     bundle: true,
     logLevel: "info"
   });
+
+  // The local command other apps start ("Programs on this Mac", server/runtime/mcp/stdio.mjs): one file next to server.mjs,
+  // and the same file for the plug-in, so the two can never differ.
+  await buildMcpStdio({ outFiles: [path.join(outDir, "agent-os-mcp.mjs"), PLUGIN_COPY] });
 
   await cp(distDir, path.join(outDir, "web"), { recursive: true });
 

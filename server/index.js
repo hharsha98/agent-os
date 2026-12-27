@@ -197,6 +197,8 @@ import { createOpenRouterCallbackHandler, createOpenRouterStartHandler } from ".
 import { setServerPort } from "./runtime/server-info.js";
 import { createHooksRouter } from "./runtime/sessions/hooks.js";
 import { createMcpAccessRouter } from "./runtime/mcp/routes.js";
+import { createConnectionFile } from "./runtime/mcp/connection-file.js";
+import { createLocalDoor } from "./runtime/mcp/local-door.js";
 import { createMcpRouter } from "./runtime/mcp/server.js";
 import { refuseTurningOnWhileComputerTaskWorks } from "./runtime/tasks/lock.js";
 import { createTasksRouter } from "./runtime/tasks/routes.js";
@@ -1094,7 +1096,14 @@ const sessionManager = getSessionManager();
 const openclawApprovals = createOpenclawApprovals({ manager: sessionManager });
 registerShutdownTask("openclaw-approvals", () => openclawApprovals.stop());
 // The Safety page's controls for the key and the start switch: cookie-gated like every /api address.
-app.use("/api/mcp-access", requireLocalMode, createMcpAccessRouter({ getPort: () => port }));
+// The two ways in besides the main address: the private connection file ("Programs on this Mac") and the fixed-port door
+// ("Another app with a key"). Both are opened and closed to match the switches, and both are taken away when Agent OS quits.
+const mcpConnectionFile = createConnectionFile({ getPort: () => port });
+const mcpDoor = createLocalDoor();
+registerShutdownTask("mcp-connection-file", () => mcpConnectionFile.remove());
+registerShutdownTask("mcp-door", () => mcpDoor.close());
+process.on("exit", () => mcpConnectionFile.removeSync());
+app.use("/api/mcp-access", requireLocalMode, createMcpAccessRouter({ getPort: () => port, connectionFile: mcpConnectionFile, door: mcpDoor }));
 // Tasks handed over by a connected app: the person's Yes or No lives here, behind the session like every /api address.
 app.use("/api/tasks", requireLocalMode, createTasksRouter({ manager: getTaskManager(), isWindow: (req) => requestIsFromWindow(req, () => port) }));
 app.use("/api/sessions", requireLocalMode, createSessionsRouter({ manager: sessionManager, approvals: openclawApprovals }));
@@ -1888,6 +1897,10 @@ const server = app.listen(port, bindHost, () => {
   getRunManager().recoverStaleRuns().catch((error) => console.error(error));
   // Handed tasks that were waiting or working when the last process died: say so on their records.
   getTaskManager().recover().catch((error) => console.error(error));
+  // Now the real port is known: write the connection file (if "Programs on this Mac" is on) and open the door (if a key is set).
+  // A problem is shown on the Safety page, never printed (nothing here may carry a key).
+  mcpConnectionFile.sync().catch(() => {});
+  mcpDoor.sync().catch(() => {});
   // Same for Team Rooms that were mid-discussion when the last process died.
   recoverStaleRooms().catch((error) => console.error(error));
   // Planning decision Q23: start reading the login shell's environment now,

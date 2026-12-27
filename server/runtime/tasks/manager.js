@@ -361,7 +361,7 @@ export function createTaskManager(deps = {}) {
   async function ask({ agent, task, access, apps, reason, askedBy } = {}) {
     const allow = await getAccess();
     if (!allow?.allowStart) {
-      return refuse("start_not_allowed", 'Handing a task over is off. In Agent OS, open Safety and turn on "Let connected apps start runs".');
+      return refuse("start_not_allowed", 'Handing a task over is off. In Agent OS, open Safety and turn on "Let connected apps start runs and ask for tasks".');
     }
     const gate = await getGate();
     if (!gate || gate.level < 1) {

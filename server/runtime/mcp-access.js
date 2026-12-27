@@ -5,13 +5,19 @@
 // so a plain hash is enough: there is nothing to guess), so even someone who reads this file cannot use it
 // to get in. The key is never logged, never written anywhere else and never part of any status answer.
 //
-// The switch ("Let connected apps start runs") is off until the person turns it on, and it goes back off
-// when the key is revoked. Neither the key nor the switch can change the safety level.
+// The switch ("Let connected apps start runs and ask for tasks") is off until the person turns it on, and it goes back off
+// when the key is revoked (and no other way in is on). Neither the key nor the switch can change the safety level.
+//
+// There is a second way in, "Programs on this Mac" (localConnect, see ./mcp/connection-file.js and ./mcp/stdio.mjs):
+// a switch, and a key that is made fresh at every start of the server and lives only in memory (as a hash) and in a
+// private file. That key counts ONLY while the switch is on. The start switch belongs to "a key or the local way in".
 import crypto from "node:crypto";
 import { readJson, runtimePaths, writeJson } from "./store.js";
 
 const CONFIG_FILE = "mcp-access.json";
 const KEY_PREFIX = "aos_mcp_";
+// The key of the local connection file lives in connection-file.js; only its SHA-256 is handed over, and only here.
+let localKeyHash = null;
 const MIN_PRESENTED = 8;
 const MAX_PRESENTED = 200;
 
@@ -31,7 +37,8 @@ async function readConfig() {
   return {
     keyHash,
     keyCreatedAt: keyHash && typeof config.keyCreatedAt === "string" ? config.keyCreatedAt : null,
-    allowStart: keyHash ? config.allowStart === true : false
+    localConnect: config.localConnect === true,
+    allowStart: keyHash || config.localConnect === true ? config.allowStart === true : false
   };
 }
 
@@ -40,7 +47,7 @@ async function save(config) {
 }
 
 function publicStatus(config) {
-  return { keySet: config.keyHash !== null, keyCreatedAt: config.keyCreatedAt, allowStart: config.allowStart };
+  return { keySet: config.keyHash !== null, keyCreatedAt: config.keyCreatedAt, allowStart: config.allowStart, localConnect: config.localConnect };
 }
 
 export async function getMcpAccessStatus() {
@@ -68,10 +75,12 @@ export function createMcpKey() {
   });
 }
 
-// No key means no way in, so the start switch goes off too: a later key starts from "read only".
+// No key and no local way in means no way in, so the start switch goes off too: a later key starts from "read only".
+// If "Programs on this Mac" is on, that way in still exists and the switch stays where the person left it.
 export function revokeMcpKey() {
   return inTurn(async () => {
-    const next = { keyHash: null, keyCreatedAt: null, allowStart: false };
+    const config = await readConfig();
+    const next = { ...config, keyHash: null, keyCreatedAt: null, allowStart: config.localConnect && config.allowStart };
     await save(next);
     return publicStatus(next);
   });
@@ -85,19 +94,44 @@ export function setMcpAllowStart(on) {
   }
   return inTurn(async () => {
     const config = await readConfig();
-    // With no key there is nothing for the switch to belong to, so it stays off.
-    const next = { ...config, allowStart: on && config.keyHash !== null };
+    // With no key and no local way in there is nothing for the switch to belong to, so it stays off.
+    const next = { ...config, allowStart: on && (config.keyHash !== null || config.localConnect) };
     await save(next);
     return publicStatus(next);
   });
 }
 
-// Compares hashes, not keys, so the comparison takes the same time whatever the input is.
+// "Programs on this Mac". Turning it off also takes the start switch off when no key is left to hold it up.
+export function setMcpLocalConnect(on) {
+  if (typeof on !== "boolean") {
+    const error = new Error("on must be true or false");
+    error.status = 400;
+    return Promise.reject(error);
+  }
+  return inTurn(async () => {
+    const config = await readConfig();
+    const next = { ...config, localConnect: on, allowStart: (on || config.keyHash !== null) && config.allowStart };
+    await save(next);
+    return publicStatus(next);
+  });
+}
+
+// connection-file.js hands over the hash of the key it just wrote (a 64-character hex text), or null when the file is gone.
+export function setLocalKeyHash(hex) {
+  localKeyHash = typeof hex === "string" && /^[0-9a-f]{64}$/.test(hex) ? Buffer.from(hex, "hex") : null;
+}
+
+function sameHash(wanted, given) {
+  return wanted !== null && wanted.length === given.length && crypto.timingSafeEqual(wanted, given);
+}
+
+// Compares hashes, not keys, so the comparison takes the same time whatever the input is. The key of the local
+// connection file is only good while the person's "Programs on this Mac" switch is on.
 export async function verifyMcpKey(presented) {
   if (typeof presented !== "string" || presented.length < MIN_PRESENTED || presented.length > MAX_PRESENTED) return false;
-  const { keyHash } = await readConfig();
-  if (!keyHash) return false;
-  const wanted = Buffer.from(keyHash, "hex");
+  const { keyHash, localConnect } = await readConfig();
   const given = sha256(presented);
-  return wanted.length === given.length && crypto.timingSafeEqual(wanted, given);
+  const isKey = sameHash(keyHash ? Buffer.from(keyHash, "hex") : null, given);
+  const isLocal = sameHash(localKeyHash, given);
+  return isKey || (localConnect && isLocal);
 }

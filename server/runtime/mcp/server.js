@@ -10,7 +10,7 @@
 //     the person made on the Safety page (only its hash is stored; see ../mcp-access.js). No key, or a wrong
 //     one, answers 401 and nothing else. There is no WWW-Authenticate header on purpose: a client that sees
 //     one may start an OAuth sign-in this server does not have;
-//   - nine tools. Four read. start_run needs the person's switch ("Let connected apps start runs") AND the
+//   - nine tools. Four read. start_run needs the person's switch ("Let connected apps start runs and ask for tasks") AND the
 //     execution gate at level 1 or higher, starts only Claude Code (locked to its reading tools, see
 //     agents/claude.js), never uses an OpenRouter brain, never continues by itself, and at most 2 such runs
 //     go at once. stop_run only stops runs started from a connected app;
@@ -250,7 +250,7 @@ function startRefusal(result) {
 async function startRun(manager, args) {
   const access = await getMcpAccessStatus();
   if (!access.allowStart) {
-    return refusal('Starting runs from a connected app is off. In Agent OS, open Safety and turn on "Let connected apps start runs".', "start_not_allowed");
+    return refusal('Starting runs from a connected app is off. In Agent OS, open Safety and turn on "Let connected apps start runs and ask for tasks".', "start_not_allowed");
   }
   if (typeof args.agent !== "string" || !STARTABLE.includes(args.agent)) {
     return refusal("From a connected app, only Claude Code can be started for now: Codex and Cursor can't yet be locked to read-only as tightly.", "invalid_agent");

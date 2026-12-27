@@ -272,10 +272,53 @@ export function createAppChecker({ apps, psComm = defaultPsComm, real = realpath
   };
 }
 
+// ---- where the windows are --------------------------------------------------------------------------------------
+// Hermes works out a click from where the window was when it last looked. When the window has moved since (the person
+// dragged it), that click would land on whatever is there now. So the places are read after each look and again just
+// before each click. Only numbers are read: window, process, place and size, never a title.
+
+const WINDOW_PLACES = `ObjC.import("CoreGraphics");
+const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))) || [];
+JSON.stringify(list.filter((w) => w.kCGWindowLayer === 0).map((w) => { const b = w.kCGWindowBounds;
+  return { id: w.kCGWindowNumber, pid: w.kCGWindowOwnerPID, x: b.X, y: b.Y, width: b.Width, height: b.Height }; }))`;
+
+// -> the open windows, or null when macOS did not say.
+function defaultWindowPlaces() {
+  return new Promise((resolve) => {
+    execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", WINDOW_PLACES], { windowsHide: true, timeout: 3000 }, (error, stdout) => {
+      try {
+        const list = error ? null : JSON.parse(String(stdout));
+        resolve(Array.isArray(list) ? list : null);
+      } catch {
+        resolve(null);
+      }
+    });
+  });
+}
+
+// Is a click still going where Hermes looked? With a known window: that one must be in the same place and not smaller.
+// Without one (Hermes only named the app): none of the approved apps' windows may have moved. Unknown is No.
+export function windowsStayed(before, now, windowId = null) {
+  if (!Array.isArray(before) || !Array.isArray(now)) return false;
+  const same = (old) => {
+    const cur = now.find((entry) => entry.id === old.id);
+    return cur ? cur.x === old.x && cur.y === old.y && cur.width >= old.width && cur.height >= old.height : null;
+  };
+  if (windowId !== null && windowId !== undefined) {
+    const old = before.find((entry) => String(entry.id) === String(windowId));
+    return old ? same(old) === true : false;
+  }
+  const results = before.map(same);
+  return results.includes(true) && !results.includes(false);
+}
+
 // ---- the questions Hermes asks ---------------------------------------------------------------------------------
 
 const INPUT_COMMAND =
   /^computer_use: (?:click named control\b|click\b|double_click\b|right_click\b|middle_click\b|drag\b|scroll\b|type\b|key\b|set_value\b|move\b|run_steps\b)/;
+
+// Actions that go to a place on the screen. Typing and key presses go to the program instead.
+const POINTER_COMMAND = /^computer_use: (?:click\b|double_click\b|right_click\b|middle_click\b|drag\b|scroll\b|move\b|run_steps\b)/;
 
 function stepsOf(args) {
   return Array.isArray(args?.steps) ? args.steps.filter((step) => step && typeof step === "object") : [];
@@ -298,7 +341,8 @@ export async function decideApproval({
   openArgs = {},
   target = null,
   focusedApp = null,
-  appAllowed = async () => false
+  appAllowed = async () => false,
+  stayed = async () => true
 } = {}) {
   const text = String(command ?? "");
   if (access !== "computer") return { allow: false, why: "this task has no computer access" };
@@ -334,6 +378,7 @@ export async function decideApproval({
       }
     }
   }
+  if (POINTER_COMMAND.test(text) && !(await stayed())) return { allow: false, why: "the window moved after the helper looked at it" };
   return { allow: true, why: "an approved computer action" };
 }
 
@@ -391,8 +436,17 @@ export function startTask(job, io, deps = {}) {
   const settleMs = deps.settleMs ?? OPEN_APP_SETTLE_MS;
   const access = job.access;
   const apps = Array.isArray(job.apps) ? job.apps : [];
-  const state = { target: null, calls: new Map(), anonymous: 0, windows: [] };
+  const state = { target: null, calls: new Map(), anonymous: 0, windows: [], places: null };
   const appAllowed = createAppChecker({ apps, psComm: deps.psComm, real: deps.realpath, platform: deps.platform, getWindows: () => state.windows });
+  const isMac = (deps.platform || process.platform) === "darwin";
+  const windowPlaces = deps.windowPlaces || defaultWindowPlaces;
+  // The places of the approved apps' windows only.
+  async function approvedPlaces() {
+    const all = await windowPlaces();
+    if (!Array.isArray(all)) return null;
+    const passes = await Promise.all(all.map((entry) => appAllowed({ pid: entry.pid })));
+    return all.filter((entry, index) => passes[index]);
+  }
   const approvedNames = apps.map(appName).filter(Boolean).join(", ") || "none";
 
   let stopping = false;
@@ -488,6 +542,7 @@ export function startTask(job, io, deps = {}) {
     const target = targets[0] ?? null;
     if (action === "capture") state.target = failed ? null : target;
     else if (target && !failed) state.target = target;
+    if (isMac && target && !failed) state.places = await approvedPlaces();
     if (failed || !call) return;
     // An old "always allow" grant can let an action through with no question. That is never accepted: each step that
     // acted must have had its own question.
@@ -513,7 +568,8 @@ export function startTask(job, io, deps = {}) {
       openArgs: call?.args ?? {},
       target: state.target,
       focusedApp: call?.focused ?? null,
-      appAllowed
+      appAllowed,
+      stayed: async () => !isMac || windowsStayed(state.places, await approvedPlaces(), state.target?.windowId)
     });
     if (verdict.allow && verdict.focused && call) call.focused = verdict.focused;
     out({ type: "approval", text: command.slice(0, 300), allowed: verdict.allow, ...(verdict.allow ? {} : { why: verdict.why }) });

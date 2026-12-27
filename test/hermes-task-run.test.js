@@ -12,6 +12,7 @@ import {
   decideApproval,
   readSteps,
   readTarget,
+  windowsStayed,
   readTargets,
   readWindows,
   startTask
@@ -234,6 +235,7 @@ async function launch({ script = {}, access = "web", apps = [], toolset, deps = 
     openApp: async (p) => opened.push(p),
     psComm,
     platform: "darwin",
+    windowPlaces: async () => [{ id: 5, pid: CALC_PID, x: 10, y: 20, width: 200, height: 350 }],
     ...deps
   });
   return {
@@ -1034,4 +1036,47 @@ test("detection learns gatewayAttach from `hermes gateway attach --help`", async
     await removeDir(dir);
     await removeDir(home);
   }
+});
+
+test("a click is refused when the window moved after Hermes looked at it; typing is not", async (t) => {
+  if (process.platform !== "darwin") return t.skip("macOS only");
+  const at = (x) => [{ id: 5, pid: CALC_PID, x, y: 20, width: 200, height: 350 }];
+  const places = [at(10), at(60)];
+  const r = await launch({
+    access: "computer",
+    apps: [CALC],
+    deps: { windowPlaces: async () => (places.length > 1 ? places.shift() : places[0]) },
+    script: {
+      onSubmit: ({ emit }) => {
+        toolStart(emit, "c1", "computer_use", { action: "capture", app: "Calculator" });
+        toolDone(emit, "c1", "computer_use", captureResult("Calculator"));
+        toolStart(emit, "c2", "computer_use", { action: "program" });
+        emit("approval.request", { prompt_id: "p1", command: "computer_use: click at (168, 321) [FOREGROUND]" });
+        emit("approval.request", { prompt_id: "p2", command: "computer_use: key 'Escape' [FOREGROUND]" });
+        toolDone(emit, "c2", "computer_use", JSON.stringify({ ok: true, completed: 1 }));
+        complete(emit);
+      }
+    }
+  });
+  try {
+    await r.exited;
+    const approvals = r.out.filter((o) => o.type === "approval");
+    assert.deepEqual(approvals.map((o) => o.allowed), [false, true]);
+    assert.match(approvals[0].why, /window moved/);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("windowsStayed: the known window must be in its place; without one, no window of the app may have moved; unknown is No", () => {
+  const w = (id, x, over = {}) => ({ id, x, y: 0, width: 100, height: 100, ...over });
+  assert.equal(windowsStayed([w(1, 0), w(2, 0)], [w(1, 0), w(2, 50)], 1), true, "another window may move");
+  assert.equal(windowsStayed([w(1, 0)], [w(1, 5)], 1), false);
+  assert.equal(windowsStayed([w(1, 0)], [w(1, 0, { width: 60 })], 1), false, "smaller: the point may lie outside now");
+  assert.equal(windowsStayed([w(1, 0)], [w(1, 0, { height: 400 })], 1), true, "larger is fine");
+  assert.equal(windowsStayed([w(1, 0)], [], 1), false, "closed");
+  assert.equal(windowsStayed([w(2, 0)], [w(1, 0)], 1), false, "never seen before");
+  assert.equal(windowsStayed([w(1, 0), w(2, 0)], [w(1, 0), w(2, 50)]), false);
+  assert.equal(windowsStayed([w(1, 0), w(2, 0)], [w(1, 0)]), true, "a closed dialog beside the window");
+  for (const [a, b] of [[null, [w(1, 0)]], [[w(1, 0)], null], [[], []]]) assert.equal(windowsStayed(a, b), false);
 });

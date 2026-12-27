@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import { attachArgs, connectGateway, interruptHermesSession, interruptSession, parseAttach } from "../server/runtime/agents/hermes-gateway.js";
+import { attachArgs, connectGateway, interruptHermesSession, interruptSession, parseAttach, workState } from "../server/runtime/agents/hermes-gateway.js";
 import { FAKE_SECRET, makeFakeHermes, newTempDir, readLog, removeDir, startFakeGateway } from "./helpers/fake-gateway.js";
 
 test("attachArgs: json always, start and timeout only when asked", () => {
@@ -129,6 +129,42 @@ test("interruptSession: an idle session is not interrupted, and a slow stop is w
     assert.deepEqual(await interruptSession(gw2, "sess1", { waitMs: 500 }), { interrupted: true, ended: false });
     gw2.close();
     await stuck.close();
+    gw.close();
+  } finally {
+    await s.cleanup();
+  }
+});
+
+// Real Hermes has `running` and `pending`, no execution_state. Agent OS once read that missing field as "ended": it sent no
+// interrupt, said "Hermes confirmed the work has ended", and Hermes pressed on in the app for ten more seconds.
+test("workState: only a clear running:false with nothing waiting is idle", () => {
+  assert.equal(workState({ running: true, pending: [] }), "running");
+  assert.equal(workState({ running: false, pending: [] }), "idle");
+  assert.equal(workState({ running: false, pending: [{ status: "queued" }] }), "queued");
+  for (const odd of [undefined, null, {}, { execution_state: "ready" }, { running: null }, { running: "false" }]) assert.equal(workState(odd), "unknown");
+});
+
+test("interruptSession: an answer that does not say whether Hermes works is never taken as ended", async () => {
+  const s = await setup({ resumeSaysNothing: true });
+  try {
+    s.gateway.state.running = true;
+    const gw = await connectGateway({ hermesPath: s.hermes, env: s.env, timeoutMs: 5000 });
+    assert.deepEqual(await interruptSession(gw, "sess1", { waitMs: 600 }), { interrupted: true, ended: false });
+    assert.equal(s.gateway.callsOf("session.interrupt").length, 1, "the interrupt is sent all the same, once");
+    gw.close();
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("interruptSession: text that still waits is not 'ended'; it is interrupted as soon as it begins", async () => {
+  const s = await setup();
+  try {
+    s.gateway.state.pending = [{ status: "queued" }];
+    const gw = await connectGateway({ hermesPath: s.hermes, env: s.env, timeoutMs: 5000 });
+    setTimeout(() => Object.assign(s.gateway.state, { pending: [], running: true }), 500);
+    assert.deepEqual(await interruptSession(gw, "sess1", { waitMs: 4000 }), { interrupted: true, ended: true });
+    assert.equal(s.gateway.callsOf("session.interrupt").length, 1);
     gw.close();
   } finally {
     await s.cleanup();

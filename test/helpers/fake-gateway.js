@@ -141,7 +141,8 @@ export async function startFakeGateway(script = {}) {
         case "session.resume":
           return reply({
             execution_generation: state.generation,
-            execution_state: state.running ? "running" : "ready",
+            // The names real Hermes uses (seen 2026-12-27). It has no execution_state.
+            ...(script.resumeSaysNothing ? {} : { running: state.running, pending: state.pending || [] }),
             messages: state.messages
           });
         case "session.interrupt":

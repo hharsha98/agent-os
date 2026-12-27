@@ -18,7 +18,7 @@ import { realpathSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { connectGateway, interruptHermesSession, interruptSession } from "./hermes-gateway.js";
+import { connectGateway, interruptHermesSession, interruptSession, workState } from "./hermes-gateway.js";
 
 const CLARIFY_ANSWER = "Nobody can answer here. Do what you can without it, and say in your answer what was missing.";
 const OPEN_APP_SETTLE_MS = 1200;
@@ -692,7 +692,7 @@ export function startTask(job, io, deps = {}) {
     attach(fresh);
     const resumed = await fresh.rpc("session.resume", { session_id: sessionId });
     if (Number.isFinite(resumed?.execution_generation)) generation = resumed.execution_generation;
-    if (resumed?.execution_state === "running") return;
+    if (workState(resumed) !== "idle") return;
     const text = lastAssistantText(resumed?.messages);
     if (text === null) throw new Error("Hermes stopped, but its answer could not be read back.");
     finalResult = { outcome: "completed", text, usage: { input: 0, output: 0 }, model: "" };

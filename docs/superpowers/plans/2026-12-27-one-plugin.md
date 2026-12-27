@@ -88,11 +88,14 @@ Full suite on the version with the model check: 2,725 tests, 2,720 pass, 0 fail,
 
 ### Stop, proven with Hermes's own log
 
-"No helper process left" proves nothing, because Hermes works in its own background program. A case counts only when Hermes's log says `Turn ended: reason=interrupted…`. Real Hermes, normal profile, local time on 2026-12-27.
+"No helper process left" proves nothing, because Hermes works in its own background program. A case counts only when Hermes's log says `Turn ended: reason=interrupted…`. Real Hermes, local time on 2026-12-27. Normal profile, except cases 2 and 3 (another profile).
 
 | Case | How | Stop | Hermes: last step | Hermes: end | Result |
 | --- | --- | --- | --- | --- | --- |
 | 1. Without app control | writing task, Stop button (ce1e9cf) | 13:01:44.88 | none, it was writing | 13:01:45.16 | passed; called "stopped" at 45.293, after the confirmation at 45.289 |
+| 2. In the middle of app steps | Calculator, Stop button (ce1e9cf) | 13:06:10.787 | 13:06:10.729 | 13:06:11.113 | passed; page showed it at 13:06:11.529 |
+| 2. While a step was already running | Calculator, Stop button (afa0bdb) | 12:47:49.418 | 12:47:50.709 | 12:47:50.721 | passed; the running step was finished, no new one began |
+| 3. Click question, asked 7 ms after Stop | Calculator, Stop button (ce1e9cf) | 13:05:00.181 | one click, allowed at 13:05:00.176 | 13:05:00.261 | passed; the question was refused, page showed it at 13:05:00.530 |
 | 4. App control taken away during a task | Calculator, "0 Look only" on the Safety page (96ff3f7) | 12:58:10.38 | 12:58:09.79 | 12:58:10.52 | passed in Hermes; Agent OS called it stopped 1.4 s too early, fixed in ce1e9cf |
 | 5a. Window closed | writing task (ce1e9cf) | none | - | - | the work goes on, as intended |
 | 5b. Agent OS quit normally | writing task (ce1e9cf) | 13:02:15.95 | none | 13:02:16.33 | passed |
@@ -101,6 +104,8 @@ Full suite on the version with the model check: 2,725 tests, 2,720 pass, 0 fail,
 
 After 5b to 5d the task says "Hermes has confirmed that it is no longer working on it".
 
-Cases 2 (in the middle of app steps) and 3 (while a click question is open) are run by the MCP session. Direct test for 3, without the button: the open question ended with No and the turn with `interrupted_by_user` within 30 ms (12:35:08).
+A question that was already waiting before Stop was tested without the button: it ended with No and the turn with `interrupted_by_user` within 30 ms (12:35:08).
 
-Known, not fixed: after a crash the open page shows "Can't reach Agent OS", but its card still says "is working"; `activity` holds only the last 5 lines, and a chat took it for the full log.
+What Stop promises: no new step after it. A step or an AI answer already running may still finish.
+
+Known, not fixed: when the end of an app task is not confirmed, the lock against raising the safety settings is already released; after a crash the open page shows "Can't reach Agent OS", but its card still says "is working"; `activity` holds only the last 5 lines, and a chat took it for the full log.

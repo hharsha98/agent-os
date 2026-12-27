@@ -241,6 +241,11 @@ const LEGACY_INIT = (name = "claude-code") => ({ protocolVersion: "2025-06-18", 
 
 // ---- the handshakes ----------------------------------------------------------------------------------------------------------
 
+// Waits until `count` calls really are inside the app (up to 10 s). A fixed time was too short on a busy computer.
+async function callsInApp(app, count) {
+  for (let i = 0; i < 400 && app.tasks.waits.length < count; i += 1) await sleep(25);
+}
+
 test("the legacy handshake works with the app closed: initialize, initialized, tools/list, ping", posixSkip, async () => {
   await withHome(async (home) => {
     await withStdio({ args: ["--home", home] }, async (program) => {
@@ -357,8 +362,7 @@ test("a file with nobody listening, a wrong key, and a connection cut mid-reques
     try {
       await withStdio({ args: ["--home", home] }, async (program) => {
         program.send({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "get_task", arguments: { taskId: "task_abcdefghij", waitSeconds: 30 } } });
-        // Wait until it really happened: a fixed time was too short on a busy computer.
-        for (let i = 0; i < 200 && third.tasks.waits.length === 0; i += 1) await sleep(50);
+        await callsInApp(third, 1);
         assert.equal(third.tasks.waits.length, 1, "the call reached the app");
         await third.crash();
         const reply = await program.answer(5);
@@ -467,7 +471,7 @@ test("two calls at once: answers go out in any order, and a slow one never holds
         const slow = (id, taskId) => program.send({ jsonrpc: "2.0", id, method: "tools/call", params: modernCall("get_task", { taskId, waitSeconds: 30 }) });
         slow(1, "task_aaaaaaaaaa");
         slow(2, "task_bbbbbbbbbb");
-        await sleep(400);
+        await callsInApp(app, 2);
         assert.equal(app.tasks.waits.length, 2, "both are inside the app at the same time");
         // A quick one gets through while both wait.
         const quick = await program.call(3, "tools/call", modernCall("list_runs"));
@@ -493,7 +497,7 @@ test("notifications/cancelled ends the matching call: no answer, and the app sto
       await withStdio({ args: ["--home", home] }, async (program) => {
         program.send({ jsonrpc: "2.0", id: 7, method: "tools/call", params: modernCall("get_task", { taskId: "task_aaaaaaaaaa", waitSeconds: 30 }) });
         program.send({ jsonrpc: "2.0", id: "str", method: "tools/call", params: modernCall("get_task", { taskId: "task_bbbbbbbbbb", waitSeconds: 30 }) });
-        await sleep(400);
+        await callsInApp(app, 2);
         program.send({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 7, reason: "user" } });
         // The app's wait is aborted (the connection was cut) ...
         const until = Date.now() + 5000;
@@ -565,7 +569,7 @@ test("it exits with 0 when the input closes, at once when idle and after a short
     try {
       const busy = startStdio({ args: ["--home", home] });
       busy.send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: modernCall("get_task", { taskId: "task_aaaaaaaaaa", waitSeconds: 45 }) });
-      await sleep(400);
+      await callsInApp(app, 1);
       const begun = Date.now();
       const done = await busy.end();
       assert.equal(done.code, 0);

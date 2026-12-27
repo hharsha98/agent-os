@@ -44,7 +44,8 @@ import {
   getElizaStatus
 } from "./runtime/eliza.js";
 import { loadLocalEnv } from "./runtime/env.js";
-import { RUNTIME_VERSION } from "./runtime/store.js";
+import { RUNTIME_VERSION, runtimePaths } from "./runtime/store.js";
+import { createAlwaysReady, createAlwaysReadyRouter } from "./runtime/always-ready.js";
 import {
   getExecutionGateStatus,
   getMachineControlStatus,
@@ -1125,8 +1126,10 @@ registerShutdownTask("mcp-connection-file", () => mcpConnectionFile.remove());
 registerShutdownTask("mcp-door", () => mcpDoor.close());
 process.on("exit", () => mcpConnectionFile.removeSync());
 // The plug-in's own server: it opens the page when a question waits, and ends by itself when nobody needs it (plugin-host.js).
+const alwaysReady = createAlwaysReady({ home: runtimePaths().root });
 const pluginHost = pluginStarted
   ? createPluginHost({
+      alwaysReady: { isOn: alwaysReady.isOn, turnOff: alwaysReady.disable, findNewer: alwaysReady.findNewer, remember: alwaysReady.remember },
       getPort: () => port,
       connectionFile: mcpConnectionFile,
       connectionFilePath,
@@ -1142,6 +1145,7 @@ const pluginHost = pluginStarted
       }
     })
   : null;
+app.use("/api/always-ready", requireLocalMode, createAlwaysReadyRouter({ alwaysReady, isWindow: (req) => requestIsFromWindow(req, () => port) }));
 app.use("/api/mcp-access", requireLocalMode, createMcpAccessRouter({ getPort: () => port, connectionFile: mcpConnectionFile, door: mcpDoor }));
 // Tasks handed over by a connected app: the person's Yes or No lives here, behind the session like every /api address.
 app.use("/api/tasks", requireLocalMode, createTasksRouter({ manager: getTaskManager(), isWindow: (req) => requestIsFromWindow(req, () => port) }));

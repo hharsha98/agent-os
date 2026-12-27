@@ -165,6 +165,7 @@ var LOCK_STALE_MS = 6e4;
 var START_WAIT_MS = 3e4;
 var LOG_CAP_BYTES = 256 * 1024;
 var SERVER_META = "agent-os/server";
+var ALWAYS_READY_SETTLE_MS = 3e3;
 var TAKEOVER_STALE_MS = 1e4;
 var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function appFolderNextTo(moduleFile) {
@@ -394,7 +395,7 @@ async function openLog(home) {
   });
   return { handle, file };
 }
-function createSelfStart({ home, appDir, look, nodePath = process.execPath, env = process.env, platform = process.platform, testRun = false, startWaitMs = START_WAIT_MS, offText = "Connecting programs is switched off in Agent OS, so nothing was started.", spawnImpl = spawn, note = () => {
+function createSelfStart({ home, appDir, originDir = appDir, look, nodePath = process.execPath, env = process.env, platform = process.platform, testRun = false, startWaitMs = START_WAIT_MS, offText = "Connecting programs is switched off in Agent OS, so nothing was started.", spawnImpl = spawn, note = () => {
 } }) {
   const lock = createLock(home);
   const outdated = (state, expected) => state.meta?.startedBy === "plugin" && state.meta.busy === false && typeof state.meta.version === "string" && versionLess(state.meta.version, expected);
@@ -410,7 +411,7 @@ function createSelfStart({ home, appDir, look, nodePath = process.execPath, env 
     while (Date.now() < until && !signal?.aborted && pidAlive(pid)) await sleep(100);
   }
   async function startServer(expected, { openPage = false } = {}) {
-    const { dir } = await ensureAppCopy({ appDir, home });
+    const { dir } = path.dirname(appDir) === path.join(home, APP_COPIES_DIR) ? { dir: appDir } : await ensureAppCopy({ appDir, home });
     await removeUnusedCopies({ home, keep: path.basename(dir) });
     const { handle, file: logFile } = await openLog(home);
     let child;
@@ -419,7 +420,7 @@ function createSelfStart({ home, appDir, look, nodePath = process.execPath, env 
         cwd: dir,
         detached: true,
         stdio: ["ignore", handle.fd, handle.fd],
-        env: { ...cleanChildEnv({ env, home, copyDir: dir, appDir, platform, testRun }), ...openPage ? { AGENT_OS_OPEN_PAGE: "1" } : {} },
+        env: { ...cleanChildEnv({ env, home, copyDir: dir, appDir: originDir, platform, testRun }), ...openPage ? { AGENT_OS_OPEN_PAGE: "1" } : {} },
         windowsHide: true
       });
     } finally {
@@ -449,11 +450,11 @@ function createSelfStart({ home, appDir, look, nodePath = process.execPath, env 
       await lock.release();
     }
   }
-  async function ensure({ signal, openPage = false } = {}) {
+  async function ensure({ signal, openPage = false, alwaysReady = false } = {}) {
     let state = await look();
     const expected = await readBundleVersion(appDir);
     if (state && !outdated(state, expected)) return { ok: true, connection: state.connection };
-    if (!state && await connectingIsOff(home)) return openPage ? openWhileOff(expected) : { ok: false, text: offText };
+    if (!alwaysReady && !state && await connectingIsOff(home)) return openPage ? openWhileOff(expected) : { ok: false, text: offText };
     const deadline = Date.now() + startWaitMs;
     while (Date.now() < deadline && !signal?.aborted) {
       if (await lock.acquire()) {
@@ -463,11 +464,13 @@ function createSelfStart({ home, appDir, look, nodePath = process.execPath, env 
           if (state && !outdated(state, expected)) return { ok: true, connection: state.connection };
           if (state) await retire(state, signal);
           if (await aliveCopy({ home, platform })) {
+            if (alwaysReady) return { ok: true, alive: true };
             await sleep(500);
             continue;
           }
           started = await startServer(expected);
-          while (Date.now() < deadline && !signal?.aborted) {
+          const settleUntil = alwaysReady ? Math.min(deadline, Date.now() + ALWAYS_READY_SETTLE_MS) : deadline;
+          while (Date.now() < settleUntil && !signal?.aborted) {
             state = await look();
             if (state && !outdated(state, expected)) return { ok: true, connection: state.connection };
             if (started.early()) {
@@ -476,6 +479,7 @@ function createSelfStart({ home, appDir, look, nodePath = process.execPath, env 
             }
             await sleep(150);
           }
+          if (alwaysReady && !started.early()) return { ok: true, started: true };
         } catch (error) {
           note(`could not start the server: ${error?.code || error?.message || error}`);
           return { ok: false, text: "Agent OS could not be started from here. Ask the person to open the Agent OS app instead." };
@@ -843,6 +847,7 @@ function createBridge({
   env = process.env,
   moduleFile = null,
   appDir = appFolderNextTo(moduleFile),
+  originDir = appDir,
   startWaitMs,
   execFileImpl = execFile2,
   getuid,
@@ -872,7 +877,7 @@ function createBridge({
     const meta = answer2.result?._meta?.[SERVER_META];
     return { connection, meta: meta && typeof meta === "object" ? meta : null };
   }
-  const selfStart = appDir ? createSelfStart({ home, appDir, look, nodePath: process.execPath, env, platform, offText: `Agent OS lets no program connect right now, so nothing was started. The person can turn on "${localConnectName(platform)}" under Safety, Connected apps; open_agent_os opens that page. Open it only if they agree.`, testRun: isTestRun(env), startWaitMs: startWaitMs ?? (isTestRun(env) && Number(env.AGENT_OS_START_WAIT_MS) > 0 ? Number(env.AGENT_OS_START_WAIT_MS) : void 0), note }) : null;
+  const selfStart = appDir ? createSelfStart({ home, appDir, originDir, look, nodePath: process.execPath, env, platform, offText: `Agent OS lets no program connect right now, so nothing was started. The person can turn on "${localConnectName(platform)}" under Safety, Connected apps; open_agent_os opens that page. Open it only if they agree.`, testRun: isTestRun(env), startWaitMs: startWaitMs ?? (isTestRun(env) && Number(env.AGENT_OS_START_WAIT_MS) > 0 ? Number(env.AGENT_OS_START_WAIT_MS) : void 0), note }) : null;
   const emit = (message) => {
     try {
       output(message);
@@ -1084,6 +1089,8 @@ function createBridge({
       emit(rpcError(null, -32600, "That message is too large."));
     },
     inflightCount: () => inflight.size,
+    // Starts Agent OS (or finds it running) without any tool call: for the login starter of "Always ready".
+    ensureServer: (options) => selfStart ? selfStart.ensure(options) : Promise.resolve({ ok: false, text: "No server bundle lies next to this program." }),
     // The client closed its input. Calls still going get a moment to answer; then everything ends.
     async close() {
       if (closing) return;
@@ -1135,6 +1142,11 @@ function createLineReader({ onLine, onTooLong, maxChars = MAX_LINE_CHARS }) {
       buffer = "";
     }
   };
+}
+function startAlwaysReady({ home, appDir, originDir = appDir, env = process.env, platform = process.platform }) {
+  const bridge = createBridge({ home, output: () => {
+  }, platform, env, appDir, originDir });
+  return bridge.ensureServer({ alwaysReady: true });
 }
 function runStdio({ input, output, errput, argv, env, platform = process.platform, moduleFile }) {
   const note = (text) => {
@@ -1231,5 +1243,6 @@ export {
   postToApp,
   readConnection,
   resolveHome,
-  runStdio
+  runStdio,
+  startAlwaysReady
 };

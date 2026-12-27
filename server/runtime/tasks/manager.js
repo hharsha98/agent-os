@@ -30,8 +30,8 @@ import { withTaskLine } from "../runs/task-line.js";
 import { printAlertLine } from "../sessions/signals.js";
 import { appRefused, appRefusedMessage, cleanAppName, isBrowserApp, resolveApp as defaultResolveApp, resolvedAppRefused } from "./apps.js";
 import { getHelperSetup, installLines } from "./helper-setup.js";
-import { COMPUTER_TASK_LOCK_MESSAGE, setComputerTaskWorking } from "./lock.js";
-import { createTaskStore, isOpenState, TASK_ID_PATTERN } from "./store.js";
+import { COMPUTER_TASK_LOCK_MESSAGE, setComputerTaskWorking, UNCONFIRMED_LOCK_MESSAGE } from "./lock.js";
+import { createTaskStore, holdsLock, isOpenState, TASK_ID_PATTERN } from "./store.js";
 
 export const TASK_AGENTS = ["hermes", "openclaw"];
 // Agents that cannot be held to the apps named on the card, so a task is refused for every access. For now: OpenClaw.
@@ -87,7 +87,7 @@ function defaultFirstTime() {
 }
 
 const AGENT_NAMES = { hermes: "Hermes", openclaw: "OpenClaw" };
-const ACTIVITY_LINES = 5;
+export const ACTIVITY_LINES = 5;
 const ACTIVITY_CHARS = 160;
 // Longer than the time a helper gets to stop politely (gracefulStopMs in agents/hermes.js).
 const STOP_WAIT_MS = 25000;
@@ -103,6 +103,7 @@ export const NOTES = {
   unconfirmed: "Hermes has not confirmed that it stopped. It may still be working, so look at it yourself.",
   controlLost: "App control was switched off in Agent OS, so the helper was stopped.",
   controlLostOnly: "App control was switched off in Agent OS.",
+  laterConfirmed: "Hermes has confirmed that it is no longer working on it. Whatever it did before that may still be there.",
   restartConfirmed:
     "Agent OS was closed while the helper worked. Hermes has confirmed that it is no longer working on it. The work may be unfinished, so check it yourself before relying on it.",
   installStopped:
@@ -291,6 +292,7 @@ export function createTaskManager(deps = {}) {
         .list()
         .then((all) => {
           for (const record of all) if (!records.has(record.id)) records.set(record.id, record);
+          syncLock();
         })
         .catch(() => {});
     }
@@ -303,13 +305,15 @@ export function createTaskManager(deps = {}) {
     return records.get(id) || (await store.get(id));
   }
 
-  // The flag lock.js keeps: set exactly while a computer task is working, whichever way it ends.
+  // The flag lock.js keeps: set while a computer task is working, and after that until its end is certain.
   function syncLock() {
     let working = null;
+    let unconfirmed = null;
     for (const record of records.values()) {
       if (record.access === "computer" && record.state === "working") working = record.id;
+      else if (holdsLock(record)) unconfirmed = record.id;
     }
-    lock(working);
+    lock(working || unconfirmed, { unconfirmed: !working && unconfirmed !== null });
   }
 
   // The one place a record changes. Mutates now, then saves and tells whoever waits.
@@ -390,6 +394,9 @@ export function createTaskManager(deps = {}) {
     if (others.some((other) => other.access === "computer")) {
       return { blocked: { code: "computer_task_working", message: YES_BLOCKED_BY_COMPUTER_TASK } };
     }
+    if ([...records.values()].some(holdsLock)) {
+      return { blocked: { code: "computer_task_working", message: UNCONFIRMED_LOCK_MESSAGE } };
+    }
     if (others.length >= MAX_WORKING) {
       return { blocked: { code: "too_many_working", message: `${MAX_WORKING} helpers are already working. Answer when one of them is done.` } };
     }
@@ -467,6 +474,8 @@ export function createTaskManager(deps = {}) {
       note: record.note || "",
       // True: the task is over for Agent OS, but Hermes has not confirmed that it stopped.
       unconfirmed: record.unconfirmed === true,
+      // True: because of that, nothing can be opened wider until Hermes confirms or the person says that it has stopped.
+      holdsLock: holdsLock(record),
       // Where the Yes came from once it was given: "window" or "chat" (the button in Claude Code). Null before.
       answeredIn: record.answeredIn || null,
       blockedBy
@@ -491,7 +500,8 @@ export function createTaskManager(deps = {}) {
     const when = (record) => Date.parse(record.endedAt || record.createdAt) || 0;
     const open = all.filter((record) => isOpenState(record.state)).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     const done = all.filter((record) => !isOpenState(record.state)).sort((a, b) => when(b) - when(a));
-    return Promise.all([...open, ...done].slice(0, LIST_LIMIT).map(view));
+    // One that keeps the lock is never cut off the list: the window needs it to offer the way out.
+    return Promise.all([...open, ...done.filter(holdsLock), ...done.filter((record) => !holdsLock(record))].slice(0, LIST_LIMIT).map(view));
   }
 
   // The refusal for a helper that is not installed: why it can't be offered, and who else could take the task.
@@ -1050,7 +1060,18 @@ export function createTaskManager(deps = {}) {
           note: resultNote({ state: "stopped", access: record.access, unconfirmed: true, stoppedByPerson: byPerson })
         });
       }
+    } else if (record.unconfirmed === true) {
+      await endLater(record); // "Stop again" on a task whose end is still open
     }
+    return toView(record);
+  }
+
+  // The person looked and says that Hermes has stopped. Only this opens the lock without Hermes's own word, and only the
+  // Agent OS window may ask for it (routes.js). The note stays as it is: Hermes still has not confirmed anything.
+  async function acceptEnd(id) {
+    const record = await getRecord(id);
+    if (!record) return null;
+    if (holdsLock(record)) await update(record, { endAccepted: true });
     return toView(record);
   }
 
@@ -1080,6 +1101,11 @@ export function createTaskManager(deps = {}) {
     return view(record);
   }
 
+  // Before the server answers its first request: a task that still keeps the lock must keep it from the first moment on.
+  async function load() {
+    await ensureLoaded();
+  }
+
   async function recover() {
     const changed = await store.recover(iso());
     loaded = null;
@@ -1088,21 +1114,31 @@ export function createTaskManager(deps = {}) {
     syncLock();
     // Not waited for: Agent OS must not start slower because Hermes is slow or gone.
     void (async () => {
-      for (const { id } of changed) {
-        const record = records.get(id);
-        if (record?.state === "interrupted" && record.unconfirmed === true) await endAfterRestart(record).catch(() => {});
-      }
+      const now = new Set(changed.map((task) => task.id));
+      // Also older ones that still keep the lock: a restart must not leave it closed when Hermes can answer by now.
+      const open = [...records.values()].filter((record) => record.unconfirmed === true && (now.has(record.id) || holdsLock(record)));
+      for (const record of open) await endLater(record).catch(() => {});
     })();
     return changed.length;
   }
 
-  // Agent OS was closed or crashed while a task worked. The task's own helper stops Hermes when Agent OS goes away, but it may
-  // have died too, so Hermes is told to stop that session now, and the note says what came out.
-  async function endAfterRestart(record) {
+  // Asks Hermes once more to stop a task whose end is not confirmed, and corrects the note when it confirms. Used by "Stop
+  // again" and at the start of Agent OS: the task's own helper stops Hermes when Agent OS goes away, but it may have died too.
+  async function endLater(record) {
     const meta = await runs().getRun(record.runId).catch(() => null);
     const events = (await Promise.resolve(runs().readEvents(record.runId, 0)).catch(() => null)) || [];
     if (!(await askHermesToEnd(record, sessionIdOf(meta, events)))) return;
-    await update(record, { unconfirmed: false, note: NOTES.restartConfirmed });
+    if (record.unconfirmed !== true) return; // confirmed by another way meanwhile
+    const by = record.note?.startsWith(NOTES.personStopped) ? `${NOTES.personStopped} ` : "";
+    const note =
+      record.state === "interrupted"
+        ? NOTES.restartConfirmed
+        : record.note?.startsWith(NOTES.controlLostOnly)
+          ? NOTES.controlLost
+          : record.state === "done"
+          ? resultNote({ state: "done", access: record.access, toolsUsed: record.toolsUsed })
+          : `${by}${NOTES.laterConfirmed}`;
+    await update(record, { unconfirmed: false, note });
   }
 
   // For list_agents: could a helper that is not on this computer be installed after the person's Yes? Remembered for a
@@ -1121,7 +1157,7 @@ export function createTaskManager(deps = {}) {
     }
   }
 
-  return { ask, answer, get, list, stop, waitForChange, recover, canBeInstalled, COMPUTER_TASK_LOCK_MESSAGE };
+  return { ask, answer, get, list, stop, acceptEnd, load, waitForChange, recover, canBeInstalled, COMPUTER_TASK_LOCK_MESSAGE };
 }
 
 let defaultManager = null;

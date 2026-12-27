@@ -178,6 +178,19 @@ test("modern: a task that comes back because Hermes has no AI model says so plai
   });
 });
 
+test("get_task says that only the last steps are listed, but not when there were only a few", async () => {
+  await withStack(async ({ s, modernTool }) => {
+    const { taskId } = (await modernTool("give_task", GIVE)).structuredContent;
+    await yes(s, { id: taskId, fingerprint: await fingerprintOf(s, taskId) });
+    const run = s.runManager.started[0].id;
+    for (let i = 1; i <= 4; i += 1) s.runManager.emit(run, { type: "tool", text: `step ${i}` });
+    assert.equal((await modernTool("get_task", { taskId })).structuredContent.activity.length, 4);
+    for (let i = 5; i <= 7; i += 1) s.runManager.emit(run, { type: "tool", text: `step ${i}` });
+    const { activity } = (await modernTool("get_task", { taskId })).structuredContent;
+    assert.deepEqual(activity, ["(Only the last 5 steps are listed. There may have been more before them.)", "step 3", "step 4", "step 5", "step 6", "step 7"]);
+  });
+});
+
 test("modern: without Hermes's confirmation neither get_task nor stop_task says that the task was stopped", async () => {
   await withStack(async ({ s, modernTool }) => {
     const { taskId } = (await modernTool("give_task", GIVE)).structuredContent;

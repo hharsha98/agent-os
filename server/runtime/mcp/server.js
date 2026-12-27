@@ -35,7 +35,7 @@ import { getPluginHost, noteMcpCall } from "../plugin-host.js";
 import { getRunManager } from "../runs/run-manager.js";
 import { bearerToken } from "../sessions/hooks.js";
 import { RUNTIME_VERSION } from "../store.js";
-import { AGENTS_THAT_CANNOT_LIMIT, getTaskManager } from "../tasks/manager.js";
+import { ACTIVITY_LINES, AGENTS_THAT_CANNOT_LIMIT, getTaskManager } from "../tasks/manager.js";
 import { createClientCache, eraOf, checkModern, handleRpc, readableClientName, rpcError, rpcResult } from "./protocol.js";
 import { INSTRUCTIONS, TOOLS } from "./tool-definitions.js";
 
@@ -338,13 +338,18 @@ function whyIsNew(view) {
 
 // The task is over for Agent OS, but Hermes has not confirmed that it stopped: never call that "stopped".
 const NOT_CONFIRMED = "Hermes has not confirmed that it stopped. It may still be working.";
+const LOCK_STAYS = " In the Agent OS window a warning offers Stop again; until that is settled, no other task can start.";
+// Only the last steps are kept. Without this line a reader takes them for all of them.
+const shownActivity = (lines) => (lines.length >= ACTIVITY_LINES ? [`(Only the last ${ACTIVITY_LINES} steps are listed. There may have been more before them.)`, ...lines] : lines);
 const endIsOpen = (view) => view.unconfirmed === true && view.state !== "done";
 
 function nextFor(view) {
-  if (endIsOpen(view)) return `Tell the person exactly this: "${NOT_CONFIRMED}" Do not say that it was stopped or that the task is done, and do not start it again unless they ask.`;
+  if (endIsOpen(view)) return `Tell the person exactly this: "${NOT_CONFIRMED}" Do not say that it was stopped or that the task is done, and do not start it again unless they ask.${view.holdsLock ? LOCK_STAYS : ""}`;
   const why = waitingWhy(view);
   if (why) return `Tell the person exactly this: "${why}" The question waits in the Agent OS window; open_agent_os opens it if they ask. Then call get_task with waitSeconds 45.`;
-  return NEXT[view.state] || "Call get_task to see what happened.";
+  // Done, but not certain that Hermes has stopped moving: the answer counts, and the lock is explained.
+  const held = view.holdsLock ? ` ${NOT_CONFIRMED}${LOCK_STAYS}` : "";
+  return (NEXT[view.state] || "Call get_task to see what happened.") + held;
 }
 
 // The one shape give_task, get_task and stop_task all return. Nothing here is the helper's own claim about itself,
@@ -360,7 +365,7 @@ export function taskData(view) {
     task: view.task,
     elapsedSeconds: view.elapsedSeconds,
     expiresAt: view.state === "waiting_for_yes" ? view.expiresAt : null,
-    activity: view.activity,
+    activity: shownActivity(view.activity),
     answer: view.answer,
     toolsUsed: view.toolsUsed,
     checked: { byAgentOS: false, note: view.note || "Nothing has been checked yet." },

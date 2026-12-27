@@ -107,7 +107,7 @@ A key is like a password. Claude Code and Cursor keep it readable in their setti
 | The task is refused at level 0 | In Agent OS open Safety and choose level 1. |
 | "OpenClaw is not installed on this computer" | Ask for Hermes instead. |
 | No card appears | Look at the top bar of Agent OS: a badge shows how many questions wait. |
-| "computer_task_working" | A helper controls the Mac right now. Wait until it is done, or press Stop. |
+| "computer_task_working" | A helper controls the Mac right now. Wait until it is done, or press Stop. If the message says that Hermes has not confirmed that it stopped, settle the warning in the Agent OS window first. |
 | Hermes does not open the app you want | Some apps are always refused: terminals, code editors, System Settings, password managers, Agent OS itself and other AI apps. |
 
 ## What to know before you press Yes

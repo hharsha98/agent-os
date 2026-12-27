@@ -4,7 +4,7 @@
 export const ALWAYS_READY_LABEL = "Always ready";
 export const ALWAYS_READY_HELP =
   "Agent OS starts with this Mac and stays on, so apps that can't start it (such as LoopBay) always reach it. Off: it starts when Claude Code, Codex or Cursor needs it.";
-export const ALWAYS_READY_LOCK_WORDS = "A computer task is working right now. You can turn this on when it is finished or stopped.";
+export const ALWAYS_READY_LOCK_WORDS = "A computer task is working, or it is not certain yet that it has stopped. You can turn this on when that is settled.";
 export const ALWAYS_READY_FAILED = "Could not change that. Please try again.";
 
 // What GET /api/always-ready answers (server/runtime/always-ready.js).

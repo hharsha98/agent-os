@@ -7,7 +7,7 @@ import path from "node:path";
 import { afterEach, test } from "node:test";
 
 import { appRefused, isBrowserApp, resolveApp, resolvedAppRefused } from "../server/runtime/tasks/apps.js";
-import { COMPUTER_TASK_LOCK_MESSAGE, isComputerTaskWorking, setComputerTaskWorking } from "../server/runtime/tasks/lock.js";
+import { COMPUTER_TASK_LOCK_MESSAGE, computerTaskLockBody, isComputerTaskWorking, setComputerTaskWorking } from "../server/runtime/tasks/lock.js";
 import { fingerprintOf, NOTES, ONE_TASK_CONTROL, resultNote, warningsFor, workEnded } from "../server/runtime/tasks/manager.js";
 import { createTaskStore } from "../server/runtime/tasks/store.js";
 import { ASK, fakeAdapter, makeTaskStack, sleep, until } from "./helpers/fake-tasks.js";
@@ -578,6 +578,102 @@ test("restart after a crash: Hermes is told to stop the old session, and the not
     assert.equal(await next.manager.recover(), 0, "once");
     setComputerTaskWorking(null);
   }
+});
+
+// An app task that ended without Hermes's confirmation, in a stack whose Hermes says `ended` when asked again.
+async function heldStack(ended = false) {
+  const s = await endStack(ended);
+  const { task } = await s.manager.ask(COMPUTER);
+  await yes(s, task);
+  s.runManager.finish(s.runManager.started[0].id, "stopped", [SESSION, DENIED]);
+  await endedView(s, task.id);
+  return { s, id: task.id };
+}
+
+test("the lock stays after an app task whose end is not confirmed: no other Yes, but No and Stop work; Stop again opens it when Hermes confirms", async () => {
+  const { s, id } = await heldStack();
+  assert.equal(isComputerTaskWorking(), true);
+  assert.equal((await s.manager.get(id)).holdsLock, true);
+  const other = (await s.manager.ask({ ...ASK, task: "another one" })).task;
+  const refused = await yes(s, other);
+  assert.equal(refused.error, "computer_task_working");
+  assert.match(refused.message, /^Hermes has not confirmed that it stopped/);
+  assert.equal(computerTaskLockBody().message, refused.message);
+  assert.equal((await s.manager.answer(other.id, { answer: "no", fingerprint: other.fingerprint })).task.state, "declined");
+  // Stop again: first still no word, then a confirmation
+  assert.equal((await s.manager.stop(id)).holdsLock, true);
+  assert.equal(isComputerTaskWorking(), true);
+  s.ended = true;
+  const v = await s.manager.stop(id);
+  assert.deepEqual([v.state, v.unconfirmed, v.holdsLock, v.note], ["stopped", false, false, NOTES.laterConfirmed]);
+  assert.equal(isComputerTaskWorking(), false);
+});
+
+test("the lock opens when the person says that Hermes has stopped; the note still claims no confirmation", async () => {
+  const { s, id } = await heldStack();
+  const v = await s.manager.acceptEnd(id);
+  assert.deepEqual([v.holdsLock, v.unconfirmed], [false, true]);
+  assert.match(v.note, /Hermes has not confirmed that it stopped/);
+  assert.equal(isComputerTaskWorking(), false);
+  assert.equal(await s.manager.acceptEnd("task_doesnotexist1"), null);
+  // a task still at work is not opened by it
+  const next = (await s.manager.ask({ ...COMPUTER, task: "next" })).task;
+  await yes(s, next);
+  assert.equal((await s.manager.acceptEnd(next.id)).state, "working");
+  assert.equal(isComputerTaskWorking(), true);
+});
+
+test("the lock is there before the first request after a restart, and the clean-up of old tasks never removes the one that keeps it", async () => {
+  const { s, id } = await heldStack();
+  const dir = path.join(s.dir, "tasks");
+  const store = createTaskStore({ dir });
+  for (let i = 0; i < 205; i += 1) {
+    const at = new Date(Date.now() + 1e9 + i).toISOString();
+    await store.save({ id: `task_newer${String(i).padStart(6, "0")}`, state: "done", createdAt: at, endedAt: at });
+  }
+  assert.equal((await store.get(id)).unconfirmed, true);
+  setComputerTaskWorking(null); // a new process starts with an empty flag
+  const next = await endStack(false, { store: createTaskStore({ dir }), runManager: s.runManager });
+  await next.manager.load();
+  assert.equal(isComputerTaskWorking(), true, "before recover()");
+});
+
+test("a talk task without a confirmation never sets the lock", async () => {
+  const s = await endStack(false);
+  const { task } = await s.manager.ask(ASK);
+  await yes(s, task);
+  s.runManager.finish(s.runManager.started[0].id, "stopped", [SESSION, DENIED]);
+  assert.deepEqual([(await endedView(s, task.id)).holdsLock, isComputerTaskWorking()], [false, false]);
+});
+
+test("after a restart the lock is still there, Hermes is asked again, and the person's word is kept", async () => {
+  const again = async (s, ended) => {
+    setComputerTaskWorking(null); // a new process starts with an empty flag
+    const next = await endStack(ended, { store: createTaskStore({ dir: path.join(s.dir, "tasks") }), runManager: s.runManager });
+    await next.manager.recover();
+    return next;
+  };
+  const { s, id } = await heldStack();
+  let next = await again(s, false);
+  assert.equal(isComputerTaskWorking(), true);
+  await until(() => next.asked.length === 1);
+  await sleep(20);
+  assert.equal(isComputerTaskWorking(), true, "no word from Hermes: it stays");
+  // more than a page of newer finished tasks never hides the one that keeps the lock
+  for (let i = 0; i < 35; i += 1) {
+    const { task } = await next.manager.ask({ ...ASK, task: `t${i}` });
+    await next.manager.answer(task.id, { answer: "no", fingerprint: task.fingerprint });
+  }
+  assert.equal((await next.manager.list())[0].id, id);
+  next = await again(s, true);
+  await until(() => !isComputerTaskWorking());
+  assert.equal((await next.manager.get(id)).unconfirmed, false);
+  // the person's word lasts over a restart too
+  const other = await heldStack();
+  await other.s.manager.acceptEnd(other.id);
+  next = await again(other.s, false);
+  await sleep(20);
+  assert.deepEqual([isComputerTaskWorking(), next.asked.length], [false, 0]);
 });
 
 test("a web task that used no web tool says so; a computer task that never used the screen says so", async () => {

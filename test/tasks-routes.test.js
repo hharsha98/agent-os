@@ -59,7 +59,7 @@ test("GET /api/tasks lists the tasks as they are, never cached", async () => {
       assert.equal(res.body.tasks[0].id, task.id);
       assert.deepEqual(Object.keys(res.body.tasks[0]).sort(), [
         "access", "activity", "agent", "agentLabel", "answer", "answeredIn", "apps", "askedBy", "blockedBy", "createdAt", "elapsedSeconds", "endedAt", "expiresAt",
-        "fingerprint", "firstTime", "id", "install", "installStartedAt", "note", "reason", "runId", "startedAt", "state", "task", "toolsUsed", "unconfirmed", "warnings"
+        "fingerprint", "firstTime", "holdsLock", "id", "install", "installStartedAt", "note", "reason", "runId", "startedAt", "state", "task", "toolsUsed", "unconfirmed", "warnings"
       ]);
     }
   );
@@ -102,6 +102,35 @@ test("a Yes needs the window: with no check given, with the launch token alone, 
       assert.equal(ok.status, 200, JSON.stringify(ok.body));
       assert.equal(ok.body.task.state, "working");
       assert.equal(s.runManager.started.length, 1);
+    }
+  );
+});
+
+test("'It has stopped' needs the window, like a Yes; it opens the lock and nothing else does", async () => {
+  await withApp(
+    (app, s, port) => {
+      app.use("/api/tasks", createTasksRouter({ manager: s.manager, isWindow: (req) => requestIsFromWindow(req, port) }));
+      app.post("/level", refuseTurningOnWhileComputerTaskWorks("enabled"), (_req, res) => res.json({ ok: true }));
+    },
+    async ({ s, call, port }) => {
+      const { task } = await s.manager.ask({ ...ASK, access: "computer", apps: ["Notes"] });
+      const url = `/api/tasks/${task.id}/ended`;
+      await call("POST", `/api/tasks/${task.id}/answer`, { body: { answer: "yes", fingerprint: task.fingerprint }, headers: windowHeaders(port()) });
+      s.runManager.stopRun = async (id) => s.runManager.finish(id, "stopped", [{ type: "system", text: "Hermes started working.", sessionId: "local-abc" }]);
+      const stopped = await call("POST", `/api/tasks/${task.id}/stop`, { headers: windowHeaders(port()) });
+      assert.deepEqual([stopped.body.task.state, stopped.body.task.holdsLock], ["stopped", true]);
+      const held = await call("POST", "/level", { body: { enabled: true } });
+      assert.equal(held.status, 409);
+      assert.match(held.body.message, /^Hermes has not confirmed that it stopped/);
+      assert.equal((await call("POST", "/level", { body: { enabled: false } })).status, 200, "lowering always works");
+      for (const headers of [{}, { "x-agent-os-token": sessionToken }, { [PAGE_KEY_HEADER]: pageKey }]) {
+        assert.equal((await call("POST", url, { headers })).status, 403);
+      }
+      assert.equal((await call("POST", "/level", { body: { enabled: true } })).status, 409, "a refused one opens nothing");
+      const ok = await call("POST", url, { headers: windowHeaders(port()) });
+      assert.deepEqual([ok.status, ok.body.task.holdsLock, ok.body.task.unconfirmed], [200, false, true]);
+      assert.equal((await call("POST", "/level", { body: { enabled: true } })).status, 200);
+      assert.equal((await call("POST", "/api/tasks/nope/ended", { headers: windowHeaders(port()) })).status, 404);
     }
   );
 });

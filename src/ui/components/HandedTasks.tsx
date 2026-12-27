@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, CircleHelp, Download, Globe, MessageSquare, Monitor, Info, MousePointer2, ShieldCheck, Square, X } from "lucide-react";
 import { navigateTo } from "../../nav";
-import { answerTask, stopTask, taskProblem } from "../../tasksApi";
+import { acceptTaskEnd, answerTask, stopTask, taskProblem } from "../../tasksApi";
 import type { TaskView } from "../../tasksApi";
 import {
   CARD_REGION_LABEL,
@@ -25,6 +25,7 @@ import {
   controllingText,
   dataWarnings,
   dismissResult,
+  LOCK_HELD_TEXT,
   guardLeftMs,
   activityView,
   installLinesOf,
@@ -257,8 +258,23 @@ function WorkingRow({ task, now, onStopped }: { task: TaskView; now: number; onS
 }
 
 
-function ResultRow({ task, onPin, onDismiss }: { task: TaskView; onPin: () => void; onDismiss: () => void }) {
+function ResultRow({ task, onPin, onDismiss, onChanged }: { task: TaskView; onPin: () => void; onDismiss: () => void; onChanged: (task: TaskView) => void }) {
   const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState<"" | "stop" | "ended">("");
+  const [problem, setProblem] = useState("");
+  async function settle(kind: "stop" | "ended") {
+    setBusy(kind);
+    setProblem("");
+    try {
+      const { task: next } = await (kind === "stop" ? stopTask(task.id) : acceptTaskEnd(task.id));
+      onChanged(next);
+      if (kind === "ended") onDismiss();
+      else if (next.holdsLock) setProblem("Hermes still has not confirmed it.");
+    } catch (error) {
+      setProblem(taskProblem(error));
+    }
+    setBusy("");
+  }
   const view = resultView(task);
   return (
     <div className={`os-handed__result os-handed__result--${view.tone}`} data-handed-result={task.id}>
@@ -277,10 +293,27 @@ function ResultRow({ task, onPin, onDismiss }: { task: TaskView; onPin: () => vo
             {open ? "Hide answer" : "Show answer"}
           </button>
         ) : null}
-        <button type="button" className="os-btn os-btn--ghost" aria-label="Dismiss" onClick={onDismiss}>
-          <X size={16} aria-hidden="true" />
-        </button>
+        {task.holdsLock ? null : (
+          <button type="button" className="os-btn os-btn--ghost" aria-label="Dismiss" onClick={onDismiss}>
+            <X size={16} aria-hidden="true" />
+          </button>
+        )}
       </div>
+      {task.holdsLock ? (
+        <>
+          <p className="os-handed__quiet">{LOCK_HELD_TEXT}</p>
+          <div className="os-handed__settle">
+            <button type="button" className="os-btn os-btn--secondary" disabled={busy !== ""} onClick={() => void settle("stop")}>
+              <Square size={14} aria-hidden="true" />
+              {busy === "stop" ? "Stopping…" : "Stop again"}
+            </button>
+            <button type="button" className="os-btn os-btn--ghost" disabled={busy !== ""} onClick={() => void settle("ended")}>
+              It has stopped
+            </button>
+          </div>
+        </>
+      ) : null}
+      {problem ? <p className="os-handed__error">{problem}</p> : null}
       {open ? (
         <div className="os-handed__answer">
           {task.answer ? <ScrollText className="os-handed__task" text={visibleText(task.answer)} /> : null}
@@ -365,6 +398,7 @@ export default function HandedTasks({ read, showTick }: { read: HandedTasksRead;
           task={r.task}
           onPin={() => setTrack((prev) => pinResult(prev, r.task.id))}
           onDismiss={() => setTrack((prev) => dismissResult(prev, r.task.id))}
+          onChanged={answered}
         />
       ))}
       {working.map((task) => (

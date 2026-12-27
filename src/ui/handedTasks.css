@@ -235,3 +235,11 @@
     transform: none;
   }
 }
+
+/* The two ways out of a warning that keeps the lock, on a row of their own. */
+.os-handed__settle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}

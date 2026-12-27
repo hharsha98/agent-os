@@ -365,7 +365,7 @@ export function trackTasks(state: TrackState, tasks: readonly TaskView[], now: n
   // "Not confirmed that it stopped" stays until the person dismisses it. When Hermes confirms later, the row says that instead.
   results = results.map((r) => {
     const latest = tasks.find((task) => task.id === r.task.id);
-    if (!latest || Boolean(latest.unconfirmed) === Boolean(r.task.unconfirmed)) return r;
+    if (!latest || (Boolean(latest.unconfirmed) === Boolean(r.task.unconfirmed) && Boolean(latest.holdsLock) === Boolean(r.task.holdsLock))) return r;
     changed = true;
     return { task: latest, until: resultUntil(latest, now) };
   });
@@ -377,7 +377,8 @@ export function trackTasks(state: TrackState, tasks: readonly TaskView[], now: n
       }
       continue;
     }
-    if (isEnded(task) && seen.has(task.id) && !known.has(task.id)) {
+    // One that keeps the lock shows even if this window never saw it at work: its buttons are the way out.
+    if (isEnded(task) && (task.holdsLock ? !results.some((r) => r.task.id === task.id) : seen.has(task.id) && !known.has(task.id))) {
       results.push({ task, until: resultUntil(task, now) });
       known.add(task.id);
       changed = true;
@@ -423,10 +424,12 @@ const ENDED_FALLBACK: Record<string, string> = {
   timed_out: "The task ran out of time and was stopped.",
   interrupted: "Agent OS was closed while the task worked. The work may be unfinished."
 };
+export const LOCK_HELD_TEXT =
+  "Until this is settled, no other task can start and nothing can be opened wider in Agent OS. Press Stop again, or look at the app yourself: when nothing moves there any more, press “It has stopped”.";
 export const NOT_CONFIRMED_TEXT = "Hermes has not confirmed that it stopped. It may still be working, so look at it yourself.";
 
 export function resultView(task: TaskView): ResultView {
-  if (task.state === "done") {
+  if (task.state === "done" && !task.holdsLock) {
     return { tone: "ok", text: `Done. The answer went back to ${askerName(task)}.`, canShowAnswer: true };
   }
   // The server's note is written for the other app ("The person said No"); here the person reads it.

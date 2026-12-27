@@ -25,7 +25,7 @@ export const MCP_KEY_CHANGES = "The address changes every time Agent OS starts, 
 export const MCP_KEY_HIDDEN = "Put your key where it says YOUR_KEY. Agent OS can't show it again: if you no longer have it, press Replace key.";
 export const MCP_KEY_NEEDED = "Create a key first. Until then the key places below say YOUR_KEY.";
 export const MCP_LOCK_WORDS =
-  "A computer task is working right now. This cannot be widened until it is finished or stopped. Everything that only looks still works.";
+  "A computer task is working, or it is not certain yet that it has stopped. This cannot be widened until that is settled. Everything that only looks still works.";
 export const MCP_TOOLS_HEADING = "What connected apps can do";
 export const MCP_COPY_DONE = "Copied";
 

@@ -535,6 +535,9 @@ test("waitForChange: returns at once on a change, after the seconds otherwise, a
   const changed = await pending;
   assert.equal(changed.state, "declined");
   assert.ok(Date.now() - started < 1000, "did not wait out the 30 seconds");
+  const ended = Date.now();
+  assert.equal((await s.manager.waitForChange(task.id, { seconds: 2 })).state, "declined");
+  assert.ok(Date.now() - ended < 1000, "a finished task has nothing to wait for");
   const t2 = (await s.manager.ask({ ...ASK, task: "second" })).task;
   assert.equal((await s.manager.waitForChange(t2.id, { sinceState: "working", seconds: 30 })).state, "waiting_for_yes", "already different: no wait");
   const ac = new AbortController();

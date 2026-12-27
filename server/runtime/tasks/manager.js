@@ -636,7 +636,7 @@ export function createTaskManager(deps = {}) {
     if (!record) return null;
     expireIfDue(record);
     const since = sinceState ?? record.state;
-    if (record.state === since && seconds > 0 && !signal?.aborted) {
+    if (record.state === since && isOpenState(record.state) && seconds > 0 && !signal?.aborted) {
       await new Promise((resolve) => {
         let timer = null;
         const done = () => {

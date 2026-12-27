@@ -121,7 +121,7 @@ export const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        agent: { type: "string", enum: ["hermes", "openclaw"], description: "Which helper gets the task. Use hermes: openclaw can't be limited yet, so Agent OS refuses it for now." },
+        agent: { type: "string", enum: ["hermes", "openclaw"], description: "Which helper gets the task: the one the person named, otherwise hermes. If that helper is not installed or can't be used, Agent OS says so and starts nothing: tell the person the reason, and ask before you do the job another way." },
         task: {
           type: "string",
           minLength: 1,

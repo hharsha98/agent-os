@@ -1,13 +1,13 @@
 ---
 name: hand-over
-description: Use the moment you are about to tell the person to do something by hand, or to switch something on, because the job needs an app on this computer or the live web and you cannot do it yourself; and when the person asks for Hermes, OpenClaw or Agent OS. Shows the person a question with one click, hands the task to a helper and brings the answer back.
+description: Use when you are stuck, about to tell the person to do something by hand because the job needs an app on this computer or the live web that you cannot use yourself, or when they ask to hand something to Hermes, OpenClaw or Agent OS. Shows them the task with one button at once, then brings the answer back.
 ---
 
 # Hand a task to Agent OS
 
 Agent OS is an app on this computer. It shows the person your exact task and starts nothing before they press Yes. Then a helper does the task and the answer comes back to you.
 
-1. If you are stuck, or the person asked for a helper, go straight to step 2. Do not ask first: the question with "Hand over" and "I do it myself" is the person's choice, and nothing starts before their click.
+1. Go straight to step 2, without listing options or asking in text: the question with "Hand over" and "I do it myself" is how you ask, and nothing starts before their click. Leave these to the person instead: logins, passwords, payments, and a job they want to do themselves or already said "I do it myself" to.
 2. Call `give_task` once.
    - `agent`: `hermes`, unless the person named another one.
    - `task`: the person's own words, complete. The helper does not see this chat. Never put a password, key or code in it.

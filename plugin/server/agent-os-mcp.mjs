@@ -498,8 +498,9 @@ function createSelfStart({ home, appDir, originDir = appDir, look, nodePath = pr
 }
 
 // server/runtime/mcp/tool-definitions.js
-var INSTRUCTIONS = "Agent OS runs AI agents on this computer; through it you can see them, start read-only Claude Code runs, and hand a task to Hermes or OpenClaw with give_task. When you are about to tell the person to do something by hand, or to switch something on, because you cannot do it yourself (an app on this computer, the live web), call give_task instead: it shows the person the question and starts nothing before their click, so do not ask in text first.";
+var INSTRUCTIONS = "Agent OS runs AI agents on this computer; through it you can see them, start read-only Claude Code runs, and hand a task to Hermes or OpenClaw with give_task, which starts only after the person's Yes. When you are stuck, about to tell the person to do something by hand because it needs an app on this computer or the live web that you can't use yourself (also when computer use is switched off here), call give_task at once: it shows them the task and asks, so you don't ask in text first.";
 var READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+var FROM_THE_START = { "anthropic/alwaysLoad": true };
 var NO_INPUT = { type: "object", properties: {}, additionalProperties: false };
 var TASK_ACCESS_HELP = {
   talk: "talk: the helper only thinks and answers. It reads nothing outside the task text and uses no tools.",
@@ -600,8 +601,9 @@ var TOOLS = [
   },
   {
     name: "give_task",
+    _meta: FROM_THE_START,
     title: "Hand a task to a helper",
-    description: `Hand a task to Hermes or OpenClaw, an AI helper that runs on this computer. Use it when the person asks for a helper, and also on your own whenever you cannot finish the job yourself because it needs an app on this computer or the live web: call it right away instead of listing options, telling the person to do it by hand or asking whether you should. This call IS the question: the person sees the exact task with "Hand over" and "I do it myself". Do not use it for sign-ins, passwords, payments or purchases, or again for a job the person wants to do themselves. It starts nothing before their click. If Hermes is not installed, the same question also asks whether to install it first; you can't choose that, and while it installs, get_task says installing. After you call it, call get_task until the task is finished. Never tell the person the work is done before get_task says it is.`,
+    description: "Hand a task to Hermes or OpenClaw, an AI helper that runs on this computer. Use it when the person asks for a helper, and at once when you are stuck: about to tell the person to do something by hand, because it needs an app on this computer or the live web that you can't use yourself (also when computer use is switched off here). This call is how you ask: it shows the person the exact task with a choice and starts nothing before their Yes, so call it instead of listing options or asking in text. Leave logins, passwords, payments, and jobs the person wants to do themselves to the person. After a No, don't offer that job again. If Hermes is not installed, the same question also asks whether to install it first; you can't choose that, and while it installs, get_task says installing. After you call it, call get_task until the task is finished. Never tell the person the work is done before get_task says it is.",
     inputSchema: {
       type: "object",
       properties: {
@@ -633,6 +635,7 @@ var TOOLS = [
   },
   {
     name: "get_task",
+    _meta: FROM_THE_START,
     title: "Get a handed task",
     description: "Show a task made with give_task: whether the person has answered, whether Agent OS is installing Hermes first (installing), what the helper is doing and, once it is finished, its answer. Set waitSeconds (up to 45) to wait for a change before answering. Keep calling it until finished is true.",
     inputSchema: {

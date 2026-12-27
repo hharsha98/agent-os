@@ -88,7 +88,7 @@ Full suite on the version with the model check: 2,725 tests, 2,720 pass, 0 fail,
 | Codex: hand over, No | works with the real Codex; the card names Codex, and Codex says "The person said No. Nothing was started." `codex exec` cannot ask for permission to use a tool, so the two tools were allowed for that run |
 | Codex: Yes with a real answer | not tested yet; waits for a test profile in Hermes |
 | Claude Code (2.1.326): install, update | works in a throwaway Claude folder with a built 0.4.4: the old server is replaced in 1.9 s. Found on the way: the version script had left the plug-in at the old number, fixed in 3a24db5 |
-| Claude Code: removal | not good yet: Claude Code keeps the folder and only marks it (`.orphaned_at`), so the server was still running after 42 s; being fixed |
+| Claude Code: removal, and the same version installed again | works at fd2a100: about two and a half minutes after a real uninstall the server ended by itself and took its copy and key file away. Before, it did not notice, because Claude Code keeps the folder and only marks it (`.orphaned_at`); installing the same version again clears the mark |
 | Claude Code desktop app, both hand-over plug-ins together | not tested on this version |
 
 ### Stop, proven with Hermes's own log

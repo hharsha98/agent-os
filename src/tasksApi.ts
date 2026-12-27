@@ -61,6 +61,8 @@ export interface TaskView {
   blockedBy: TaskBlock | null;
   // Plain sentences from the server: where the data goes, and for a browser that signed-in websites can be used.
   warnings?: string[];
+  // The first task a server started by the plug-in is asked for: Yes also turns on level 1 (the card says so).
+  firstTime?: boolean;
 }
 
 export const TASK_LIMITS_MS = { list: 8000, answer: 15000, stop: 20000 };

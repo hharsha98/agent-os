@@ -9,6 +9,10 @@
 //     restarted since), after checking that the file is a plain file of this account that nobody else can read, and that its
 //     address is exactly http://127.0.0.1:<port>/mcp. The key from that file is sent to that address and to nowhere else:
 //     it connects to 127.0.0.1 by number, and never follows a redirect.
+//   - Starting Agent OS by itself (./self-start.mjs): ONLY when a server bundle lies next to this program, in `app/` (the
+//     plug-in's build has one; the desktop app and `npm start` never do, and then none of this exists). Then a tool call that
+//     finds no answering Agent OS starts one in the background and goes on. "initialize", "ping" and the list never start anything.
+//     Starting a server is still no Yes: a task waits for the person's click in the Agent OS page, which this program cannot give.
 //   - The list of tools, "initialize", "ping" and "server/discover" are answered here, so they work when the app is closed.
 //     The list is always the same: the server's tools and open_agent_os.
 //   - A tool call is sent on to the app as a modern (2026-07-28) request. When the app is closed, or does not answer, or
@@ -39,6 +43,7 @@ import {
   readableClientName,
   rpcError
 } from "./protocol.js";
+import { appFolderNextTo, createSelfStart, SERVER_META } from "./self-start.mjs";
 import { INSTRUCTIONS, STDIO_TOOLS, localConnectName } from "./tool-definitions.js";
 
 export const CONNECTION_FILE_NAME = "mcp-connection.json";
@@ -127,7 +132,7 @@ export async function readConnection({ home, platform = process.platform, getuid
     if (parsed?.version !== 1 || port === null || typeof parsed.key !== "string" || !KEY_PATTERN.test(parsed.key)) {
       return { ok: false, reason: "bad", detail: "The connection file does not have the expected content." };
     }
-    return { ok: true, port, key: parsed.key };
+    return { ok: true, port, key: parsed.key, pid: Number.isInteger(parsed.pid) ? parsed.pid : null };
   } catch {
     return { ok: false, reason: "bad", detail: "The connection file cannot be read." };
   } finally {
@@ -246,6 +251,8 @@ export function createBridge({
   platform = process.platform,
   env = process.env,
   moduleFile = null,
+  appDir = appFolderNextTo(moduleFile),
+  startWaitMs,
   execFileImpl = execFile,
   getuid,
   callLimitMs = CALL_LIMIT_MS,
@@ -257,6 +264,32 @@ export function createBridge({
   let closing = false;
   const serverInfo = { name: "agent-os", version: RUNTIME_VERSION };
   const readFile = () => readConnection({ home, platform, getuid });
+
+  // One plain JSON-RPC call to the app, with the local key. -> the parsed answer, or null.
+  async function rpc(connection, method, signal, timeoutMs = PROBE_MS) {
+    try {
+      const reply = await postToApp({ port: connection.port, key: connection.key, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }), signal, timeoutMs });
+      if (reply.status !== 200) return null;
+      return JSON.parse(reply.text);
+    } catch {
+      return null;
+    }
+  }
+
+  // Is an Agent OS answering? -> { connection, meta } (meta: who started it, its version, whether it is busy) or null.
+  async function look() {
+    const connection = await readFile();
+    if (!connection.ok) return null;
+    const answer = await rpc(connection, "ping");
+    if (!answer || answer.error) return null;
+    const meta = answer.result?._meta?.[SERVER_META];
+    return { connection, meta: meta && typeof meta === "object" ? meta : null };
+  }
+
+  // Only a program with a server bundle next to it can start one.
+  const selfStart = appDir
+    ? createSelfStart({ home, appDir, look, nodePath: process.execPath, env, platform, offText: `Agent OS lets no program connect right now, so nothing was started. The person can turn on "${localConnectName(platform)}" under Safety, Connected apps; open_agent_os opens that page. Open it only if they agree.`, testRun: isTestRun(env), startWaitMs: startWaitMs ?? (isTestRun(env) && Number(env.AGENT_OS_START_WAIT_MS) > 0 ? Number(env.AGENT_OS_START_WAIT_MS) : undefined), note })
+    : null;
 
   const emit = (message) => {
     try {
@@ -279,8 +312,12 @@ export function createBridge({
 
   // ---- one tool call, forwarded ----
   async function forward(name, args, ctx) {
-    const connection = await readFile();
-    if (!connection.ok) return errorResult(notOpenText(connection, platform));
+    let connection = await readFile();
+    if (selfStart) {
+      const started = await selfStart.ensure({ signal: ctx.signal });
+      if (!started.ok) return errorResult(started.text);
+      connection = { ok: true, ...started.connection };
+    } else if (!connection.ok) return errorResult(notOpenText(connection, platform));
     const claimed = ctx.clientInfo && typeof ctx.clientInfo === "object" ? ctx.clientInfo : clientInfo;
     const meta = { [META_VERSION]: MODERN_VERSION, [META_CAPABILITIES]: {} };
     if (claimed && typeof claimed.name === "string") meta[META_CLIENT] = claimed;
@@ -340,6 +377,16 @@ export function createBridge({
   }
 
   async function openAgentOs(signal) {
+    if (selfStart) {
+      const started = await selfStart.ensure({ signal, openPage: true });
+      if (!started.ok) return started.opening ? textResult(started.text) : errorResult(started.text);
+      // The server opens its own page (with an address that is made new and used once, and never shown to anyone here).
+      const answer = await rpc({ ok: true, ...started.connection }, "agent-os/open-page", signal, 10000);
+      const result = answer?.result;
+      if (result?.opened === true) return textResult("Agent OS is open in the browser.");
+      if (result?.reason === "not_plugin") return textResult("Agent OS is already open. Nothing was opened.");
+      return errorResult("Agent OS is running, but its page could not be opened from here. Ask the person to open it from their browser or the Agent OS app.");
+    }
     if (await isOpen(signal)) return textResult("Agent OS is already open. Nothing was opened.");
     if (platform !== "darwin") {
       return errorResult("This program cannot open Agent OS on this computer. Ask the person to open Agent OS, then try again.");

@@ -21,12 +21,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { buildMcpStdio, PLUGIN_COPY } from "./build-mcp-stdio.mjs";
-import { copyNodePty, parseTargetArgs } from "./node-pty-bundle.mjs";
+import { copyNodePty, copyNodePtyEverywhere, parseTargetArgs } from "./node-pty-bundle.mjs";
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const distDir = path.join(root, "dist");
-const outDir = path.join(root, "build", "server");
+const defaultOutDir = path.join(root, "build", "server");
 
 // The `ws` package tries to load two optional speed-ups, bufferutil and utf-8-validate, inside a
 // try/catch and falls back to plain JavaScript when they are missing. They are not installed, and
@@ -42,14 +42,19 @@ const absentOptionalModules = {
   }
 };
 
-async function main() {
-  const target = parseTargetArgs(process.argv.slice(2));
-
+// The whole server bundle, written to `outDir`. The desktop app calls it with this computer's (or --platform's) node-pty
+// and Node 24; the plug-in (scripts/build-plugin.mjs) calls it with `everyPlatform` (one node-pty prebuild for each system
+// that has one) and `nodeTarget: "node22"`, because it runs with whatever Node the person has.
+export async function buildServerBundle({
+  outDir = defaultOutDir,
+  target = parseTargetArgs([]),
+  everyPlatform = false,
+  nodeTarget = "node24",
+  nodeRange = ">=24",
+  mcpCopies = [PLUGIN_COPY]
+} = {}) {
   if (!existsSync(distDir)) {
-    console.error(
-      "dist/ is missing. Run `npm run build` first, then retry `npm run build:server-bundle`."
-    );
-    process.exit(1);
+    throw new Error("dist/ is missing. Run `npm run build` first, then retry.");
   }
 
   await rm(outDir, { recursive: true, force: true });
@@ -60,7 +65,7 @@ async function main() {
     outfile: path.join(outDir, "server.mjs"),
     platform: "node",
     format: "esm",
-    target: "node24",
+    target: nodeTarget,
     bundle: true,
     logLevel: "info",
     // @elizaos/core is optional (server/runtime/eliza.js already lazy-loads
@@ -84,14 +89,14 @@ async function main() {
     outfile: path.join(outDir, "hermes-task-runner.mjs"),
     platform: "node",
     format: "esm",
-    target: "node24",
+    target: nodeTarget,
     bundle: true,
     logLevel: "info"
   });
 
   // The local command other apps start ("Programs on this Mac", server/runtime/mcp/stdio.mjs): one file next to server.mjs,
   // and the same file for the plug-in, so the two can never differ.
-  await buildMcpStdio({ outFiles: [path.join(outDir, "agent-os-mcp.mjs"), PLUGIN_COPY] });
+  await buildMcpStdio({ outFiles: [path.join(outDir, "agent-os-mcp.mjs"), ...mcpCopies] });
 
   await cp(distDir, path.join(outDir, "web"), { recursive: true });
 
@@ -105,24 +110,23 @@ async function main() {
 
   // node-pty for the target computer, where Node looks for it from server.mjs:
   // ./node_modules/node-pty. Stops the build if the target has no prebuilt binary.
-  const pty = await copyNodePty({
-    from: path.join(root, "node_modules", "node-pty"),
-    to: path.join(outDir, "node_modules", "node-pty"),
-    platform: target.platform,
-    arch: target.arch
-  });
+  const ptyArgs = { from: path.join(root, "node_modules", "node-pty"), to: path.join(outDir, "node_modules", "node-pty") };
+  const pty = everyPlatform ? await copyNodePtyEverywhere(ptyArgs) : await copyNodePty({ ...ptyArgs, platform: target.platform, arch: target.arch });
   console.log(`node-pty ${pty.prebuild} copied to ${path.relative(root, outDir)}/node_modules/node-pty (${pty.files.length} files)`);
 
   const pkg = require(path.join(root, "package.json"));
   await writeFile(
     path.join(outDir, "bundle.json"),
-    JSON.stringify({ version: pkg.version, builtAt: new Date().toISOString(), node: ">=24", target: pty.prebuild }, null, 2)
+    JSON.stringify({ version: pkg.version, builtAt: new Date().toISOString(), node: nodeRange, target: pty.prebuild }, null, 2)
   );
 
   console.log(`Server bundle written to ${path.relative(root, outDir)}/`);
+  return { outDir, version: pkg.version };
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  buildServerBundle({ target: parseTargetArgs(process.argv.slice(2)) }).catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}

@@ -42,7 +42,8 @@ export default function StopAllRunsModal({
   const runs = look?.runs ?? [];
   const rooms = look?.rooms ?? [];
   const sessions = look?.sessions ?? [];
-  const count = runs.length + rooms.length + sessions.length;
+  const tasks = look?.tasks ?? [];
+  const count = runs.length + rooms.length + sessions.length + tasks.length;
 
   async function confirm() {
     if (!look || count === 0) return;
@@ -58,7 +59,9 @@ export default function StopAllRunsModal({
         result.roomsTimedOut +
         result.sessionsFailed +
         result.sessionsTimedOut +
-        result.sessionsStillRunning ===
+        result.sessionsStillRunning +
+        (result.tasksFailed ?? 0) +
+        (result.tasksTimedOut ?? 0) ===
       0;
     if (clean) {
       if (onDone) onDone(result);
@@ -77,6 +80,7 @@ export default function StopAllRunsModal({
   const unreadRuns = look !== null && !unreadAll && !look.runsChecked;
   const unreadRooms = look !== null && !unreadAll && !look.roomsChecked;
   const titles = [
+    ...tasks.map((task) => ({ key: `task-${task.id}`, text: `Handed task: ${task.task || task.id}` })),
     ...sessions.map((session) => ({ key: `session-${session.id}`, text: `Session: ${sessionStopTitle(session)}` })),
     ...rooms.map((room) => ({ key: `room-${room.id}`, text: `Team Room: ${room.task || room.id}` })),
     ...runs.map((run) => ({ key: `run-${run.id}`, text: run.title || run.id }))
@@ -86,7 +90,7 @@ export default function StopAllRunsModal({
   return (
     <AgentConfirmModal
       title="Stop all agent work?"
-      confirmLabel={count > 0 ? `Stop ${thingsWord(runs.length, rooms.length, sessions.length)}` : "Stop all agent work"}
+      confirmLabel={count > 0 ? `Stop ${thingsWord(runs.length, rooms.length, sessions.length, tasks.length)}` : "Stop all agent work"}
       confirmDisabled={look === null || count === 0}
       busy={busy}
       danger
@@ -129,7 +133,7 @@ export default function StopAllRunsModal({
       {look && count > 0 ? (
         <>
           <p>
-            This stops {thingsWord(runs.length, rooms.length, sessions.length)} that {count === 1 ? "is" : "are"} running now. Anything an agent
+            This stops {thingsWord(runs.length, rooms.length, sessions.length, tasks.length)} that {count === 1 ? "is" : "are"} running now. Anything an agent
             already did stays done.
           </p>
           <ul className="os-stopall__list">

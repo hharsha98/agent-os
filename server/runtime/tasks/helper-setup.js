@@ -18,6 +18,7 @@ import path from "node:path";
 import { hermesFallbackPaths } from "../agents/detect.js";
 import { readAgentModel } from "../setup/models.js";
 import { buildSetupPlan } from "../setup/plan.js";
+import { getLoginShellEnv } from "../sessions/shell-env.js";
 import { cancelSetupJob, getSetupJob, startSetupJob } from "../setup/jobs.js";
 import { systemCheck } from "../setup/system-check.js";
 
@@ -26,6 +27,9 @@ export const INSTALL_STEP = "hermes-install";
 
 export const TRACE_MESSAGE =
   "There is already a Hermes folder on this computer, but Agent OS can't find a working Hermes in it. Agent OS won't install over it. Open Setup to look at it.";
+
+export const SHELL_UNREADABLE =
+  "Agent OS could not read your shell settings, so it can't tell whether Hermes is already on this computer, and it won't install over one. Open Setup.";
 
 export const MODEL_SENTENCE =
   "Then you choose an AI model for Hermes in Setup, or sign in. The task waits until you have.";
@@ -116,7 +120,25 @@ export function createHelperSetup(deps = {}) {
   const getJob = deps.getSetupJob || getSetupJob;
   const cancelJob = deps.cancelSetupJob || cancelSetupJob;
   const readModel = deps.readAgentModel || readAgentModel;
-  const trace = deps.trace || (() => findHermesTrace());
+  // A Hermes may be set up only in the person's shell file (HERMES_HOME, or a folder on the PATH that this server was not
+  // started with). So the trace is looked for with the server's own environment AND the login shell's. true / false, or
+  // null when the login shell could not be read: then nobody knows, and nothing is offered.
+  const loginEnv =
+    deps.loginEnv ||
+    (async () => {
+      const answer = await getLoginShellEnv();
+      return answer?.source === "fallback" || !answer?.env ? null : answer.env;
+    });
+  const findTrace = deps.findTrace || findHermesTrace;
+  const trace =
+    deps.trace ||
+    (async () => {
+      const own = await findTrace();
+      if (own) return true;
+      const fromShell = await loginEnv().catch(() => null);
+      if (!fromShell) return null;
+      return findTrace({ env: fromShell });
+    });
   const pollMs = deps.pollMs ?? 1000;
   const maxWaitMs = deps.maxWaitMs ?? MAX_WAIT_MS;
 
@@ -125,7 +147,9 @@ export function createHelperSetup(deps = {}) {
   async function offer(agent, { refresh = false } = {}) {
     if (agent !== "hermes") return no("Only Hermes can be installed for a task.");
     try {
-      if (await trace()) return no(TRACE_MESSAGE);
+      const found = await trace();
+      if (found === null) return no(SHELL_UNREADABLE);
+      if (found) return no(TRACE_MESSAGE);
       const result = await check({ refresh });
       if (result?.agents?.hermes?.detected?.installed) return no("Hermes was just found on this computer. Ask again.");
       const built = plan(result, { agents: ["hermes"] });
@@ -151,16 +175,18 @@ export function createHelperSetup(deps = {}) {
   // The trace is looked for once more here, right before anything starts. Exactly one step is passed, always the same.
   async function start(agent) {
     if (agent !== "hermes") return no("Only Hermes can be installed for a task.");
-    if (await trace()) return no(TRACE_MESSAGE);
+    const found = await trace().catch(() => null);
+    if (found === null) return no(SHELL_UNREADABLE);
+    if (found) return no(TRACE_MESSAGE);
     try {
       const job = await startJob({ steps: [INSTALL_STEP] });
       return { ok: true, jobId: job.id };
     } catch (error) {
-      return no(
-        error?.code === "job_already_running"
-          ? "Another Setup job is running right now. Wait until it is done, then answer Yes again."
-          : "Agent OS could not start the Hermes install. Open Setup."
-      );
+      if (error?.code === "job_already_running") {
+        // Not a failure: the caller (manager.js) puts the question back, so a new Yes starts it once the other job is done.
+        return { ...no("Another Setup job is running right now, so Hermes was not installed. Answer Yes again when it is done."), code: "setup_busy" };
+      }
+      return no("Agent OS could not start the Hermes install. Open Setup.");
     }
   }
 

@@ -59,7 +59,7 @@ test("GET /api/tasks lists the tasks as they are, never cached", async () => {
       assert.equal(res.body.tasks[0].id, task.id);
       assert.deepEqual(Object.keys(res.body.tasks[0]).sort(), [
         "access", "activity", "agent", "agentLabel", "answer", "apps", "askedBy", "blockedBy", "createdAt", "elapsedSeconds", "endedAt", "expiresAt",
-        "fingerprint", "id", "install", "installStartedAt", "note", "reason", "runId", "startedAt", "state", "task", "toolsUsed", "warnings"
+        "fingerprint", "firstTime", "id", "install", "installStartedAt", "note", "reason", "runId", "startedAt", "state", "task", "toolsUsed", "warnings"
       ]);
     }
   );

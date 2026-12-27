@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "agent-os": {
-      "command": "node",
-      "args": ["./server/agent-os-mcp.mjs"],
+      "command": "sh",
+      "args": ["./server/start.sh"],
       "cwd": ".",
       "tool_timeout_sec": 90
     }

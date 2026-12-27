@@ -357,7 +357,8 @@ test("a file with nobody listening, a wrong key, and a connection cut mid-reques
     try {
       await withStdio({ args: ["--home", home] }, async (program) => {
         program.send({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "get_task", arguments: { taskId: "task_abcdefghij", waitSeconds: 30 } } });
-        await sleep(400);
+        // Wait until it really happened: a fixed time was too short on a busy computer.
+        for (let i = 0; i < 200 && third.tasks.waits.length === 0; i += 1) await sleep(50);
         assert.equal(third.tasks.waits.length, 1, "the call reached the app");
         await third.crash();
         const reply = await program.answer(5);

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { INSTALL_STEP, MODEL_SENTENCE, TRACE_MESSAGE, createHelperSetup, findHermesTrace, installLines } from "../server/runtime/tasks/helper-setup.js";
+import { INSTALL_STEP, MODEL_SENTENCE, SHELL_UNREADABLE, TRACE_MESSAGE, createHelperSetup, findHermesTrace, installLines } from "../server/runtime/tasks/helper-setup.js";
 
 const tmp = () => mkdtemp(path.join(os.tmpdir(), "agent-os-helper-"));
 
@@ -181,4 +181,72 @@ test("the card names only what happens on this system", () => {
   assert.deepEqual(installLines(offer, "darwin").slice(1, 3), ["Creates ~/.hermes", "On macOS, may open a window"]);
   assert.equal(installLines(offer, "darwin").some((line) => /Linux/.test(line)), false);
   assert.equal(installLines(offer, "linux").some((line) => /macOS/.test(line)), false);
+});
+
+// ---- F1: a Hermes that is set up only in the person's shell file ---------------------------------------------------------
+
+// A helper-setup whose default trace is used (the real one, with the real order: this server's environment first, then the
+// login shell's). `findTrace` looks only at a temporary home, so the real computer is never touched.
+async function shellStack(loginEnv) {
+  const home = await tmp();
+  const jobs = new Map();
+  const calls = { start: [] };
+  const seen = [];
+  const setup = createHelperSetup({
+    systemCheck: async () => cleanCheck(),
+    startSetupJob: async (options) => {
+      calls.start.push(options);
+      const job = { id: "job_fake_1", status: "running", steps: [{ id: INSTALL_STEP, status: "running" }] };
+      jobs.set(job.id, job);
+      return job;
+    },
+    getSetupJob: async (id) => jobs.get(id) || null,
+    findTrace: (options = {}) => {
+      seen.push(options.env ? "shell" : "process");
+      return findHermesTrace({ home, env: options.env || { PATH: "" }, platform: "darwin", launcherPaths: [] });
+    },
+    loginEnv: async () => (typeof loginEnv === "function" ? loginEnv() : loginEnv),
+    pollMs: 5
+  });
+  return { home, setup, calls, seen };
+}
+
+test("F1: HERMES_HOME set only in the shell file counts as a trace: no offer, and no start", async () => {
+  const folder = await tmp();
+  await writeFile(path.join(folder, "config.yaml"), "x");
+  const s = await shellStack({ PATH: "", HERMES_HOME: folder });
+  const offer = await s.setup.offer("hermes", { refresh: true });
+  assert.deepEqual([offer.ok, offer.message], [false, TRACE_MESSAGE]);
+  assert.deepEqual((await s.setup.start("hermes")).message, TRACE_MESSAGE);
+  assert.equal(s.calls.start.length, 0, "nothing was installed over it");
+  assert.ok(s.seen.includes("shell"), "the shell's values were looked at");
+});
+
+test("F1: a launcher in a folder that only the shell's PATH has counts as a trace", async () => {
+  const bin = await tmp();
+  await writeFile(path.join(bin, "hermes"), "#!/bin/sh\n");
+  const s = await shellStack({ PATH: bin });
+  assert.equal((await s.setup.offer("hermes")).message, TRACE_MESSAGE);
+});
+
+test("F1: when the shell's values cannot be read nothing is offered and nothing starts, with a sentence that points to Setup", async () => {
+  const s = await shellStack(null);
+  const offer = await s.setup.offer("hermes");
+  assert.deepEqual([offer.ok, offer.message], [false, SHELL_UNREADABLE]);
+  assert.match(SHELL_UNREADABLE, /Open Setup\.$/);
+  const start = await s.setup.start("hermes");
+  assert.equal(start.ok, false);
+  assert.equal(start.message, SHELL_UNREADABLE);
+  assert.equal(s.calls.start.length, 0);
+});
+
+test("F1: a shell that is clean gives an offer; a trace that appears in the shell's values right before the start stops it", async () => {
+  const folder = await tmp();
+  let shell = { PATH: "" };
+  const s = await shellStack(() => shell);
+  assert.equal((await s.setup.offer("hermes")).ok, true);
+  await writeFile(path.join(folder, "x"), "x");
+  shell = { PATH: "", HERMES_HOME: folder };
+  assert.equal((await s.setup.start("hermes")).message, TRACE_MESSAGE);
+  assert.equal(s.calls.start.length, 0);
 });

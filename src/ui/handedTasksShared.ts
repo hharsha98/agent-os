@@ -327,8 +327,13 @@ export const YES_GUARD_HINT = "Yes works in a moment, so that a stray click can'
 
 export const YES_INSTALL_LABEL = "Yes, install and start";
 
-export function yesLabel(state: Pick<YesState, "why">, task?: Pick<TaskView, "install">): string {
+// The first task of a server the plug-in started: the Yes also lets Agent OS run agents (level 1), and the button says so.
+export const YES_FIRST_LABEL = "Yes, allow and start";
+export const YES_FIRST_INSTALL_LABEL = "Yes, allow, install and start";
+
+export function yesLabel(state: Pick<YesState, "why">, task?: Pick<TaskView, "install" | "firstTime">): string {
   if (state.why === "guard") return YES_GUARD_LABEL;
+  if (task?.firstTime) return task.install ? YES_FIRST_INSTALL_LABEL : YES_FIRST_LABEL;
   return task?.install ? YES_INSTALL_LABEL : YES_LABEL;
 }
 

@@ -73,3 +73,12 @@ I have not paid for Apple or Microsoft developer certificates, so your computer 
 If they differ, delete the file and do not run it. Please tell me at the address above.
 
 Updates inside the app are checked against a signing key before they are installed. That is a separate check from `SHA256SUMS.txt`.
+
+### When the plug-in starts Agent OS by itself
+
+- Installing the plug-in switches "Let programs on this Mac connect" on for a new data folder. Switch it off under Safety and it stays off: then the plug-in starts nothing.
+- One server only, on `127.0.0.1`, from a private copy in the Agent OS data folder. It gets none of the calling program's `CLAUDE*`, `CODEX*`, `ANTHROPIC_*` or `OPENAI_*` variables. Other variables of that program are passed on.
+- It opens the page at a new address that works once, for 60 seconds. That address and the login link are in no answer, output or log. While the browser is being opened, the address is briefly visible to other programs of the same user in the list of running programs. A program that may run any command as you could use that moment; Agent OS cannot prevent it.
+- The first Yes also lets Agent OS run agents (level 1); the card says so. Machine control (level 2) is never switched on by it.
+- It ends after 30 minutes without use, and, once idle, when the plug-in was removed. Your data folder stays.
+- Tested on macOS (Apple silicon) with Node 22. Not tested: Windows, Linux.

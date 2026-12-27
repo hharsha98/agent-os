@@ -8,7 +8,7 @@ import { afterEach, test } from "node:test";
 
 import { appRefused, isBrowserApp, resolveApp, resolvedAppRefused } from "../server/runtime/tasks/apps.js";
 import { COMPUTER_TASK_LOCK_MESSAGE, isComputerTaskWorking, setComputerTaskWorking } from "../server/runtime/tasks/lock.js";
-import { fingerprintOf, resultNote, warningsFor } from "../server/runtime/tasks/manager.js";
+import { fingerprintOf, ONE_TASK_CONTROL, resultNote, warningsFor } from "../server/runtime/tasks/manager.js";
 import { createTaskStore } from "../server/runtime/tasks/store.js";
 import { ASK, fakeAdapter, makeTaskStack, sleep, until } from "./helpers/fake-tasks.js";
 
@@ -87,7 +87,7 @@ test("ask: an agent that cannot limit its tools is refused, and OpenClaw is refu
   assert.deepEqual([res.error, res.message], ["agent_cannot_limit", "Hermes is too old."]);
 });
 
-test("ask: computer is refused on another system, and level 2 is not needed just to ask", async () => {
+test("ask: computer is refused on another system, and level 2 is not needed", async () => {
   const other = await makeTaskStack({ platform: "linux" });
   assert.equal((await other.manager.ask(COMPUTER)).error, "mac_only");
   const s = await makeTaskStack();
@@ -95,7 +95,8 @@ test("ask: computer is refused on another system, and level 2 is not needed just
   const res = await s.manager.ask(COMPUTER);
   assert.equal(res.ok, true);
   assert.equal(res.task.state, "waiting_for_yes");
-  assert.equal(res.task.blockedBy.code, "machine_control_off");
+  assert.equal(res.task.blockedBy, null);
+  assert.ok(res.task.warnings.includes(ONE_TASK_CONTROL), "the question itself says what the Yes allows");
 });
 
 test("ask: a question carries everything the card shows, keeps the text exactly, and prints one alert", async () => {
@@ -139,12 +140,13 @@ test("warnings: written by the server for each access, the browser line for brow
   assert.deepEqual(warningsFor({ agent: "hermes", access: "talk" }), ["The task goes to the AI model Hermes uses."]);
   assert.deepEqual(warningsFor({ agent: "hermes", access: "web" }), ["The task goes to the AI model Hermes uses and to its web search service."]);
   assert.deepEqual(warningsFor({ agent: "hermes", access: "computer", apps: [{ name: "Notes" }] }), [
+    "This allows app control for this one task only, until it ends (10 minutes at most). Stop ends it at once.",
     "Pictures and text of the app's window go to the AI model Hermes uses, and so do the names of the other open windows."
   ]);
   const withBrowser = warningsFor({ agent: "hermes", access: "computer", apps: [{ name: "Notes" }, { name: "Google Chrome" }, { name: "Safari" }] });
-  assert.equal(withBrowser.length, 3);
-  assert.equal(withBrowser[1], "Google Chrome is a browser: the helper can see and use every website you are signed in to there.");
-  assert.equal(withBrowser[2], "Safari is a browser: the helper can see and use every website you are signed in to there.");
+  assert.equal(withBrowser.length, 4);
+  assert.equal(withBrowser[2], "Google Chrome is a browser: the helper can see and use every website you are signed in to there.");
+  assert.equal(withBrowser[3], "Safari is a browser: the helper can see and use every website you are signed in to there.");
   assert.match(warningsFor({ agent: "openclaw", access: "talk" })[0], /OpenClaw uses/);
   for (const name of ["Safari", "Google Chrome", "Chromium", "Firefox", "Arc", "Brave Browser", "Microsoft Edge", "Opera", "Vivaldi", "Orion", "Zen", "DuckDuckGo", "ChatGPT Atlas", "Comet", "Google Chrome Dev"]) {
     assert.equal(isBrowserApp(name), true, name);
@@ -152,7 +154,7 @@ test("warnings: written by the server for each access, the browser line for brow
   assert.equal(isBrowserApp("Notes"), false);
   const s = await makeTaskStack();
   const res = await s.manager.ask({ ...COMPUTER, apps: ["Safari"] });
-  assert.equal(res.task.warnings.length, 2);
+  assert.equal(res.task.warnings.length, 3);
   const record = { id: res.task.id, agent: "hermes", task: COMPUTER.task, access: "computer", appsResolved: [s.apps.safari], askedBy: "Claude Code", reason: "", warnings: res.task.warnings };
   assert.equal(fingerprintOf(record), res.task.fingerprint);
   assert.notEqual(fingerprintOf({ ...record, warnings: ["A softer text."] }), res.task.fingerprint);
@@ -307,7 +309,7 @@ test("two quick Yes clicks start exactly one run", async () => {
   assert.equal(s.hermes.builds.length, 1);
 });
 
-test("a Yes is refused when the gate dropped, machine control is off, the agent is gone or an app vanished; the question stays", async () => {
+test("a Yes is refused when the gate dropped, the agent is gone or an app vanished; the question stays", async () => {
   const s = await makeTaskStack();
   const talk = (await s.manager.ask(ASK)).task;
   const computer = (await s.manager.ask(COMPUTER)).task;
@@ -315,10 +317,7 @@ test("a Yes is refused when the gate dropped, machine control is off, the agent 
   assert.equal((await yes(s, talk)).error, "execution_gate_off");
   assert.equal((await s.manager.get(talk.id)).blockedBy.code, "execution_gate_off");
   s.env.level = 1;
-  s.env.machine = false;
-  assert.equal((await yes(s, computer)).error, "machine_control_off");
   assert.equal((await yes(s, talk)).ok, true, "talk needs only level 1");
-  s.env.machine = true;
   s.hermes.detected = { installed: false };
   assert.equal((await yes(s, computer)).error, "agent_not_installed");
   s.hermes.detected = { installed: true, path: "/x", features: {} };
@@ -396,19 +395,60 @@ test("the lock is set while a computer task works and released on every way it c
   assert.match(COMPUTER_TASK_LOCK_MESSAGE, /^A helper is controlling this Mac right now\./);
 });
 
-test("losing level 2 while a computer task works stops the helper with a plain note", async () => {
+test("the Yes to a computer task allows app control for that task, with level 2 off the whole time", async () => {
   const s = await makeTaskStack();
-  const { task } = await s.manager.ask(COMPUTER);
-  await yes(s, task);
   s.env.machine = false;
-  const ended = await until(async () => {
-    const view = await s.manager.get(task.id);
-    return view.state === "stopped" ? view : null;
-  });
-  assert.equal(ended.note, "Machine control was switched off or ran out, so Agent OS stopped the helper.");
+  const { task } = await s.manager.ask(COMPUTER);
+  assert.equal((await yes(s, task)).ok, true);
+  await sleep(100);
+  assert.equal((await s.manager.get(task.id)).state, "working", "level 2 being off does not stop it");
+  assert.equal(s.env.machine, false);
+  await s.manager.stop(task.id, { byPerson: true });
+  assert.equal((await s.manager.get(task.id)).state, "stopped");
   assert.equal(s.runManager.stopped.length, 1);
-  assert.equal(isComputerTaskWorking(), false);
+  // It was for that one task: the next one is a new question.
+  const next = (await s.manager.ask(COMPUTER)).task;
+  assert.notEqual(next.id, task.id);
+  assert.equal(next.state, "waiting_for_yes");
+  assert.equal(s.runManager.started.length, 1);
 });
+
+test("a computer question without the sentence about app control still needs level 2", async () => {
+  const s = await makeTaskStack();
+  s.env.machine = false;
+  const { task } = await s.manager.ask(COMPUTER);
+  const dir = path.join(s.dir, "tasks");
+  const store = createTaskStore({ dir });
+  const old = { ...(await store.list()).find((record) => record.id === task.id) };
+  old.warnings = old.warnings.filter((line) => line !== ONE_TASK_CONTROL);
+  old.fingerprint = fingerprintOf(old);
+  await store.save(old);
+  const later = await makeTaskStack({ store });
+  later.env.machine = false;
+  const view = await later.manager.get(task.id);
+  assert.equal(view.blockedBy.code, "machine_control_off");
+  assert.equal((await yes(later, view)).error, "machine_control_off");
+  assert.equal(later.runManager.started.length, 0);
+});
+
+for (const [how, change] of [
+  ["switching machine control off", (env) => (env.offs += 1)],
+  ["level 0", (env) => (env.level = 0)]
+]) {
+  test(`${how} while a computer task works stops the helper with a plain note`, async () => {
+    const s = await makeTaskStack();
+    const { task } = await s.manager.ask(COMPUTER);
+    await yes(s, task);
+    change(s.env);
+    const ended = await until(async () => {
+      const view = await s.manager.get(task.id);
+      return view.state === "stopped" ? view : null;
+    });
+    assert.equal(ended.note, "App control was switched off in Agent OS, so the helper was stopped.");
+    assert.equal(s.runManager.stopped.length, 1);
+    assert.equal(isComputerTaskWorking(), false);
+  });
+}
 
 test("a talk task does not need level 2 while it works", async () => {
   const s = await makeTaskStack();

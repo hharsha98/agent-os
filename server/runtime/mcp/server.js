@@ -18,7 +18,7 @@
 //   - WHAT CHANGED: give_task, get_task and stop_task can reach Hermes and OpenClaw. But give_task only puts a
 //     QUESTION in front of the person and starts nothing. The Yes is given in the Agent OS window, through
 //     /api/tasks, which needs the window's own session: this MCP key cannot reach it, so a connected app can never
-//     answer for the person. See ../tasks/manager.js. Computer tasks also need machine control (level 2);
+//     answer for the person. See ../tasks/manager.js. The Yes to a computer task allows app control for that one task; level 2 stays off;
 //   - what has NOT changed: no tool changes the safety level, arms machine control, opens a terminal, installs
 //     anything, or returns a key, a token or a file outside the run and task records.
 // Two eras of the protocol are spoken on this one address (see ./protocol.js): the stateless 2026-07-28 one and the

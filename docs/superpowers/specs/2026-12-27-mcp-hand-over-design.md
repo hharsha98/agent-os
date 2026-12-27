@@ -42,7 +42,7 @@ Hermes itself has no "open app" action.
 | Safety level | talk, web | computer |
 | --- | --- | --- |
 | 0 Look only | refused | refused |
-| 1 Run agents | Yes needed | the card asks for level 2 first |
+| 1 Run agents | Yes needed | Yes needed; it allows app control for that one task; macOS only |
 | 2 Machine control | Yes needed | Yes needed; macOS only |
 
 The switch "Let connected apps start runs" stays off until the person turns it on, and covers `give_task` too.
@@ -115,7 +115,8 @@ part of the fingerprint: the Yes covers exactly those words. The card says "Yes,
 ## Assumptions
 
 1. Handing over uses the Hermes profile Agent OS already uses.
-2. Two clicks for a first computer task (machine control on, then Yes) are acceptable: the level already exists.
+2. One click is enough for a computer task (the owner decided this on 2026-12-27; before, level 2 had to be on first). The Yes
+   counts for that one task and its apps, level 2 stays off, and the question says so.
 3. Any program of the same user can read the private file. The MCP key still cannot give the Yes. A program that may run
    any command as the user could act as the window, but it could also start Hermes directly (see `SECURITY.md`).
 4. OpenClaw cannot limit its tools for one task and cannot be held to the named apps, so every handed task for it is

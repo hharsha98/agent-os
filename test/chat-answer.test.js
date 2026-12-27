@@ -365,7 +365,7 @@ test("a wrong fingerprint is 409 text_changed and starts nothing; a bad body is 
   });
 });
 
-test("the manager's own checks still decide: level 0 and machine control off refuse even an allowed chat Yes, and so does the start switch", async () => {
+test("the manager's own checks still decide: level 0 refuses even an allowed chat Yes, and so does the start switch; a computer task needs no level 2", async () => {
   await withChat(async ({ s, pairAndAllow, yes }) => {
     const { task } = await s.manager.ask(ASK);
     const computer = (await s.manager.ask({ ...ASK, task: "Open Notes", access: "computer", apps: ["Notes"] })).task;
@@ -377,11 +377,6 @@ test("the manager's own checks still decide: level 0 and machine control off ref
     assert.equal(s.runManager.started.length, 0);
     s.env.level = 1;
     s.env.machine = false;
-    const noControl = await yes(computer.id, computer, key);
-    assert.equal(noControl.status, 409);
-    assert.equal(noControl.json.error, "machine_control_off");
-    assert.equal(s.runManager.started.length, 0);
-    s.env.machine = true;
     assert.equal((await yes(computer.id, computer, key)).status, 200);
     assert.equal(s.runManager.started.length, 1);
     // the start switch: no new question, and the chat's Yes to one that already waits no longer counts

@@ -344,8 +344,9 @@ test("a computer task: access and apps reach the card with the warnings; a refus
     assert.deepEqual([given.access, given.apps], ["computer", ["Notes", "Safari"]]);
     const view = await s.manager.get(given.taskId);
     assert.equal(view.reason, "I asked");
-    assert.equal(view.warnings.length, 2);
-    assert.match(view.warnings[1], /^Safari is a browser/);
+    assert.equal(view.warnings.length, 3);
+    assert.match(view.warnings[0], /^This allows app control for this one task only/);
+    assert.match(view.warnings[2], /^Safari is a browser/);
     const refused = await modernTool("give_task", { agent: "hermes", task: "x", access: "computer", apps: ["Terminal"] });
     assert.equal(refused.isError, true);
     assert.match(refused.content[0].text, /^Agent OS won't let a helper control Terminal\./);

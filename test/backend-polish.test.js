@@ -16,6 +16,7 @@ import hermesAdapter from "../server/runtime/agents/hermes.js";
 import {
   getExecutionGateStatus,
   getMachineControlStatus,
+  machineControlSwitchedOffCount,
   setExecutionGateStatus,
   setMachineControlStatus
 } from "../server/runtime/execution-gate.js";
@@ -238,9 +239,11 @@ test("machine control: arming requires the execution gate on, the exact phrase, 
     assert.equal(gateStatus.level, 2);
     assert.equal(gateStatus.machineControl.armed, true);
 
-    // disarm works any time, with no gate/phrase requirement
+    // disarm works any time, with no gate/phrase requirement, and is counted: a working computer task stops on it
+    const offs = machineControlSwitchedOffCount();
     const disarmed = await setMachineControlStatus({ enable: false });
     assert.equal(disarmed.armed, false);
+    assert.equal(machineControlSwitchedOffCount(), offs + 1);
     assert.equal((await getExecutionGateStatus()).level, 1);
   });
 });

@@ -175,15 +175,15 @@ test("E: a server that was not started by the plug-in refuses at level 0 exactly
   assert.equal((await s.manager.ask(ASK)).error, "start_not_allowed");
 });
 
-test("E: level 2 for computer tasks keeps its own step: the first Yes does not arm machine control", async () => {
+test("E: the first Yes to a computer task raises level 1 only; level 2 stays off", async () => {
   const { s, first } = await firstStack();
   s.env.machine = false;
   const card = (await s.manager.ask({ agent: "hermes", task: "Open Notes", access: "computer", apps: ["Notes"], askedBy: "Claude Code" })).task;
-  assert.equal(card.blockedBy.code, "machine_control_off");
-  const refused = await yes(s, card);
-  assert.equal(refused.error, "machine_control_off");
-  assert.equal(first.enabled, 0, "nothing was turned on by a Yes that was refused");
-  assert.equal(s.env.level, 0);
+  assert.equal(card.blockedBy, null);
+  assert.equal((await yes(s, card)).ok, true);
+  assert.equal(first.enabled, 1);
+  assert.equal(s.env.level, 1);
+  assert.equal(s.env.machine, false);
 });
 
 test("E: a calling AI cannot press Yes: the route refuses a Yes that is not from the window, and nothing is turned on", async () => {

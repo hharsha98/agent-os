@@ -150,7 +150,7 @@ export function fakeAdapter(id, label, { installed = true, support = () => ({ ok
 // A task manager on fakes. `env` is changed by a test to change what the person's Agent OS says.
 export async function makeTaskStack(overrides = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "agent-os-tasks-"));
-  const env = { level: 1, allowStart: true, machine: true, clock: Date.now(), alerts: [], locks: [] };
+  const env = { level: 1, allowStart: true, machine: true, offs: 0, clock: Date.now(), alerts: [], locks: [] };
   const runManager = fakeRunManager();
   const hermes = fakeAdapter("hermes", "Hermes Agent");
   const openclaw = fakeAdapter("openclaw", "OpenClaw", { withTask: false });
@@ -172,6 +172,7 @@ export async function makeTaskStack(overrides = {}) {
     gate: async () => ({ level: env.level }),
     access: async () => ({ allowStart: env.allowStart }),
     machineControl: async () => env.machine,
+    machineControlSwitchedOffCount: () => env.offs,
     resolveApp: async (name) => apps[String(name).toLowerCase()] || null,
     platform: "darwin",
     printAlert: (payload) => env.alerts.push(payload),

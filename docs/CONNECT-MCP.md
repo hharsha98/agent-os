@@ -14,7 +14,7 @@ MCP (Model Context Protocol) is a common way for AI programs to use tools from o
 
 - Agent OS is open. The connection only works while it is open.
 - Hermes is installed, and it answers on the Agents page.
-- In Agent OS, under **Safety**, the level is 1 (Run agents) or higher. A task that controls an app on your Mac needs level 2 (Machine control), and the card takes you there in one click.
+- In Agent OS, under **Safety**, the level is 1 (Run agents) or higher. A task that controls an app on your Mac needs nothing more: your Yes allows app control for that one task and the apps it names, and it ends with the task.
 - On the same page, under **Connected apps (MCP)**, "Let connected apps start runs and ask for tasks" is on. It is off when you install Agent OS.
 
 ## Way 1: programs on this computer (recommended)

@@ -177,7 +177,7 @@ If Hermes is not on this computer yet, the same card says so and asks whether Ag
 **How to connect, with one line to copy per program: [Connect the Agent OS MCP server](docs/CONNECT-MCP.md).**
 
 - **Two ways in.** Programs on this computer connect without a key through a small program that comes with Agent OS. Other apps use a web address on this computer and a key. Both are off until you turn them on under Safety, Connected apps (MCP).
-- **What a task may use** is one of three: only think, only search and read the web, or control 1 to 3 apps that the card names. The last one needs level 2 (Machine control). Terminals, code editors, System Settings, password managers and other AI apps are always refused.
+- **What a task may use** is one of three: only think, only search and read the web, or control 1 to 3 apps that the card names. For the last one, your Yes allows app control for that one task only; level 2 stays off. Terminals, code editors, System Settings, password managers and other AI apps are always refused.
 - **Hermes only, for now.** Agent OS cannot yet limit OpenClaw to one app or to reading, so it refuses those tasks.
 - **Read-only Claude Code runs** can be started too: at most 2 at once, only Claude Code's reading tools, in a folder inside the Workspace. A run can read the files in that folder, and other files only if your own Claude Code settings allow it.
 - A connected app can never press Yes, change the safety level, open a terminal, or see your other runs.
@@ -206,7 +206,7 @@ There are three levels. A fresh install is at level 0, "Look only". If you turn 
 | --- | --- | --- |
 | 0 | Look only | Agents are detected and past runs are shown. **No new agent run, session or Team Room starts**, and a running room stops before its next turn. A run or session that is already going keeps going until it ends or you stop it. Setup's own install, sign-in and config steps, and an agent's Update, still run when you press them. Read-only version checks run at every level. |
 | 1 | Run agents | You can start agents you choose. A run starts in a folder inside the Workspace (OpenClaw's Gateway uses its own folder). A session starts in a folder you pick inside your home folder, where the agent asks its own permissions. Every run shows its command and folder on the Runs page, and every session is recorded. |
-| 2 | Machine control | Voice, typing, clicking, screen reading and shell commands. **macOS only.** |
+| 2 | Machine control | Voice, typing, clicking, screen reading and shell commands. **macOS only.** A handed-over task does not need it: your Yes covers the apps it names, for that task only. |
 
 Level 2 is hard to turn on on purpose:
 

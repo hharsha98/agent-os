@@ -10,7 +10,7 @@
 //               stored events into the answer, the tools it really used and an honest note.
 //   stop()   -> withdraws a question, or stops the work.
 //
-// Why a Yes can be refused: the safety level may have dropped, machine control may have run out, the agent may be gone,
+// Why a Yes can be refused: the safety level may have dropped, app control may have been switched off, the agent may be gone,
 // an app may have been removed. And while a COMPUTER task works, no Yes of any kind can be given: the helper could be
 // the one clicking it. The same flag (lock.js) also stops widening settings changes in the routes.
 //
@@ -21,7 +21,7 @@ import { promises as fs } from "node:fs";
 import { ADAPTERS } from "../agents/index.js";
 import { makeRunDir as defaultMakeRunDir } from "../agents/routes.js";
 import path from "node:path";
-import { getExecutionGateStatus, isMachineControlActive, setExecutionGateStatus } from "../execution-gate.js";
+import { getExecutionGateStatus, isMachineControlActive, machineControlSwitchedOffCount, setExecutionGateStatus } from "../execution-gate.js";
 import { getMcpAccessStatus, setMcpAllowStart } from "../mcp-access.js";
 import { getPluginHost, isPluginStarted } from "../plugin-host.js";
 import { readJson, runtimePaths, writeJson } from "../store.js";
@@ -68,7 +68,7 @@ function defaultFirstTime() {
       return saved?.done !== true;
     },
     markDone,
-    // The window-only Yes: the switch for connected apps and level 1, then remembered. Level 2 is not touched.
+    // The window-only Yes: the switch for connected apps and level 1, then remembered. Level 2 is not touched: a computer task gets its own permission.
     async enable() {
       await setMcpAllowStart(true);
       await setExecutionGateStatus({ enabled: true, reason: "The first task handed over by the plug-in: the person said Yes." }, { updatedBy: "task-card" });
@@ -92,7 +92,7 @@ export const NOTES = {
   noWeb: "The helper did not open any web page, so the answer comes from memory.",
   noScreen: "The helper did not use the screen, so nothing was read from an app.",
   unconfirmed: "Hermes did not confirm that the work ended.",
-  controlLost: "Machine control was switched off or ran out, so Agent OS stopped the helper.",
+  controlLost: "App control was switched off in Agent OS, so the helper was stopped.",
   installStopped:
     "Hermes was being installed when this was stopped, and the task was not started. Whatever the installer already put on the computer may still be there: open Setup to see what is there.",
   longInstall: "The install took longer than 10 minutes. This task controls an app, so Agent OS asks again before it starts.",
@@ -110,6 +110,12 @@ function agentName(agent) {
   return AGENT_NAMES[agent] || agent;
 }
 
+// The Yes to a computer task is also the permission to control its apps: for this task, while it works, and nothing else.
+// Level 2 (Machine control) stays off, so voice control and everything else that needs it stays closed. The sentence is on
+// the card and in the chat's question and is part of the fingerprint, so nobody can say Yes without it.
+export const ONE_TASK_CONTROL = "This allows app control for this one task only, until it ends (10 minutes at most). Stop ends it at once.";
+const allowsOneTaskControl = (record) => record.access === "computer" && (record.warnings || []).includes(ONE_TASK_CONTROL);
+
 // The sentences the card shows about where the task's content goes. Written here and only here, and part of the
 // fingerprint, so the window cannot show a softer text than the one the Yes was given for.
 export function warningsFor({ agent, access, apps = [] }) {
@@ -117,6 +123,7 @@ export function warningsFor({ agent, access, apps = [] }) {
   if (access === "web") return [`The task goes to the AI model ${name} uses and to its web search service.`];
   if (access === "computer") {
     const lines = [
+      ONE_TASK_CONTROL,
       `Pictures and text of the app's window go to the AI model ${name} uses, and so do the names of the other open windows.`
     ];
     for (const app of apps) {
@@ -211,6 +218,7 @@ export function createTaskManager(deps = {}) {
   const getGate = deps.gate || getExecutionGateStatus;
   const getAccess = deps.access || getMcpAccessStatus;
   const machineControlActive = deps.machineControl || isMachineControlActive;
+  const switchedOffCount = deps.machineControlSwitchedOffCount || machineControlSwitchedOffCount;
   const resolveApp = deps.resolveApp || defaultResolveApp;
   const platform = deps.platform || process.platform;
   const printAlert = deps.printAlert || printAlertLine;
@@ -342,7 +350,8 @@ export function createTaskManager(deps = {}) {
     }
     if (record.access === "computer") {
       if (platform !== "darwin") return { blocked: { code: "mac_only", message: "Controlling an app works only on a Mac for now." } };
-      if (!(await machineControlActive())) {
+      // A question without the sentence about app control was not a Yes to it: that one still needs level 2.
+      if (!allowsOneTaskControl(record) && !(await machineControlActive())) {
         return {
           blocked: {
             code: "machine_control_off",
@@ -878,11 +887,13 @@ export function createTaskManager(deps = {}) {
         record.activity = recent.slice(-ACTIVITY_LINES);
       }) || (() => {});
     if (record.access === "computer") {
+      const byThisYes = allowsOneTaskControl(record);
+      const offsAtStart = switchedOffCount();
       live.controlTimer = setInterval(async () => {
         if (live.controlLost || record.state !== "working") return;
         let still = false;
         try {
-          still = await machineControlActive();
+          still = byThisYes ? (await getGate())?.level >= 1 && switchedOffCount() === offsAtStart : await machineControlActive();
         } catch {
           still = false;
         }

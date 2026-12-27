@@ -148,3 +148,17 @@
 .os-saf-mcp__created { font-size: var(--os-fs-13); color: var(--os-text-2); }
 .os-saf-mcp__switch { display: flex; align-items: center; gap: var(--os-sp-2); font-size: var(--os-fs-14); color: var(--os-text-1); }
 .os-saf-mcp__switch input { width: 18px; height: 18px; flex: 0 0 auto; }
+
+/* Connected apps (MCP), two ways to connect: each block is a quiet card; the copy tabs and the tool table sit inside. */
+.os-saf-mcp__block { display: flex; flex-direction: column; gap: var(--os-sp-3); max-width: 760px; padding: var(--os-sp-4); background: var(--os-surface-1); border: 1px solid var(--os-line-1); border-radius: var(--os-r-md); }
+.os-saf-mcp__h3 { margin: 0; font-size: var(--os-fs-15); display: flex; align-items: center; gap: var(--os-sp-2); flex-wrap: wrap; }
+.os-saf-mcp__tag { padding: 1px var(--os-sp-2); font-size: var(--os-fs-12); font-weight: 560; color: var(--os-accent-strong); border: 1px solid var(--os-accent-line); border-radius: var(--os-r-sm); }
+.os-saf-snip { display: flex; flex-direction: column; gap: var(--os-sp-3); min-width: 0; }
+.os-saf-snip__panel { display: flex; flex-direction: column; gap: var(--os-sp-2); min-width: 0; }
+.os-saf-snip__code { margin: 0; padding: var(--os-sp-3); font-size: var(--os-fs-13); color: var(--os-text-1); background: var(--os-surface-2); border: 1px solid var(--os-line-2); border-radius: var(--os-r-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+.os-saf-mcp__tablewrap { max-width: 760px; overflow-x: auto; }
+.os-saf-mcp__table { width: 100%; border-collapse: collapse; font-size: var(--os-fs-13); }
+.os-saf-mcp__table th, .os-saf-mcp__table td { padding: var(--os-sp-2) var(--os-sp-3); text-align: left; vertical-align: top; border-bottom: 1px solid var(--os-line-1); overflow-wrap: anywhere; }
+.os-saf-mcp__table thead th { color: var(--os-text-2); font-weight: 560; }
+.os-saf-mcp__table tbody th { font-weight: 560; white-space: nowrap; overflow-wrap: normal; }
+@media (max-width: 480px) { .os-saf-mcp__table th, .os-saf-mcp__table td { padding: var(--os-sp-2); } }

@@ -20,3 +20,9 @@ export function revokeMcpAccessKey() {
 export function setMcpAllowStart(on: boolean) {
   return request<McpAccessStatus>("/api/mcp-access/allow-start", { method: "PUT", body: JSON.stringify({ on }) });
 }
+
+// Lets programs on this Mac connect (or stops them). While a computer task works, the server answers 409
+// computer_task_working to turning it on.
+export function setMcpLocalConnect(on: boolean) {
+  return request<McpAccessStatus>("/api/mcp-access/local-connect", { method: "PUT", body: JSON.stringify({ on }) });
+}

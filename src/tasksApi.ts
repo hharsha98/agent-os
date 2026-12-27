@@ -3,6 +3,7 @@
 // which is the whole point: a connected app, holding only the MCP key, cannot reach them and so cannot say Yes for you.
 // Every request has a time limit, so a server that does not answer never leaves a button spinning for ever.
 import { ApiError, request } from "./api";
+import { usableChatAnswer } from "./ui/chatAnswerShared";
 import { withTimeout } from "./ui/homeShared";
 
 export type TaskState =
@@ -63,6 +64,15 @@ export interface TaskView {
   warnings?: string[];
   // The first task a server started by the plug-in is asked for: Yes also turns on level 1 (the card says so).
   firstTime?: boolean;
+  // Where the Yes was given: the Agent OS window, or the button in Claude Code ("chat"). Null (or missing, on an older server) before a Yes.
+  answeredIn?: "chat" | "window" | null;
+}
+
+// "The Yes in the chat" (server/runtime/tasks/chat-answer.js): how many chat keys are allowed, and a pairing that waits for
+// the person's Allow in this window, with the 4-digit code the chat shows too.
+export interface ChatAnswerStatus {
+  allowed: number;
+  pending: { code: string } | null;
 }
 
 export const TASK_LIMITS_MS = { list: 8000, answer: 15000, stop: 20000 };
@@ -71,14 +81,43 @@ const UNREADABLE = "Agent OS sent an answer that could not be read.";
 // The list, newest first. A server that has no such route (an older one) says 404: then nothing is handed over, which
 // is true, so the answer is an empty list and not an error.
 export async function listTasks(): Promise<TaskView[]> {
+  return (await readTasks()).tasks;
+}
+
+// The same read, with the chat's status that the server sends along (null when it sends none: an older server).
+export async function readTasks(): Promise<{ tasks: TaskView[]; chatAnswer: ChatAnswerStatus | null }> {
   try {
-    const body = await withTimeout(request<{ tasks: TaskView[] }>("/api/tasks"), TASK_LIMITS_MS.list);
+    const body = await withTimeout(request<{ tasks: TaskView[]; chatAnswer?: unknown }>("/api/tasks"), TASK_LIMITS_MS.list);
     if (!body || !Array.isArray(body.tasks)) throw new Error(UNREADABLE);
-    return body.tasks;
+    return { tasks: body.tasks, chatAnswer: usableChatAnswer(body.chatAnswer) };
   } catch (error) {
-    if (error instanceof ApiError && error.status === 404) return [];
+    if (error instanceof ApiError && error.status === 404) return { tasks: [], chatAnswer: null };
     throw error;
   }
+}
+
+// The chat's side of the window (behind the session): read, Allow (with the code), No, and Take it back.
+export async function getChatAnswerStatus(): Promise<ChatAnswerStatus | null> {
+  try {
+    return usableChatAnswer(await withTimeout(request<unknown>("/api/chat-answer"), TASK_LIMITS_MS.list));
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+export async function allowChatAnswer(code: string): Promise<ChatAnswerStatus | null> {
+  return usableChatAnswer(
+    await withTimeout(request<unknown>("/api/chat-answer/allow", { method: "POST", body: JSON.stringify({ code }) }), TASK_LIMITS_MS.answer)
+  );
+}
+
+export async function refuseChatAnswer(): Promise<ChatAnswerStatus | null> {
+  return usableChatAnswer(await withTimeout(request<unknown>("/api/chat-answer/refuse", { method: "POST" }), TASK_LIMITS_MS.answer));
+}
+
+export async function revokeChatAnswer(): Promise<ChatAnswerStatus | null> {
+  return usableChatAnswer(await withTimeout(request<unknown>("/api/chat-answer", { method: "DELETE" }), TASK_LIMITS_MS.answer));
 }
 
 // Sends the person's answer together with the fingerprint of the text that was on the card. If the text has changed

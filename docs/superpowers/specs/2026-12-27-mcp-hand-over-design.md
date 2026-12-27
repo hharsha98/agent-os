@@ -27,6 +27,7 @@ Hermes itself has no "open app" action.
 
 ## The Yes
 
+- (Since the owner's decision of 2026-12-27 also with a button in Claude Code: 2026-12-27-yes-in-the-chat-design.md.)
 - Given only in the Agent OS window, through an address that needs the window's own session. The MCP key cannot
   reach it, so a client cannot answer for the person, whether or not it shows a question of its own.
 - The Yes carries a fingerprint of the text on the card. If anything differs, nothing starts.

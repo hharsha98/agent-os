@@ -4,8 +4,8 @@
 // because one read failed. Where the server has no such route (404) nothing is handed over, so the answer is an empty list.
 // `put` lets the card place the task the server sent back after an answer or a Stop at once, without waiting 2 s.
 import { useCallback, useEffect, useState } from "react";
-import { listTasks, taskProblem } from "../tasksApi";
-import type { TaskView } from "../tasksApi";
+import { readTasks, taskProblem } from "../tasksApi";
+import type { ChatAnswerStatus, TaskView } from "../tasksApi";
 import { useInterval } from "./components/useInterval";
 import { failedLoad, loaded } from "./homeShared";
 import type { Source } from "./homeShared";
@@ -18,19 +18,27 @@ export interface HandedTasksRead {
   stale: boolean;
   refresh: () => void;
   put: (task: TaskView) => void;
+  // "Let the button in Claude Code count as your Yes?" waits here while `pending` is set; null when the server sends none.
+  chatAnswer: ChatAnswerStatus | null;
+  // Places the status an Allow or No answered with at once, without waiting 2 s.
+  putChatAnswer: (status: ChatAnswerStatus | null) => void;
 }
 
 export function useHandedTasks(active = true): HandedTasksRead {
   const [source, setSource] = useState<Source<TaskView[]>>({ state: "loading" });
+  const [chatAnswer, setChatAnswer] = useState<ChatAnswerStatus | null>(null);
   const [reads] = useState(createLatestRead);
   const load = useCallback(
     (fresh: boolean) => {
       if (!active) return;
       if (fresh) reads.cancel();
       void reads.run(
-        () => listTasks(),
+        () => readTasks(),
         (outcome) => {
-          if (outcome.ok) setSource(loaded(outcome.value));
+          if (outcome.ok) {
+            setSource(loaded(outcome.value.tasks));
+            setChatAnswer(outcome.value.chatAnswer);
+          }
           else setSource((prev) => failedLoad(prev, taskProblem(outcome.error)));
         }
       );
@@ -51,5 +59,12 @@ export function useHandedTasks(active = true): HandedTasksRead {
       return { ...prev, data: has ? prev.data.map((t) => (t.id === task.id ? task : t)) : [task, ...prev.data] };
     });
   }, []);
-  return { tasks: source.state === "ok" ? source.data : [], stale: source.state === "ok" && Boolean(source.stale), refresh, put };
+  return {
+    tasks: source.state === "ok" ? source.data : [],
+    stale: source.state === "ok" && Boolean(source.stale),
+    refresh,
+    put,
+    chatAnswer,
+    putChatAnswer: setChatAnswer
+  };
 }

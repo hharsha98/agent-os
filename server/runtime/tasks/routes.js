@@ -2,16 +2,18 @@
 // so only the person at this computer's Agent OS window can answer. A connected app's MCP key opens /mcp and nothing
 // here: it can ask a question but never answer it.
 //
-//   GET  /              { tasks: TaskView[] }          newest first, waiting and working ones first, at most 30
+//   GET  /              { tasks: TaskView[], chatAnswer }  newest first, waiting and working ones first, at most 30; chatAnswer is
+//                       { allowed, pending: { code } | null } (the Yes in the chat, ./chat-answer.js) or null if it cannot be read
 //   POST /:id/answer    (a "yes" only from the window's own page, not with the launch token alone) { answer: "yes"|"no", fingerprint } -> 200 { task } | 400 | 404 { error:"not_found" } | 409 { error, message }
 //   POST /:id/stop      -> 200 { task } | 404
 import express from "express";
 import { TASK_ID_PATTERN } from "./store.js";
+import { getChatAnswer } from "./chat-answer.js";
 import { getTaskManager } from "./manager.js";
 
 // `isWindow(req)` says whether a request comes from the Agent OS window itself (not a script holding the launch token).
 // It is asked for every "yes". With none given, a "yes" is refused: this fails closed.
-export function createTasksRouter({ manager, isWindow } = {}) {
+export function createTasksRouter({ manager, isWindow, chatStatus = () => getChatAnswer().status() } = {}) {
   const router = express.Router();
   const tasks = () => manager || getTaskManager();
 
@@ -22,7 +24,12 @@ export function createTasksRouter({ manager, isWindow } = {}) {
 
   router.get("/", async (_req, res, next) => {
     try {
-      res.json({ tasks: await tasks().list() });
+      const list = await tasks().list();
+      // A failing status never breaks the task list.
+      const chatAnswer = await Promise.resolve()
+        .then(() => chatStatus())
+        .catch(() => null);
+      res.json({ tasks: list, chatAnswer: chatAnswer ?? null });
     } catch (error) {
       next(error);
     }
@@ -43,7 +50,7 @@ export function createTasksRouter({ manager, isWindow } = {}) {
         res.status(403).json({ error: "window_only", message: "Only the Agent OS window can say Yes." });
         return;
       }
-      const result = await tasks().answer(req.params.id, { answer, fingerprint });
+      const result = await tasks().answer(req.params.id, { answer, fingerprint, from: "window" });
       if (result.ok) {
         res.json({ task: result.task });
       } else if (result.error === "not_found") {

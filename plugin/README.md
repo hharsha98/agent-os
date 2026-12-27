@@ -4,7 +4,7 @@ A small extra for Claude Code, Codex and Cursor (now Grok Build). It has no logi
 
 - the connection to Agent OS, so you don't have to add it by hand,
 - a skill (written instructions for the AI) that says when and how to hand over a task, also when the AI is stuck by itself,
-- in Claude Code, a row above the prompt with a **Hand over** button. It writes the start of a request into the prompt box and sends nothing.
+- in Claude Code, a row above the prompt with a **Hand over to Agent OS** button, and a question in the chat with the exact task: **Hand over** or **I do it myself**. The first time, Agent OS asks once whether that button may count as your Yes (the same 4-digit code shows on both sides). After that one click starts the task, also one that uses your mouse and keyboard. You can take it back under Safety. The very first question of a new installation, very long texts and texts with hidden characters are answered on the Agent OS page.
 
 You don't need the plug-in. The connection alone does the same work: see [Connect the Agent OS MCP server](../docs/CONNECT-MCP.md). Use one of the two, not both, or every tool shows up twice.
 
@@ -16,7 +16,7 @@ You don't need the plug-in. The connection alone does the same work: see [Connec
 ## How it starts and ends
 
 - **Start.** The first time the AI hands over a task and no Agent OS answers, the plug-in copies its server to a private folder inside the Agent OS data folder (`plugin-app/`) and starts it there, in the background. Several programs asking at the same moment start exactly one server. What the server prints goes to a private log file in the data folder.
-- **Your click.** When a question is waiting and no Agent OS page is open, the page opens in your browser at an address that works once. If a page is already open, you get a notification that says "A question is waiting in Agent OS" (on a Mac) instead. Nothing starts before you press Yes on the page; the AI cannot press it for you.
+- **Your click.** When a question is waiting and no Agent OS page is open, the page opens in your browser at an address that works once. If a page is already open, you get a notification that says "A question is waiting in Agent OS" (on a Mac) instead. Nothing starts before your click, on the page or in the chat question. What that click can and cannot promise is written openly in [SECURITY.md](../SECURITY.md).
 - **End.** The server ends by itself after 30 minutes with nothing waiting or working, no page open and no call from a program. It also ends, once nothing works, when the plug-in has been removed or when the Agent OS app has taken over.
 - **After you remove the plug-in.** The server ends by itself when idle and takes away its key file, its lock and its copy. What stays is the Agent OS data folder (`~/.hermes-agent-os`, or the folder you chose): your settings, the list of tasks and the log. Delete that folder yourself if you want everything gone.
 

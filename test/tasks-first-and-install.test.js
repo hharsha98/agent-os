@@ -110,6 +110,16 @@ test("E: the Yes turns on the switch and level 1 in the same answer and starts t
   assert.equal(s.runManager.started.length, 1);
 });
 
+test("E: a Yes from the chat never raises the level: the first question stays in the window and nothing starts", async () => {
+  const { s, first } = await firstStack();
+  const card = (await s.manager.ask(ASK)).task;
+  const said = await s.manager.answer(card.id, { answer: "yes", fingerprint: card.fingerprint, from: "chat" });
+  assert.deepEqual([said.ok, said.error], [false, "window_only"]);
+  assert.deepEqual([first.enabled, s.env.level, s.env.allowStart, s.runManager.started.length], [0, 0, false, 0]);
+  assert.equal((await s.manager.get(card.id)).state, "waiting_for_yes");
+  assert.equal((await yes(s, card)).task.answeredIn, "window");
+});
+
 test("E: the button words, with and without an install", () => {
   assert.equal(YES_FIRST_LABEL, "Yes, allow and start");
   assert.equal(YES_FIRST_INSTALL_LABEL, "Yes, allow, install and start");

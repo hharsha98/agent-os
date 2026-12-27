@@ -56,6 +56,28 @@ setInterval(() => {}, 1000);
 // Never looks at its input.
 const STUBBORN = `console.log("up"); setInterval(() => {}, 1000);`;
 
+// Real case (2026-12-27): a handed task was called "stopped" 1.4 s before Hermes had confirmed that the work ended.
+test("waiting for a run that is being stopped ends only when its program has ended and its last line is there", { skip: isWindows }, async () => {
+  await withEnv(async ({ work }) => {
+    const manager = createRunManager();
+    const slow = `
+process.stdin.resume();
+console.log("up");
+process.stdin.on("end", () => setTimeout(() => { console.log("confirmed: the work has ended"); process.exit(130); }, 700));
+setInterval(() => {}, 1000);
+`;
+    const run = await manager.startRun(plan(work, await script(work, "slow.mjs", slow), { stdinMode: "pipe", gracefulStopMs: 5000 }));
+    await waitFor(async () => (await texts(manager, run.id)).includes("up"));
+    const waiting = manager.waitForRun(run.id, { timeoutMs: 8000 }).then(async (meta) => ({ meta, seen: await texts(manager, run.id) }));
+    const stopping = manager.stopRun(run.id);
+    const { meta, seen } = await waiting;
+    assert.equal(meta.status, "stopped");
+    assert.match(seen, /confirmed: the work has ended/);
+    assert.ok(meta.endedAt);
+    await stopping;
+  });
+});
+
 test("graceful end: closing the input lets the program end by itself, with nothing killed", { skip: isWindows }, async () => {
   await withEnv(async ({ work }) => {
     const manager = createRunManager();

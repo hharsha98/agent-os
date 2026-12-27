@@ -402,7 +402,10 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
     // Resolves once the exit has been fully recorded, so stop() can mean
     // "stopped and logged" rather than "signal sent".
     state.done = new Promise((resolve) => {
-      state.markDone = resolve;
+      state.markDone = () => {
+        state.over = true;
+        resolve();
+      };
     });
     runs.set(id, state);
     await persistMeta(state);
@@ -529,6 +532,7 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
     await enqueue(state, () => persistMeta(state));
     await endChild(state);
     await waitUntilDone(state);
+    state.over = true; // also when the program never reported its end: nobody waits for ever
     return { ...state.meta };
   }
 
@@ -683,6 +687,10 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
       }
       async function check() {
         try {
+          // Stop writes "stopped" down first and ends the program after that. Until it has ended, its last lines are missing
+          // (for Hermes: whether it confirmed that the work ended), so the run is not over yet.
+          const own = runs.get(id);
+          if (own?.meta.status === "stopped" && !own.over) return;
           const run = await getRun(id);
           if (run && TERMINAL_RUN_STATUSES.has(run.status)) settle(resolve, run);
         } catch (error) {
@@ -698,6 +706,7 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
       unsubscribe = subscribe(id, (event) => {
         if (event?.type === "end") check();
       });
+      runs.get(id)?.done.then(check);
       poll = setInterval(check, WAIT_POLL_MS);
       poll.unref?.();
       if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
@@ -744,6 +753,7 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
         await enqueue(state, () => persistMeta(state));
         await endChild(state, { shutdown: true });
         await waitUntilDone(state);
+        state.over = true;
       })
     );
   }

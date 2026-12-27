@@ -82,7 +82,7 @@ export async function findHermesTrace({
 }
 
 function approxSentence(approx) {
-  const mb = Number.isFinite(approx?.mb) ? `about ${approx.mb} MB` : null;
+  const mb = Number.isFinite(approx?.mb) ? `about ${approx.mb >= 1000 ? `${(approx.mb / 1000).toFixed(1)} GB` : `${approx.mb} MB`}` : null;
   const minutes = Array.isArray(approx?.minutes) && approx.minutes.length === 2 ? `${approx.minutes[0]} to ${approx.minutes[1]} minutes` : null;
   if (!mb && !minutes) return "The size is not known. It can take several minutes.";
   return `Size and time: ${[mb ? `${mb} to download` : "size not known", minutes ? `about ${minutes}` : "time not known"].join(", ")}.`;

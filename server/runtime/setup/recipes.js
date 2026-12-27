@@ -75,8 +75,11 @@ function hermesRecipe(platform, arch) {
     // so a question gets end of input, never an automatic yes (design spec, SP2,
     // Setup). Hermes is also not offered an update at all yet; see plan.js.
     updateArgs: ["update"],
+    // Measured on an Apple silicon Mac on 2026-12-27 with a real install into an empty home: 1058 MB received,
+    // 3.8 GB on disk, 2.5 minutes on a fast connection. Not measured elsewhere, so nothing is claimed there.
+    ...(platform === "darwin" && arch === "arm64" ? { approxMb: 1100, approxMinutes: [3, 10] } : {}),
     changes: [
-      "Creates ~/.hermes (its own Python, its own Node, config, and the Hermes code)",
+      `Creates ~/.hermes (its own Python, its own Node, config, and the Hermes code${platform === "darwin" && arch === "arm64" ? "; about 4 GB on disk" : ""})`,
       "Adds ~/.local/bin to PATH in your shell startup files",
       "On macOS, may open Apple's developer tools installer if Git is missing",
       "On Linux, may install Git via your package manager if missing"

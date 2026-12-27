@@ -24,8 +24,8 @@ const MANAGED_NODE_CHANGES = [
 ];
 
 // The facts every step carries so the screen can group it, name it and add up
-// the size and time of what is ticked. Only installs have a size; Hermes and
-// OpenClaw sizes were never measured, so theirs stay null instead of invented.
+// the size and time of what is ticked. Only installs have a size. Hermes was measured
+// on Apple silicon only and OpenClaw never, so the rest stays null instead of invented.
 function stepMeta(recipe, { sized = false } = {}) {
   return {
     group: agentGroup(recipe.agentId),

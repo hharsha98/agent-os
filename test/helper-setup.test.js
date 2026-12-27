@@ -44,17 +44,19 @@ async function stack(over = {}) {
   return { home, calls, jobs, setup };
 }
 
-test("offer: a clean computer gets the plan's own list, source and (unknown) size", async () => {
+test("offer: a clean computer gets the plan's own list, source and measured size", async () => {
   const s = await stack();
   const offer = await s.setup.offer("hermes", { refresh: true });
   assert.equal(offer.ok, true);
   assert.equal(offer.sourceUrl, "https://github.com/NousResearch/hermes-agent");
   assert.ok(offer.changes.some((line) => line.includes("~/.hermes")));
-  assert.deepEqual(offer.approx, { mb: null, minutes: null }, "Hermes has no measured size, and none is invented");
+  assert.deepEqual(offer.approx, { mb: 1100, minutes: [3, 10] }, "the size measured on an Apple silicon Mac");
   assert.deepEqual(s.calls.check, [{ refresh: true }], "a fresh system check");
   const lines = installLines(offer);
   assert.match(lines[0], /^Hermes comes from its official source: https:\/\/github\.com\/NousResearch\/hermes-agent/);
-  assert.ok(lines.includes("The size is not known. It can take several minutes."));
+  assert.ok(lines.includes("Size and time: about 1.1 GB to download, about 3 to 10 minutes."));
+  assert.ok(lines.some((line) => line.includes("about 4 GB on disk")));
+  assert.ok(installLines({ ...offer, approx: { mb: null, minutes: null } }).includes("The size is not known. It can take several minutes."));
   assert.equal(lines[lines.length - 1], MODEL_SENTENCE);
   assert.match(MODEL_SENTENCE, /you choose an AI model for Hermes/);
   assert.match(installLines({ ...offer, approx: { mb: 220, minutes: [2, 5] } }).join("\n"), /about 220 MB to download, about 2 to 5 minutes/);

@@ -498,7 +498,7 @@ function createSelfStart({ home, appDir, originDir = appDir, look, nodePath = pr
 }
 
 // server/runtime/mcp/tool-definitions.js
-var INSTRUCTIONS = "Agent OS runs AI agents on this computer; through it you can see them, start read-only Claude Code runs, and hand a task to Hermes or OpenClaw with give_task, which starts only after the person says Yes in the Agent OS window.";
+var INSTRUCTIONS = "Agent OS runs AI agents on this computer; through it you can see them, start read-only Claude Code runs, and hand a task to Hermes or OpenClaw with give_task. When you are about to tell the person to do something by hand, or to switch something on, because you cannot do it yourself (an app on this computer, the live web), call give_task instead: it shows the person the question and starts nothing before their click, so do not ask in text first.";
 var READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 var NO_INPUT = { type: "object", properties: {}, additionalProperties: false };
 var TASK_ACCESS_HELP = {
@@ -601,7 +601,7 @@ var TOOLS = [
   {
     name: "give_task",
     title: "Hand a task to a helper",
-    description: "Hand a task to Hermes or OpenClaw, an AI helper that runs on this computer. Use it when the person asks you to hand something to Hermes or OpenClaw, or when you are stuck because you need the web or an app on this computer and the person agreed. It asks the person in the Agent OS window and starts nothing before their Yes. If Hermes is not installed, the same question also asks whether to install it first; you can't choose that, and while it installs, get_task says installing. After you call it, call get_task until the task is finished. Never tell the person the work is done before get_task says it is.",
+    description: `Hand a task to Hermes or OpenClaw, an AI helper that runs on this computer. Use it when the person asks for a helper, and also on your own whenever you cannot finish the job yourself because it needs an app on this computer or the live web: call it right away instead of listing options, telling the person to do it by hand or asking whether you should. This call IS the question: the person sees the exact task with "Hand over" and "I do it myself". Do not use it for sign-ins, passwords, payments or purchases, or again for a job the person wants to do themselves. It starts nothing before their click. If Hermes is not installed, the same question also asks whether to install it first; you can't choose that, and while it installs, get_task says installing. After you call it, call get_task until the task is finished. Never tell the person the work is done before get_task says it is.`,
     inputSchema: {
       type: "object",
       properties: {

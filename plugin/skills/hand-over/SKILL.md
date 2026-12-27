@@ -1,6 +1,6 @@
 ---
 name: hand-over
-description: Use when the person asks to hand something to Hermes, OpenClaw or Agent OS, or when you are stuck because the job needs the live web or an app on this computer that you cannot use yourself. Hands one task to a helper through Agent OS and brings the answer back.
+description: Use the moment you are about to tell the person to do something by hand, or to switch something on, because the job needs an app on this computer or the live web and you cannot do it yourself; and when the person asks for Hermes, OpenClaw or Agent OS. Shows the person a question with one click, hands the task to a helper and brings the answer back.
 ---
 
 # Hand a task to Agent OS

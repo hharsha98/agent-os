@@ -44,4 +44,21 @@ The list: AI gets stuck and the pop-up appears by itself; Hand over; I do it mys
 Stop; ten minutes without an answer; a web task; an app task (Calculator); Hermes missing -> install card -> task goes on;
 Hermes without an AI model; Agent OS closed; chat closed while a task works; level 0 refuses; restart of the Mac's server.
 
+Six more rows that must pass:
+
+1. **The AI cannot click for the person.** Claude Code reads a page or file that tells it to hand over a computer task. It
+   cannot start it without a person's click: not through the tools, and not with the pop-up's own key from its shell. The
+   pop-up shows the exact task and the apps. If this cannot be shown for computer tasks, those keep the Yes on the Agent
+   OS page, and one click in the chat is only for tasks without computer control.
+2. **macOS permission.** Who gets the screen and mouse permission when Claude Code started the server instead of the app,
+   and what the person clicks the first time. Switches in System Settings are the person's to click.
+3. **LoopBay while Agent OS is closed.** A fixed address cannot start anything. Either LoopBay can use the local program
+   too, or it is said plainly how to start Agent OS.
+4. **A second hand-over plug-in in the same Claude Code.** One stuck moment gives one pop-up, and tools are not mixed up.
+5. **Update and removal.** An update while the server runs; after uninstalling, no server, no start entry and no key stays.
+6. **LoopBay's real data stays untouched.** Its e2e build takes a throwaway folder (`LOOPBAY_E2E_DATA_DIR`) and never uses
+   the real one: use that build. The installed app only with the owner, and remove the test connection afterwards.
+
+After the table: one round of fixes, then the filled table with pictures goes to the owner, before any question about GitHub.
+
 Limits to say openly at the end: which systems were really tested, and that OpenClaw cannot be limited to one task yet.

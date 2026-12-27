@@ -1,0 +1,4 @@
+{
+  "description": "One button above the prompt that writes the first words of a hand-over",
+  "modules": ["./register.tsx"]
+}

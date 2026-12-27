@@ -10,8 +10,17 @@ You don't need the plug-in. The connection alone does the same work: see [Connec
 
 ## Before you install
 
-- Agent OS is installed and open, and under Safety, Connected apps (MCP) these two switches are on: "Let programs on this Mac connect" and "Let connected apps start runs and ask for tasks".
-- Node 20 or newer is installed (`node --version` shows it). Node is the program that runs the small helper file in `server/`.
+- You need a computer with Node 22 or newer (`node --version` shows it). The small start script looks for it in the usual places, also when the program that starts the plug-in has none on its PATH. If none is found, the plug-in says so in one sentence in the chat.
+- You do **not** need the Agent OS app. If it is running, the plug-in uses it. If not, the plug-in starts Agent OS by itself in the background the first time a task is handed over, and opens its page in your normal browser. There, the first question has a button that reads "Yes, allow and start": that one click also lets Agent OS run agents (level 1). You can turn it off any time under Safety.
+
+## How it starts and ends
+
+- **Start.** The first time the AI hands over a task and no Agent OS answers, the plug-in copies its server to a private folder inside the Agent OS data folder (`plugin-app/`) and starts it there, in the background. Several programs asking at the same moment start exactly one server. What the server prints goes to a private log file in the data folder.
+- **Your click.** When a question is waiting and no Agent OS page is open, the page opens in your browser at an address that works once. If a page is already open, you get a notification that says "A question is waiting in Agent OS" (on a Mac) instead. Nothing starts before you press Yes on the page; the AI cannot press it for you.
+- **End.** The server ends by itself after 30 minutes with nothing waiting or working, no page open and no call from a program. It also ends, once nothing works, when the plug-in has been removed or when the Agent OS app has taken over.
+- **After you remove the plug-in.** The server ends by itself when idle and takes away its key file, its lock and its copy. What stays is the Agent OS data folder (`~/.hermes-agent-os`, or the folder you chose): your settings, the list of tasks and the log. Delete that folder yourself if you want everything gone.
+
+Do not install it next to another plug-in called agent-os in the same program: the second one would replace the first.
 
 ## Install
 
@@ -24,5 +33,7 @@ You don't need the plug-in. The connection alone does the same work: see [Connec
 Then ask in a chat: "Ask Hermes to read https://example.com and tell me its headline." The question appears in the Agent OS window, and nothing starts before you press Yes.
 
 ## For developers
+
+`npm run build` and then `npm run build:plugin` write the complete plug-in (this folder plus the server bundle in `server/app/`) to `build/plugin/`, which is not in git. Add that folder as a local marketplace to try it.
 
 `server/agent-os-mcp.mjs` is generated. Don't edit it: change `server/runtime/mcp/stdio.mjs` and run `node scripts/build-mcp-stdio.mjs`. A test fails when the two differ.

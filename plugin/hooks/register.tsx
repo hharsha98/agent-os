@@ -56,6 +56,7 @@ export type TaskView = {
   blockedBy: null | { code: string; message: string }
   install: null | { lines: string[] }
   expiresAt?: number | string
+  firstTime?: boolean // this Yes also raises the safety level
 }
 
 export const isTaskView = (value: unknown): value is TaskView => {
@@ -91,7 +92,8 @@ export function questionText(view: TaskView): string {
   const access = view.access === 'computer' ? `It uses your mouse and keyboard in: ${view.apps.join(', ')}.` : ACCESS_LINE[view.access]
   // Agent OS's own lines come first. A long line of the task wraps on the screen without its bar, so what stands below the
   // task's first line could be the task's own words.
-  const own = [`Hand this to ${view.agentLabel}? "Hand over" starts it now.`, '', access, ...view.warnings, ...(view.install?.lines ?? [])]
+  const facts = new Set([access, ...view.warnings, ...(view.install?.lines ?? [])]) // a Set: the server puts the install lines in both
+  const own = [`Hand this to ${view.agentLabel}? "Hand over" starts it now.`, '', ...facts]
   return [...own, '', 'The exact task:', ...quoted(view.task)].join('\n')
 }
 
@@ -110,6 +112,8 @@ const DRAWN_DIFFERENTLY = /<|\]\(|\]:/
 export function leaveToPage(view: TaskView): string | undefined {
   if (view.blockedBy) return 'Agent OS will not start this task'
   if (view.state !== 'waiting_for_yes') return 'the task is not waiting for a Yes'
+  // The very first Yes also raises the safety level: that is done in the Agent OS window only.
+  if (view.firstTime === true) return 'this Yes also changes the safety level'
   if (view.access === 'computer' && view.apps.length === 0) return 'no app is named'
   // A line break in the task is fine: `quoted` marks every line of it.
   const shown = [view.agentLabel, ...view.task.split('\n'), ...view.apps, ...view.warnings, ...(view.install?.lines ?? [])]

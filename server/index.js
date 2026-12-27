@@ -3,12 +3,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertAdminRequest, authRequired, clearAdminCookie, requireAdminWhenPublic, sessionStatus, setAdminCookie } from "./runtime/auth.js";
 import {
+  claimOpenHandler,
   claimSessionHandler,
   hostAllowlistMiddleware,
   isLocalMode,
   localSessionGate,
   localSessionStatusHandler,
   loginLine,
+  openAddressHandler,
   originCheckMiddleware,
   requestIsFromWindow,
   requireLocalMode,
@@ -197,13 +199,16 @@ import { createOpenRouterCallbackHandler, createOpenRouterStartHandler } from ".
 import { setServerPort } from "./runtime/server-info.js";
 import { createHooksRouter } from "./runtime/sessions/hooks.js";
 import { createMcpAccessRouter } from "./runtime/mcp/routes.js";
-import { createConnectionFile } from "./runtime/mcp/connection-file.js";
+import { connectionFilePath, createConnectionFile } from "./runtime/mcp/connection-file.js";
 import { createLocalDoor } from "./runtime/mcp/local-door.js";
 import { createMcpRouter } from "./runtime/mcp/server.js";
 import { refuseTurningOnWhileComputerTaskWorks } from "./runtime/tasks/lock.js";
 import { createTasksRouter } from "./runtime/tasks/routes.js";
-import { createChatAnswerRouter, createChatRouter } from "./runtime/tasks/chat-answer.js";
-import { getTaskManager } from "./runtime/tasks/manager.js";
+import { createChatAnswerRouter, createChatRouter, isShownInChat, onPairingWaiting } from "./runtime/tasks/chat-answer.js";
+import { getTaskManager, onQuestionWaiting } from "./runtime/tasks/manager.js";
+import { createPluginHost, isPluginStarted, notePageSeen } from "./runtime/plugin-host.js";
+import { isSetupJobRunning } from "./runtime/setup/jobs.js";
+import { localConnectIsUndecided, setMcpLocalConnect } from "./runtime/mcp-access.js";
 import { createClaudeAgentsPoller } from "./runtime/sessions/claude-agents-poll.js";
 import { getSessionManager } from "./runtime/sessions/manager.js";
 import { createOpenclawApprovals } from "./runtime/sessions/openclaw-approvals.js";
@@ -294,6 +299,18 @@ app.use(localSessionGate(() => port));
 
 app.get("/api/session", localSessionStatusHandler(() => port));
 app.post("/api/session/claim", claimSessionHandler(() => port));
+// A server the plug-in started (AGENT_OS_STARTED_BY=plugin) opens the page at a one-time address, never at the launch link.
+// Only there do these two routes exist (everywhere else the address stays unknown, as before).
+const pluginStarted = isPluginStarted();
+if (pluginStarted) {
+  app.get("/open/:nonce", openAddressHandler(() => port));
+  app.post("/api/session/claim-open", claimOpenHandler(() => port));
+  // An open Agent OS page asks for the tasks every 2 seconds: that is how the server knows a page is looking.
+  app.use("/api/tasks", (req, _res, next) => {
+    if (requestIsFromWindow(req, () => port)) notePageSeen();
+    next();
+  });
+}
 
 // Where OpenRouter sends the person's normal browser back to after they press
 // Authorize. That browser has no Agent OS session cookie, so this ONE path is
@@ -1107,6 +1124,24 @@ const mcpDoor = createLocalDoor();
 registerShutdownTask("mcp-connection-file", () => mcpConnectionFile.remove());
 registerShutdownTask("mcp-door", () => mcpDoor.close());
 process.on("exit", () => mcpConnectionFile.removeSync());
+// The plug-in's own server: it opens the page when a question waits, and ends by itself when nobody needs it (plugin-host.js).
+const pluginHost = pluginStarted
+  ? createPluginHost({
+      getPort: () => port,
+      connectionFile: mcpConnectionFile,
+      connectionFilePath,
+      isStillWaiting: async (id) => (await getTaskManager().get(id))?.state === "waiting_for_yes",
+      // A question that Claude Code already shows needs no page; the first Allow does, at once.
+      isShownInChat,
+      onPairingWaiting,
+      probes: {
+        tasks: async () => (await getTaskManager().list()).some((task) => ["waiting_for_yes", "installing", "working"].includes(task.state)),
+        runs: async () => (await getRunManager().listRuns({ limit: 50 })).some((run) => run.status === "queued" || run.status === "running"),
+        sessions: async () => (await sessionManager.list({ liveOnly: true })).length > 0,
+        setup: async () => isSetupJobRunning()
+      }
+    })
+  : null;
 app.use("/api/mcp-access", requireLocalMode, createMcpAccessRouter({ getPort: () => port, connectionFile: mcpConnectionFile, door: mcpDoor }));
 // Tasks handed over by a connected app: the person's Yes or No lives here, behind the session like every /api address.
 app.use("/api/tasks", requireLocalMode, createTasksRouter({ manager: getTaskManager(), isWindow: (req) => requestIsFromWindow(req, () => port) }));
@@ -1893,7 +1928,9 @@ const server = app.listen(port, bindHost, () => {
       ? `Agent OS public demo · sandboxed http://${bindHost}:${port}`
       : `Agent OS (local v1, dry-run default) http://${bindHost}:${port}`
   );
-  if (!demoPublic && !authRequired()) {
+  // The launch link is printed only for a person who starts the server by hand. The plug-in's server prints it nowhere:
+  // nothing it writes (output, log) may carry the launch token.
+  if (!demoPublic && !authRequired() && !pluginStarted) {
     console.log(loginLine(port, bindHost));
   }
   startSchedulerLoop();
@@ -1904,8 +1941,20 @@ const server = app.listen(port, bindHost, () => {
   getTaskManager().recover().catch((error) => console.error(error));
   // Now the real port is known: write the connection file (if "Programs on this Mac" is on) and open the door (if a key is set).
   // A problem is shown on the Safety page, never printed (nothing here may carry a key).
-  mcpConnectionFile.sync().catch(() => {});
-  mcpDoor.sync().catch(() => {});
+  // The plug-in's server: "Programs on this Mac" is on from the start on a new computer (installing the plug-in was the
+  // person's choice); a person who switched it off keeps it off. Then the connection file is written, as below.
+  const ways = async () => {
+    if (pluginHost && (await localConnectIsUndecided().catch(() => false))) await setMcpLocalConnect(true).catch(() => {});
+    await mcpConnectionFile.sync().catch(() => {});
+    await mcpDoor.sync().catch(() => {});
+  };
+  ways();
+  if (pluginHost) {
+    pluginHost.start();
+    onQuestionWaiting((id) => void pluginHost.onQuestion(id).catch(() => {}));
+    // Started only so that the person can get to the page (see self-start.mjs openWhileOff).
+    if (process.env.AGENT_OS_OPEN_PAGE === "1") void pluginHost.openPage({ explicit: true }).catch(() => {});
+  }
   // Same for Team Rooms that were mid-discussion when the last process died.
   recoverStaleRooms().catch((error) => console.error(error));
   // Planning decision Q23: start reading the login shell's environment now,

@@ -165,6 +165,8 @@ function Question({
         </p>
       ))}
       <p className="os-handed__quiet">{askedLine(task)}</p>
+      {/* Why a question came back (another Setup job held the installer, or a long install): said in Agent OS's own words. */}
+      {task.note ? <p className="os-handed__quiet">{visibleText(task.note)}</p> : null}
       {yes.why === "blocked" ? (
         <p className="os-handed__blocked">
           <ShieldCheck size={16} aria-hidden="true" />

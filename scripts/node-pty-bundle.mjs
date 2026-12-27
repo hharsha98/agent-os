@@ -142,7 +142,7 @@ const withSlashes = (relative) => relative.split(path.sep).join("/");
 // Throws, with a plain sentence, when node-pty is missing, has no prebuilt binary for the target, misses a
 // file it needs there, or a copied binary is the wrong kind of file for the target's system or was built for
 // another CPU.
-export async function copyNodePty({ from, to, platform, arch }) {
+export async function copyNodePty({ from, to, platform, arch, clean = true }) {
   const prebuild = `${platform}-${arch}`;
   if (!existsSync(path.join(from, "package.json")) || !existsSync(path.join(from, "lib"))) {
     throw new Error(`node-pty is not installed (nothing at ${from}). Run npm ci first, then build again.`);
@@ -153,7 +153,7 @@ export async function copyNodePty({ from, to, platform, arch }) {
       `node-pty has no prebuilt binary for ${prebuild} (looked in ${source}). Sessions could not start in that app, so the build stops here.`
     );
   }
-  await rm(to, { recursive: true, force: true });
+  if (clean) await rm(to, { recursive: true, force: true });
   await mkdir(to, { recursive: true });
   await cp(path.join(from, "package.json"), path.join(to, "package.json"));
   // Its licence text (it also covers conpty.dll and OpenConsole.exe) travels beside package.json.
@@ -202,4 +202,20 @@ export async function copyNodePty({ from, to, platform, arch }) {
   let bytes = 0;
   for (const file of files) bytes += (await stat(file)).size;
   return { prebuild, files: files.map((file) => withSlashes(path.relative(to, file))), bytes };
+}
+
+// For the plug-in, which does not know the computer it will land on: one checked prebuild for EVERY system and CPU
+// that node-pty ships (the ones that match TARGET_PLATFORMS and TARGET_ARCHES). Each is checked like a single target.
+export async function copyNodePtyEverywhere({ from, to }) {
+  const found = [];
+  for (const platform of TARGET_PLATFORMS) {
+    for (const arch of TARGET_ARCHES) {
+      if (existsSync(path.join(from, "prebuilds", `${platform}-${arch}`))) found.push({ platform, arch });
+    }
+  }
+  if (found.length === 0) throw new Error(`node-pty has no prebuilt binary at all (looked in ${path.join(from, "prebuilds")}).`);
+  await rm(to, { recursive: true, force: true });
+  let last = null;
+  for (const target of found) last = await copyNodePty({ from, to, ...target, clean: false });
+  return { ...last, prebuild: found.map((t) => `${t.platform}-${t.arch}`).join(","), prebuilds: found.map((t) => `${t.platform}-${t.arch}`) };
 }

@@ -62,6 +62,8 @@ export interface TaskView {
   blockedBy: TaskBlock | null;
   // Plain sentences from the server: where the data goes, and for a browser that signed-in websites can be used.
   warnings?: string[];
+  // The first task a server started by the plug-in is asked for: Yes also turns on level 1 (the card says so).
+  firstTime?: boolean;
   // Where the Yes was given: the Agent OS window, or the button in Claude Code ("chat"). Null (or missing, on an older server) before a Yes.
   answeredIn?: "chat" | "window" | null;
 }

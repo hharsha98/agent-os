@@ -6,8 +6,8 @@
   "license": "MIT",
   "mcpServers": {
     "agent-os": {
-      "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/server/agent-os-mcp.mjs"]
+      "command": "sh",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/server/start.sh"]
     }
   }
 }

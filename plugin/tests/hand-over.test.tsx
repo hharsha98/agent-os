@@ -151,6 +151,21 @@ test('talk and web show their own sentence, a long task is shown whole', async (
   expect(leaveToPage({ ...VIEW, task: long })).toBeUndefined()
 })
 
+test('the first Yes, which also raises the safety level, is left to the Agent OS window', async ($, on) => {
+  const { seen, yes, showing } = stage(on, { view: { firstTime: true }, stored: { chatKey: OLD_KEY } })
+  const done = await give($ as never)
+  expect(seen.asked.length).toBe(0)
+  expect(yes().length).toBe(0)
+  expect(showing()).toEqual([]) // so Agent OS opens its page
+  expect(said(done)).toContain('Agent OS window')
+})
+
+test('install lines the server also puts in the warnings are shown once', () => {
+  const line = 'Agent OS installs Hermes first.'
+  const text = questionText({ ...VIEW, warnings: [line, ...VIEW.warnings], install: { lines: [line] } })
+  expect(text.split('\n').filter(l => l === line).length).toBe(1)
+})
+
 test('a missing Hermes shows its install lines above the task', () => {
   const text = questionText({ ...VIEW, install: { lines: ['Agent OS installs Hermes first.'] } })
   expect(text.split('\n').slice(-4)).toEqual(['Agent OS installs Hermes first.', '', 'The exact task:', '│ Open Calculator and work out 4827 × 396'])

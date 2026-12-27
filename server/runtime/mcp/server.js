@@ -30,12 +30,13 @@ import { ADAPTERS } from "../agents/index.js";
 import { startAgentRun } from "../agents/routes.js";
 import { getExecutionGateStatus } from "../execution-gate.js";
 import { isLocalMode } from "../local-session.js";
-import { getMcpAccessStatus, verifyMcpKey } from "../mcp-access.js";
+import { getMcpAccessStatus, isLocalKey, verifyMcpKey } from "../mcp-access.js";
+import { getPluginHost, noteMcpCall } from "../plugin-host.js";
 import { getRunManager } from "../runs/run-manager.js";
 import { bearerToken } from "../sessions/hooks.js";
 import { RUNTIME_VERSION } from "../store.js";
 import { AGENTS_THAT_CANNOT_LIMIT, getTaskManager } from "../tasks/manager.js";
-import { createClientCache, eraOf, checkModern, handleRpc, readableClientName, rpcError } from "./protocol.js";
+import { createClientCache, eraOf, checkModern, handleRpc, readableClientName, rpcError, rpcResult } from "./protocol.js";
 import { INSTRUCTIONS, TOOLS } from "./tool-definitions.js";
 
 const RUN_ID_PATTERN = /^[a-z0-9_-]{6,64}$/;
@@ -440,6 +441,9 @@ export function createMcpRouter({ manager, tasks, adapters = ADAPTERS, clientCac
     try {
       const token = bearerToken(req.get("authorization"));
       if (token && (await verifyMcpKey(token))) {
+        // Who asked, for the server that the plug-in started: it ends by itself when nobody calls it for a long time.
+        noteMcpCall();
+        req.isLocalKey = await isLocalKey(token);
         next();
         return;
       }
@@ -485,6 +489,19 @@ export function createMcpRouter({ manager, tasks, adapters = ADAPTERS, clientCac
           res.status(refused.status).json(refused.body);
           return;
         }
+      }
+      // Two questions only the plug-in's program may ask, with the key of the local connection file: who started this server
+      // (and is it busy), and "open your page in the browser". The page's address is made and used inside the server.
+      if (req.isLocalKey === true && era === "legacy" && (message.method === "agent-os/open-page" || message.method === "ping")) {
+        const host = getPluginHost();
+        if (message.method === "ping") {
+          const body = rpcResult(message.id, { _meta: { "agent-os/server": host ? await host.serverMeta() : { version: RUNTIME_VERSION, startedBy: "app", busy: true } } });
+          res.status(200).json(body);
+          return;
+        }
+        const opened = host ? await host.openPage({ explicit: true }) : { opened: false, reason: "not_plugin" };
+        res.status(200).json(rpcResult(message.id, opened));
+        return;
       }
       // A legacy client said who it is in "initialize" (remembered by session id) or in a header the stdio program sends.
       let clientInfo = null;

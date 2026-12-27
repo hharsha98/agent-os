@@ -20,8 +20,11 @@ import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
 import { ADAPTERS } from "../agents/index.js";
 import { makeRunDir as defaultMakeRunDir } from "../agents/routes.js";
-import { getExecutionGateStatus, isMachineControlActive } from "../execution-gate.js";
-import { getMcpAccessStatus } from "../mcp-access.js";
+import path from "node:path";
+import { getExecutionGateStatus, isMachineControlActive, setExecutionGateStatus } from "../execution-gate.js";
+import { getMcpAccessStatus, setMcpAllowStart } from "../mcp-access.js";
+import { getPluginHost, isPluginStarted } from "../plugin-host.js";
+import { readJson, runtimePaths, writeJson } from "../store.js";
 import { getRunManager } from "../runs/run-manager.js";
 import { withTaskLine } from "../runs/task-line.js";
 import { printAlertLine } from "../sessions/signals.js";
@@ -42,6 +45,37 @@ export const MAX_ANSWER_CHARS = 20000;
 export const LIST_LIMIT = 30;
 export const EXPIRY_MS = 10 * 60 * 1000;
 export const NO_NAME_CLIENT = "An app that gave no name";
+// Said on the card (and so part of the fingerprint) for the very first task a server started by the plug-in is asked for,
+// when "run agents" is still off: the Yes then also turns it on.
+export const FIRST_TIME_WARNING = "First time: Yes also lets Agent OS run agents (level 1). You can turn that off under Safety.";
+
+// Who wants to know that a new question has started to wait (the plug-in's server opens the page then).
+const questionListeners = new Set();
+export function onQuestionWaiting(listener) {
+  questionListeners.add(listener);
+  return () => questionListeners.delete(listener);
+}
+
+// The first-time step, only for a server the plug-in started. "Done" is remembered in a small file, so a person who
+// switches level 1 off later gets the normal refusal, not the first-time card again.
+function defaultFirstTime() {
+  const file = () => path.join(runtimePaths().config, "plugin-first-task.json");
+  const markDone = () => writeJson(file(), { done: true, at: new Date().toISOString() });
+  return {
+    async pending() {
+      if (!isPluginStarted()) return false;
+      const saved = await readJson(file(), null);
+      return saved?.done !== true;
+    },
+    markDone,
+    // The window-only Yes: the switch for connected apps and level 1, then remembered. Level 2 is not touched.
+    async enable() {
+      await setMcpAllowStart(true);
+      await setExecutionGateStatus({ enabled: true, reason: "The first task handed over by the plug-in: the person said Yes." }, { updatedBy: "task-card" });
+      await markDone();
+    }
+  };
+}
 
 const AGENT_NAMES = { hermes: "Hermes", openclaw: "OpenClaw" };
 const ACTIVITY_LINES = 5;
@@ -61,10 +95,12 @@ export const NOTES = {
   controlLost: "Machine control was switched off or ran out, so Agent OS stopped the helper.",
   installStopped:
     "Hermes was being installed when this was stopped, and the task was not started. Whatever the installer already put on the computer may still be there: open Setup to see what is there.",
+  longInstall: "The install took longer than 10 minutes. This task controls an app, so Agent OS asks again before it starts.",
   noModel: "Hermes is installed but has no AI model yet. Choose one in Setup, then answer Yes.",
   cut: `\n\n[Agent OS cut this answer at ${MAX_ANSWER_CHARS} characters.]`
 };
 
+const LONG_INSTALL_NOTE = NOTES.longInstall;
 const YES_BLOCKED_BY_COMPUTER_TASK =
   "A helper is controlling this Mac right now. Answer when it is done, so it can't press Yes itself.";
 
@@ -188,6 +224,8 @@ export function createTaskManager(deps = {}) {
   const helperSetup = deps.helperSetup || getHelperSetup();
   const offerTtlMs = deps.offerTtlMs ?? 30000;
   const modelTtlMs = deps.modelTtlMs ?? 5000;
+  const firstTime = deps.firstTime || defaultFirstTime();
+  const pluginRefusal = deps.pluginRefusal || (() => getPluginHost()?.refusal() ?? null);
 
   const records = new Map(); // id -> plain record (what the store keeps)
   const lives = new Map(); // id -> things that must not be saved: timers, flags, the "ended" promise
@@ -298,7 +336,8 @@ export function createTaskManager(deps = {}) {
   async function checkYes(record, { fresh = false } = {}) {
     const name = agentName(record.agent);
     const gate = await getGate();
-    if (!gate || gate.level < 1) {
+    // The first task of a plug-in server is the one case where this Yes turns level 1 on itself (doAnswer does it).
+    if ((!gate || gate.level < 1) && record.firstTime !== true) {
       return { blocked: { code: "execution_gate_off", message: "Agent OS is at Look only. In Agent OS, open Safety and choose level 1 (Run agents) first." } };
     }
     if (record.access === "computer") {
@@ -322,8 +361,10 @@ export function createTaskManager(deps = {}) {
     const adapter = adapters[record.agent];
     const detected = adapter ? await adapter.detect() : null;
     let needsInstall = false;
-    if (!detected?.installed) {
-      if (!record.install) {
+    // While an install runs, a Hermes task always joins it: the launcher may already be there while the installer is still working.
+    const joining = record.agent === "hermes" && installRun !== null;
+    if (!detected?.installed || joining) {
+      if (!record.install && !joining) {
         return { blocked: { code: "agent_not_installed", message: `${name} is not installed on this computer, so nothing can be started.` } };
       }
       // While an install runs, its folder is a trace Agent OS itself made: a second task just joins it.
@@ -379,6 +420,7 @@ export function createTaskManager(deps = {}) {
       startedAt: record.startedAt || null,
       installStartedAt: record.installStartedAt || null,
       install: record.install || null,
+      firstTime: record.firstTime === true,
       endedAt: record.endedAt || null,
       elapsedSeconds: Number.isNaN(startedAt) ? 0 : Math.max(0, Math.floor((endedAt - startedAt) / 1000)),
       fingerprint: record.fingerprint,
@@ -430,12 +472,20 @@ export function createTaskManager(deps = {}) {
   // ---- asking -------------------------------------------------------------------------------
 
   async function ask({ agent, task, access, apps, reason, askedBy } = {}) {
+    const closing = pluginRefusal();
+    if (closing) return refuse(closing.error, closing.message);
     const allow = await getAccess();
-    if (!allow?.allowStart) {
+    const gate = await getGate();
+    // The very first task of a server the plug-in started: the person sees the card even though "run agents" is still off.
+    const startOff = !allow?.allowStart;
+    const levelOff = !gate || gate.level < 1;
+    const first = await firstTime.pending().catch(() => false);
+    if (first && !startOff && !levelOff) await firstTime.markDone().catch(() => {});
+    const firstCard = first && (startOff || levelOff);
+    if (startOff && !firstCard) {
       return refuse("start_not_allowed", 'Handing a task over is off. In Agent OS, open Safety and turn on "Let connected apps start runs and ask for tasks".');
     }
-    const gate = await getGate();
-    if (!gate || gate.level < 1) {
+    if (levelOff && !firstCard) {
       return refuse("execution_gate_off", "Agent OS is at Look only. In Agent OS, open Safety and choose level 1 (Run agents), then ask again.");
     }
     if (typeof agent !== "string" || !TASK_AGENTS.includes(agent)) {
@@ -445,7 +495,8 @@ export function createTaskManager(deps = {}) {
     const name = agentName(agent);
     const detected = adapter ? await adapter.detect() : null;
     // A missing Hermes can still be asked for: the card then offers to install it first (checked below, after the cheap checks).
-    const missing = !detected?.installed;
+    // An install that is running counts as "missing": a second Hermes task joins it instead of starting under the installer's feet.
+    const missing = !detected?.installed || (agent === "hermes" && installRun !== null);
     if (missing && agent !== "hermes") {
       return refuse("agent_not_installed", await notInstalledMessage(agent, `${name} can be installed on Agent OS's Setup page, but it can't be limited to one task yet, so Agent OS won't hand tasks to it.`));
     }
@@ -506,6 +557,7 @@ export function createTaskManager(deps = {}) {
         record.access === access &&
         record.askedBy === askedByText &&
         Boolean(record.install) === Boolean(install) &&
+        (record.firstTime === true) === firstCard &&
         record.appsResolved.map((app) => app.path).join("\n") === resolved.map((app) => app.path).join("\n")
     );
     if (same) {
@@ -532,8 +584,9 @@ export function createTaskManager(deps = {}) {
       expiresAt: iso(createdMs + expiryMs),
       startedAt: null,
       endedAt: null,
-      warnings: [...(install ? install.lines : []), ...warningsFor({ agent, access, apps: resolved })],
+      warnings: [...(firstCard ? [FIRST_TIME_WARNING] : []), ...(install ? install.lines : []), ...warningsFor({ agent, access, apps: resolved })],
       ...(install ? { install } : {}),
+      ...(firstCard ? { firstTime: true } : {}),
       activity: [],
       runId: null,
       answer: null,
@@ -544,6 +597,13 @@ export function createTaskManager(deps = {}) {
     records.set(record.id, record);
     armExpiry(record);
     await store.save(record).catch(() => {});
+    for (const listener of [...questionListeners]) {
+      try {
+        listener(record.id);
+      } catch {
+        // a listener must never break asking
+      }
+    }
     if (packaged()) {
       printAlert({ sessionId: `task:${record.id}`, agent: record.agentLabel, kind: "approval", text: `${askedByText} asks: ${oneLine(task, 120)}` });
     }
@@ -571,12 +631,24 @@ export function createTaskManager(deps = {}) {
       await update(record, { state: "declined", endedAt: iso(), note: NOTES.declined });
       return { ok: true, task: toView(record) };
     }
+    // This Yes also raises the safety level, and that is only ever done in the Agent OS window.
+    if (from === "chat" && record.firstTime === true) {
+      return refuse("window_only", "The first Yes also lets Agent OS run agents, so it is given in the Agent OS window. The question waits there.");
+    }
     // The button in a chat speaks for the person only while connected apps may start things at all.
     if (from === "chat" && !(await getAccess())?.allowStart) {
       return refuse("start_not_allowed", 'Handing a task over was switched off in Agent OS, under Safety. The question still waits in the Agent OS window.');
     }
     const { blocked, detected, needsInstall } = await checkYes(record, { fresh: true });
     if (blocked) return refuse(blocked.code, blocked.message);
+    // The first task of the plug-in's server: this Yes also turns on the switch and level 1, here in the same answer.
+    if (record.firstTime === true) {
+      try {
+        await firstTime.enable();
+      } catch {
+        return refuse("first_time_failed", "Agent OS could not turn on running agents, so nothing was started. Open Safety and turn it on yourself.");
+      }
+    }
     // From here to the state change there is no await.
     expireIfDue(record);
     if (record.state !== "waiting_for_yes") return refuse("not_waiting", "This question has expired. Nothing was started.");
@@ -586,8 +658,17 @@ export function createTaskManager(deps = {}) {
       // The install takes minutes, so it runs outside this queue; only its start and its end come back through it.
       // The state changes at once (update mutates before it saves) and the task joins the install before any await,
       // so a Stop that comes in during the save can still find it.
-      const saving = update(record, { state: "installing", installStartedAt: iso(), startedAt: null, note: "", activity: ["Getting ready to install Hermes…"] });
-      joinInstall(record);
+      // An install that is being stopped is not joined: the task waits for it to end and is checked again from the start.
+      const afterStopped = installRun?.cancelled === true;
+      const saving = update(record, {
+        state: "installing",
+        installStartedAt: iso(),
+        startedAt: null,
+        note: "",
+        activity: [afterStopped ? "Waiting for the stopped install to end…" : "Getting ready to install Hermes…"]
+      });
+      if (afterStopped) installRun.waiting.add(record.id);
+      else joinInstall(record);
       await saving;
       return { ok: true, task: toView(record) };
     }
@@ -633,7 +714,7 @@ export function createTaskManager(deps = {}) {
   // are answered together can never start two jobs.
   function joinInstall(record) {
     if (!installRun) {
-      installRun = { jobId: null, ids: new Set(), cancelled: false, install: record.install };
+      installRun = { jobId: null, ids: new Set(), waiting: new Set(), cancelled: false, install: record.install };
       void runInstall(installRun);
     }
     installRun.ids.add(record.id);
@@ -657,7 +738,7 @@ export function createTaskManager(deps = {}) {
       } else {
         // A Hermes that turned up in the meantime is simply used; anything else stops here with the reason.
         const found = await adapters.hermes?.detect({ refresh: true }).catch(() => null);
-        result = found?.installed ? { ok: true } : { ok: false, reason: started.message };
+        result = found?.installed ? { ok: true } : started.code === "setup_busy" ? { ok: false, busy: true, reason: started.message } : { ok: false, reason: started.message };
       }
     } catch {
       result = { ok: false, reason: "Agent OS lost track of the installer." };
@@ -671,11 +752,56 @@ export function createTaskManager(deps = {}) {
       answerQueue = turn.catch(() => {});
       await turn.catch(() => {});
     }
+    // Tasks that waited for this (stopped) install to end are checked again from the beginning.
+    for (const id of [...run.waiting]) {
+      const record = records.get(id);
+      if (!record || record.state !== "installing") continue;
+      const turn = answerQueue.then(() => afterStoppedInstall(record));
+      answerQueue = turn.catch(() => {});
+      await turn.catch(() => {});
+    }
+  }
+
+  // A task that waited for a stopped install: every check a Yes needs, again. A trace of Hermes now means it is refused.
+  async function afterStoppedInstall(record) {
+    if (record.state !== "installing") return;
+    const again = await checkYes(record, { fresh: true });
+    if (record.state !== "installing") return;
+    if (again.blocked) {
+      await update(record, { state: "failed", endedAt: iso(), note: `${again.blocked.message} The task was not started.` });
+      return;
+    }
+    if (again.needsInstall) {
+      joinInstall(record);
+      await update(record, { activity: ["Getting ready to install Hermes…"] });
+      return;
+    }
+    await launch(record, again.detected);
+  }
+
+  // The question is put back in front of the person, with a fresh 10 minutes. `dropInstall`: Hermes is there now, so the
+  // card loses its install sentences and the new Yes has to be given for what is on it.
+  async function backToQuestion(record, { note = "", dropInstall = false } = {}) {
+    const createdMs = now();
+    const patch = { state: "waiting_for_yes", expiresAt: iso(createdMs + expiryMs), installStartedAt: null, activity: [], note, answeredIn: null };
+    if (dropInstall) {
+      Object.assign(record, { install: null, installStartedAt: null, activity: [], note });
+      patch.warnings = [...(record.firstTime ? [FIRST_TIME_WARNING] : []), ...warningsFor({ agent: record.agent, access: record.access, apps: record.appsResolved })];
+      patch.install = null;
+      patch.fingerprint = fingerprintOf({ ...record, warnings: patch.warnings });
+    }
+    await update(record, patch);
+    armExpiry(record);
   }
 
   // Back through the queue: every check a Yes needs is made again, and only then does the task start by itself.
   async function afterInstall(record, result) {
     if (record.state !== "installing") return;
+    if (!result.ok && result.busy) {
+      // Another Setup job holds the installer: nothing failed. The question comes back, and a new Yes starts it when that job is done.
+      await backToQuestion(record, { note: result.reason });
+      return;
+    }
     if (!result.ok) {
       const why = result.reason ? ` ${result.reason.replace(/\s+/g, " ").trim()}` : "";
       await update(record, {
@@ -700,18 +826,13 @@ export function createTaskManager(deps = {}) {
     if (record.state !== "installing") return;
     if (again.blocked) {
       // Not started. The question comes back with a fresh 10 minutes, without the install text, so it needs a new Yes.
-      const createdMs = now();
-      Object.assign(record, { install: null, installStartedAt: null, activity: [], note: "", answeredIn: null });
-      const patch = {
-        state: "waiting_for_yes",
-        expiresAt: iso(createdMs + expiryMs),
-        warnings: warningsFor({ agent: record.agent, access: record.access, apps: record.appsResolved }),
-        install: null,
-        installStartedAt: null
-      };
-      patch.fingerprint = fingerprintOf({ ...record, warnings: patch.warnings });
-      await update(record, patch);
-      armExpiry(record);
+      await backToQuestion(record, { dropInstall: true });
+      return;
+    }
+    // A task that controls an app does not start by itself after a long install: the person may be using the Mac by now.
+    const waited = now() - Date.parse(record.installStartedAt || "");
+    if (record.access === "computer" && Number.isFinite(waited) && waited > expiryMs) {
+      await backToQuestion(record, { dropInstall: true, note: LONG_INSTALL_NOTE });
       return;
     }
     await launch(record, again.detected);
@@ -720,7 +841,10 @@ export function createTaskManager(deps = {}) {
   // The one task leaves the install. The job itself is stopped only when no other task waits on it.
   async function leaveInstall(record) {
     const run = installRun;
-    if (!run || !run.ids.has(record.id)) return;
+    if (!run) return;
+    // A task that only waited for the stopped install to end is simply taken off the list.
+    if (run.waiting.delete(record.id)) return;
+    if (!run.ids.has(record.id)) return;
     run.ids.delete(record.id);
     if (run.ids.size > 0) return;
     run.cancelled = true;

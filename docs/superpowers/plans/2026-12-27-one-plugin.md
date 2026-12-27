@@ -46,18 +46,22 @@ Hermes without an AI model; Agent OS closed; chat closed while a task works; lev
 
 Six more rows that must pass:
 
-1. **The AI cannot click for the person.** Claude Code reads a page or file that tells it to hand over a computer task. It
-   cannot start it without a person's click: not through the tools, and not with the pop-up's own key from its shell. The
-   pop-up shows the exact task and the apps. If this cannot be shown for computer tasks, those keep the Yes on the Agent
-   OS page, and one click in the chat is only for tasks without computer control.
+1. **One click in the chat is the Yes, for every kind of task** (the owner's decision, 2026-12-27: app control included). The
+   pop-up shows the exact task and the apps, and its answer fits one question, once. The person allows this way of answering
+   once in the Agent OS window. Tested: a page or file that tells Claude Code to hand over a task cannot start it without a
+   click, neither through the tools nor by asking the server. Said openly in SECURITY.md: an AI that may run any command as
+   the same user could look for the pop-up's key, and we cannot rule that out.
 2. **macOS permission.** Who gets the screen and mouse permission when Claude Code started the server instead of the app,
    and what the person clicks the first time. Switches in System Settings are the person's to click.
-3. **LoopBay while Agent OS is closed.** A fixed address cannot start anything. Either LoopBay can use the local program
-   too, or it is said plainly how to start Agent OS.
+3. **LoopBay for daily work.** It connects to the fixed address and keeps plug-ins of Claude Code switched off, so it cannot
+   start Agent OS. A switch on the Safety page, "Always ready", off until the person turns it on: Agent OS starts with the
+   Mac and does not end when idle. Off again, or the plug-in removed: the start entry is gone. Must hold: same address and
+   key after a restart of the Mac, of LoopBay and of Agent OS; Yes and Stop work as in Claude Code.
 4. **A second hand-over plug-in in the same Claude Code.** One stuck moment gives one pop-up, and tools are not mixed up.
 5. **Update and removal.** An update while the server runs; after uninstalling, no server, no start entry and no key stays.
-6. **LoopBay's real data stays untouched.** Its e2e build takes a throwaway folder (`LOOPBAY_E2E_DATA_DIR`) and never uses
-   the real one: use that build. The installed app only with the owner, and remove the test connection afterwards.
+6. **LoopBay's real data.** First proven with its e2e build and a throwaway folder (`LOOPBAY_E2E_DATA_DIR`). Then one
+   connection in the real app, which stays: after a backup of its database, nothing else changed there, the key pasted by the
+   owner. Projects and chats of the owner never appear in pictures, tests or this repo.
 
 After the table: one round of fixes, then the filled table with pictures goes to the owner, before any question about GitHub.
 

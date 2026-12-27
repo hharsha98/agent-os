@@ -1,10 +1,10 @@
 // server/runtime/mcp/stdio.mjs
-import { execFile } from "node:child_process";
+import { execFile as execFile2 } from "node:child_process";
 import { constants as fsConstants, realpathSync } from "node:fs";
-import fs from "node:fs/promises";
+import fs2 from "node:fs/promises";
 import http from "node:http";
-import os from "node:os";
-import path from "node:path";
+import os2 from "node:os";
+import path2 from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
@@ -149,6 +149,348 @@ async function handleRpc(message, { era = eraOf(message), callTool, instructions
     return { status: 200, body: rpcResult(id, await callTool(params.name, params.arguments, { era, clientInfo, signal })), headers: {} };
   }
   return { status: 200, body: rpcError(id, -32601, "Method not found"), headers: {} };
+}
+
+// server/runtime/mcp/self-start.mjs
+import { execFile, spawn } from "node:child_process";
+import crypto2 from "node:crypto";
+import { statSync } from "node:fs";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+var LOCK_NAME = "plugin-start.lock";
+var APP_COPIES_DIR = "plugin-app";
+var LOG_NAME = "plugin-server.log";
+var LOCK_STALE_MS = 6e4;
+var START_WAIT_MS = 3e4;
+var LOG_CAP_BYTES = 256 * 1024;
+var SERVER_META = "agent-os/server";
+var TAKEOVER_STALE_MS = 1e4;
+var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function appFolderNextTo(moduleFile) {
+  if (!moduleFile) return null;
+  const dir = path.join(path.dirname(moduleFile), "app");
+  try {
+    if (statSync(path.join(dir, "server.mjs")).isFile()) return dir;
+  } catch {
+  }
+  return null;
+}
+async function listFiles(dir, base = dir) {
+  const out = [];
+  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...await listFiles(full, base));
+    else if (entry.isFile()) out.push(path.relative(base, full).split(path.sep).join("/"));
+  }
+  return out.sort();
+}
+async function hashFolder(dir) {
+  const hash = crypto2.createHash("sha256");
+  for (const file of await listFiles(dir)) {
+    hash.update(`${file}\0`);
+    hash.update(await fs.readFile(path.join(dir, file)));
+    hash.update("\0");
+  }
+  return hash.digest("hex").slice(0, 12);
+}
+async function readBundleVersion(appDir) {
+  try {
+    const parsed = JSON.parse(await fs.readFile(path.join(appDir, "bundle.json"), "utf8"));
+    return typeof parsed.version === "string" ? parsed.version : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+function versionLess(a, b) {
+  const parts = (text) => String(text).split(/[.-]/).slice(0, 3).map((n) => /^\d+$/.test(n) ? Number(n) : 0);
+  const [x, y] = [parts(a), parts(b)];
+  for (let i = 0; i < 3; i += 1) {
+    if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
+  }
+  return false;
+}
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+function runsFrom(pid, dir, platform) {
+  if (!pidAlive(pid)) return Promise.resolve(false);
+  if (platform === "win32") return Promise.resolve(true);
+  return new Promise((resolve) => {
+    execFile("/bin/ps", ["-ww", "-o", "command=", "-p", String(pid)], { timeout: 5e3 }, (error, stdout) => resolve(error ? pidAlive(pid) : String(stdout).includes(dir)));
+  });
+}
+async function aliveCopy({ home, platform = process.platform }) {
+  const copies = path.join(home, APP_COPIES_DIR);
+  for (const name of await fs.readdir(copies).catch(() => [])) {
+    const dir = path.join(copies, name);
+    const pid = Number(await fs.readFile(path.join(dir, ".pid"), "utf8").catch(() => ""));
+    if (await runsFrom(pid, dir, platform)) return pid;
+  }
+  return null;
+}
+async function connectingIsOff(home) {
+  try {
+    const saved = JSON.parse(await fs.readFile(path.join(home, "config", "mcp-access.json"), "utf8"));
+    return Boolean(saved) && typeof saved === "object" && Object.keys(saved).length > 0 && saved.localConnect !== true;
+  } catch {
+    return false;
+  }
+}
+var SECRET_OWN = /^(HERMES_)?AGENT_OS_.*(TOKEN|SECRET|KEY|PASSWORD)/i;
+var SECRET_OTHERS = /^(CLAUDE|CODEX|ANTHROPIC_|OPENAI_)/i;
+var MODE_NAMES = /* @__PURE__ */ new Set(["AGENT_OS_PORT", "PORT", "HOST", "AGENT_OS_STDIN_SHUTDOWN", "DEMO_PUBLIC", "HERMES_AGENT_OS_DEMO_PUBLIC", "HERMES_AGENT_OS_REQUIRE_AUTH", "HERMES_AGENT_OS_PUBLIC_MODE", "HERMES_AGENT_OS_HOME", "AGENT_OS_STATIC_DIR", "AGENT_OS_STARTED_BY", "AGENT_OS_PACKAGED", "AGENT_OS_ENV_FILE", "AGENT_OS_PLUGIN_APP", "AGENT_OS_OPEN_PAGE"]);
+function cleanChildEnv({ env, home, copyDir, appDir = null, platform = process.platform, testRun = false }) {
+  const clean = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (typeof value !== "string") continue;
+    if (SECRET_OWN.test(name) || SECRET_OTHERS.test(name) || MODE_NAMES.has(name)) continue;
+    clean[name] = value;
+  }
+  if (!testRun && platform !== "win32") {
+    const have = String(clean.PATH || "").split(path.delimiter).filter(Boolean);
+    const extra = ["/usr/bin", "/bin", "/usr/sbin", "/sbin", ...platform === "darwin" ? ["/opt/homebrew/bin", "/usr/local/bin"] : []];
+    clean.PATH = [...have, ...extra.filter((dir) => !have.includes(dir))].join(path.delimiter);
+  }
+  clean.PORT = "0";
+  clean.AGENT_OS_PACKAGED = "1";
+  clean.AGENT_OS_STARTED_BY = "plugin";
+  clean.AGENT_OS_STATIC_DIR = path.join(copyDir, "web");
+  clean.AGENT_OS_HOME = home;
+  if (appDir) clean.AGENT_OS_PLUGIN_APP = appDir;
+  clean.AGENT_OS_ENV_FILE = platform === "win32" ? path.join(home, "no-env-file") : "/dev/null";
+  clean.AGENT_OS_UPDATE_CHECKS = "0";
+  return clean;
+}
+async function ensureAppCopy({ appDir, home }) {
+  const copies = path.join(home, APP_COPIES_DIR);
+  await fs.mkdir(copies, { recursive: true, mode: 448 });
+  await fs.chmod(copies, 448).catch(() => {
+  });
+  const name = `${await readBundleVersion(appDir)}-${await hashFolder(appDir)}`;
+  const finalDir = path.join(copies, name);
+  try {
+    if ((await fs.stat(path.join(finalDir, "server.mjs"))).isFile()) return { dir: finalDir, name };
+  } catch {
+  }
+  const temp = path.join(copies, `.tmp-${process.pid}-${crypto2.randomBytes(4).toString("hex")}`);
+  try {
+    await fs.cp(appDir, temp, { recursive: true });
+    await fs.chmod(temp, 448).catch(() => {
+    });
+    await fs.rename(temp, finalDir).catch(async (error) => {
+      if (error?.code !== "ENOTEMPTY" && error?.code !== "EEXIST") throw error;
+    });
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true }).catch(() => {
+    });
+  }
+  return { dir: finalDir, name };
+}
+async function removeUnusedCopies({ home, keep }) {
+  const copies = path.join(home, APP_COPIES_DIR);
+  let entries = [];
+  try {
+    entries = await fs.readdir(copies, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === keep) continue;
+    const dir = path.join(copies, entry.name);
+    try {
+      let pid = NaN;
+      try {
+        pid = Number((await fs.readFile(path.join(dir, ".pid"), "utf8")).trim());
+      } catch {
+      }
+      if (pidAlive(pid)) continue;
+      if (entry.name.startsWith(".tmp-") && Date.now() - (await fs.stat(dir)).mtimeMs < 5 * 60 * 1e3) continue;
+      await fs.rm(dir, { recursive: true, force: true });
+    } catch {
+    }
+  }
+}
+async function tryCreate(file, content) {
+  try {
+    const handle = await fs.open(file, "wx", 384);
+    try {
+      await handle.writeFile(content);
+    } finally {
+      await handle.close();
+    }
+    return true;
+  } catch (error) {
+    if (error?.code === "EEXIST") return false;
+    throw error;
+  }
+}
+async function ageMs(file) {
+  try {
+    return Date.now() - (await fs.stat(file)).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+async function lockIsStale(file) {
+  let parsed;
+  try {
+    parsed = JSON.parse(await fs.readFile(file, "utf8"));
+  } catch (error) {
+    if (error?.code === "ENOENT") return "gone";
+    return await ageMs(file) > LOCK_STALE_MS;
+  }
+  return !pidAlive(parsed?.pid) || !(Date.now() - Number(parsed?.time) <= LOCK_STALE_MS);
+}
+function createLock(home) {
+  const file = path.join(home, LOCK_NAME);
+  const takeFile = `${file}.take`;
+  const content = () => JSON.stringify({ pid: process.pid, time: Date.now() });
+  return {
+    file,
+    // true: this program now holds the lock.
+    async acquire() {
+      if (await tryCreate(file, content())) return true;
+      const stale = await lockIsStale(file);
+      if (stale === "gone") return tryCreate(file, content());
+      if (!stale) return false;
+      if (!await tryCreate(takeFile, content())) {
+        if (await ageMs(takeFile) > TAKEOVER_STALE_MS) await fs.rm(takeFile, { force: true });
+        return false;
+      }
+      try {
+        const again = await lockIsStale(file);
+        if (again === "gone") return tryCreate(file, content());
+        if (!again) return false;
+        await fs.rm(file, { force: true });
+        return await tryCreate(file, content());
+      } finally {
+        await fs.rm(takeFile, { force: true });
+      }
+    },
+    async release() {
+      try {
+        const parsed = JSON.parse(await fs.readFile(file, "utf8"));
+        if (parsed?.pid === process.pid) await fs.rm(file, { force: true });
+      } catch {
+      }
+    }
+  };
+}
+async function openLog(home) {
+  const file = path.join(home, LOG_NAME);
+  try {
+    if ((await fs.stat(file)).size > LOG_CAP_BYTES) await fs.rm(file, { force: true });
+  } catch {
+  }
+  const handle = await fs.open(file, "a", 384);
+  await handle.chmod(384).catch(() => {
+  });
+  return { handle, file };
+}
+function createSelfStart({ home, appDir, look, nodePath = process.execPath, env = process.env, platform = process.platform, testRun = false, startWaitMs = START_WAIT_MS, offText = "Connecting programs is switched off in Agent OS, so nothing was started.", spawnImpl = spawn, note = () => {
+} }) {
+  const lock = createLock(home);
+  const outdated = (state, expected) => state.meta?.startedBy === "plugin" && state.meta.busy === false && typeof state.meta.version === "string" && versionLess(state.meta.version, expected);
+  async function retire(state, signal) {
+    const pid = state.connection.pid;
+    if (!pidAlive(pid)) return;
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      return;
+    }
+    const until = Date.now() + 1e4;
+    while (Date.now() < until && !signal?.aborted && pidAlive(pid)) await sleep(100);
+  }
+  async function startServer(expected, { openPage = false } = {}) {
+    const { dir } = await ensureAppCopy({ appDir, home });
+    await removeUnusedCopies({ home, keep: path.basename(dir) });
+    const { handle, file: logFile } = await openLog(home);
+    let child;
+    try {
+      child = spawnImpl(nodePath, [path.join(dir, "server.mjs")], {
+        cwd: dir,
+        detached: true,
+        stdio: ["ignore", handle.fd, handle.fd],
+        env: { ...cleanChildEnv({ env, home, copyDir: dir, appDir, platform, testRun }), ...openPage ? { AGENT_OS_OPEN_PAGE: "1" } : {} },
+        windowsHide: true
+      });
+    } finally {
+      await handle.close();
+    }
+    if (child.pid) await fs.writeFile(path.join(dir, ".pid"), String(child.pid), { mode: 384 }).catch(() => {
+    });
+    let early = null;
+    child.once("error", (error) => {
+      early = `it could not be started (${error?.code || "error"})`;
+    });
+    child.once("exit", (code) => {
+      early = `it stopped right after it started (code ${code})`;
+    });
+    child.unref();
+    return { child, logFile, early: () => early, expected };
+  }
+  async function openWhileOff(expected) {
+    if (await aliveCopy({ home, platform })) return { ok: false, text: offText };
+    if (!await lock.acquire()) return { ok: false, text: offText };
+    try {
+      await startServer(expected, { openPage: true });
+      return { ok: false, opening: true, text: "Agent OS is opening in the browser. Connecting programs is switched off there; the person can switch it on again under Safety." };
+    } catch {
+      return { ok: false, text: offText };
+    } finally {
+      await lock.release();
+    }
+  }
+  async function ensure({ signal, openPage = false } = {}) {
+    let state = await look();
+    const expected = await readBundleVersion(appDir);
+    if (state && !outdated(state, expected)) return { ok: true, connection: state.connection };
+    if (!state && await connectingIsOff(home)) return openPage ? openWhileOff(expected) : { ok: false, text: offText };
+    const deadline = Date.now() + startWaitMs;
+    while (Date.now() < deadline && !signal?.aborted) {
+      if (await lock.acquire()) {
+        let started = null;
+        try {
+          state = await look();
+          if (state && !outdated(state, expected)) return { ok: true, connection: state.connection };
+          if (state) await retire(state, signal);
+          if (await aliveCopy({ home, platform })) {
+            await sleep(500);
+            continue;
+          }
+          started = await startServer(expected);
+          while (Date.now() < deadline && !signal?.aborted) {
+            state = await look();
+            if (state && !outdated(state, expected)) return { ok: true, connection: state.connection };
+            if (started.early()) {
+              note(`the server ${started.early()}`);
+              return { ok: false, text: `Agent OS could not be started: ${started.early()}. Ask the person to open the Agent OS app instead.` };
+            }
+            await sleep(150);
+          }
+        } catch (error) {
+          note(`could not start the server: ${error?.code || error?.message || error}`);
+          return { ok: false, text: "Agent OS could not be started from here. Ask the person to open the Agent OS app instead." };
+        } finally {
+          await lock.release();
+        }
+        break;
+      }
+      await sleep(200);
+      state = await look();
+      if (state && !outdated(state, expected)) return { ok: true, connection: state.connection };
+    }
+    return { ok: false, text: "Agent OS was started but has not answered yet. Try again in a moment, or ask the person to open the Agent OS app." };
+  }
+  return { ensure, lock, home, os: os.platform() };
 }
 
 // server/runtime/mcp/tool-definitions.js
@@ -354,11 +696,11 @@ function parseArgs(argv) {
   }
   return out;
 }
-function resolveHome({ argv = [], env = process.env, homedir = os.homedir() } = {}) {
-  const chosen = parseArgs(argv).home || typeof env.AGENT_OS_HOME === "string" && env.AGENT_OS_HOME.trim() || path.join(homedir, ".hermes-agent-os");
+function resolveHome({ argv = [], env = process.env, homedir = os2.homedir() } = {}) {
+  const chosen = parseArgs(argv).home || typeof env.AGENT_OS_HOME === "string" && env.AGENT_OS_HOME.trim() || path2.join(homedir, ".hermes-agent-os");
   if (chosen === "~") return homedir;
-  if (chosen.startsWith("~/")) return path.join(homedir, chosen.slice(2));
-  return path.resolve(chosen);
+  if (chosen.startsWith("~/")) return path2.join(homedir, chosen.slice(2));
+  return path2.resolve(chosen);
 }
 function portOfUrl(text) {
   const match = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/mcp$/.exec(typeof text === "string" ? text : "");
@@ -368,18 +710,18 @@ function portOfUrl(text) {
 }
 var KEY_PATTERN = /^aos_local_[A-Za-z0-9_-]{20,100}$/;
 async function readConnection({ home, platform = process.platform, getuid = typeof process.getuid === "function" ? () => process.getuid() : () => null }) {
-  const file = path.join(home, CONNECTION_FILE_NAME);
+  const file = path2.join(home, CONNECTION_FILE_NAME);
   let handle = null;
   try {
     let linkInfo;
     try {
-      linkInfo = await fs.lstat(file);
+      linkInfo = await fs2.lstat(file);
     } catch (error) {
       if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return { ok: false, reason: "missing", detail: "There is no connection file." };
       return { ok: false, reason: "bad", detail: "The connection file cannot be read." };
     }
     if (!linkInfo.isFile()) return { ok: false, reason: "unsafe", detail: "The connection file is not a plain file." };
-    handle = await fs.open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+    handle = await fs2.open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
     const info = await handle.stat();
     if (!info.isFile()) return { ok: false, reason: "unsafe", detail: "The connection file is not a plain file." };
     if (platform !== "win32") {
@@ -398,7 +740,7 @@ async function readConnection({ home, platform = process.platform, getuid = type
     if (parsed?.version !== 1 || port === null || typeof parsed.key !== "string" || !KEY_PATTERN.test(parsed.key)) {
       return { ok: false, reason: "bad", detail: "The connection file does not have the expected content." };
     }
-    return { ok: true, port, key: parsed.key };
+    return { ok: true, port, key: parsed.key, pid: Number.isInteger(parsed.pid) ? parsed.pid : null };
   } catch {
     return { ok: false, reason: "bad", detail: "The connection file cannot be read." };
   } finally {
@@ -500,7 +842,9 @@ function createBridge({
   platform = process.platform,
   env = process.env,
   moduleFile = null,
-  execFileImpl = execFile,
+  appDir = appFolderNextTo(moduleFile),
+  startWaitMs,
+  execFileImpl = execFile2,
   getuid,
   callLimitMs = CALL_LIMIT_MS,
   openWaitMs = OPEN_WAIT_MS,
@@ -511,6 +855,24 @@ function createBridge({
   let closing = false;
   const serverInfo = { name: "agent-os", version: RUNTIME_VERSION };
   const readFile = () => readConnection({ home, platform, getuid });
+  async function rpc(connection, method, signal, timeoutMs = PROBE_MS) {
+    try {
+      const reply = await postToApp({ port: connection.port, key: connection.key, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }), signal, timeoutMs });
+      if (reply.status !== 200) return null;
+      return JSON.parse(reply.text);
+    } catch {
+      return null;
+    }
+  }
+  async function look() {
+    const connection = await readFile();
+    if (!connection.ok) return null;
+    const answer2 = await rpc(connection, "ping");
+    if (!answer2 || answer2.error) return null;
+    const meta = answer2.result?._meta?.[SERVER_META];
+    return { connection, meta: meta && typeof meta === "object" ? meta : null };
+  }
+  const selfStart = appDir ? createSelfStart({ home, appDir, look, nodePath: process.execPath, env, platform, offText: `Agent OS lets no program connect right now, so nothing was started. The person can turn on "${localConnectName(platform)}" under Safety, Connected apps; open_agent_os opens that page. Open it only if they agree.`, testRun: isTestRun(env), startWaitMs: startWaitMs ?? (isTestRun(env) && Number(env.AGENT_OS_START_WAIT_MS) > 0 ? Number(env.AGENT_OS_START_WAIT_MS) : void 0), note }) : null;
   const emit = (message) => {
     try {
       output(message);
@@ -526,8 +888,12 @@ function createBridge({
     return value ? { "x-agent-os-client": value } : {};
   }
   async function forward(name, args, ctx) {
-    const connection = await readFile();
-    if (!connection.ok) return errorResult(notOpenText(connection, platform));
+    let connection = await readFile();
+    if (selfStart) {
+      const started = await selfStart.ensure({ signal: ctx.signal });
+      if (!started.ok) return errorResult(started.text);
+      connection = { ok: true, ...started.connection };
+    } else if (!connection.ok) return errorResult(notOpenText(connection, platform));
     const claimed = ctx.clientInfo && typeof ctx.clientInfo === "object" ? ctx.clientInfo : clientInfo;
     const meta = { [META_VERSION]: MODERN_VERSION, [META_CAPABILITIES]: {} };
     if (claimed && typeof claimed.name === "string") meta[META_CLIENT] = claimed;
@@ -578,10 +944,19 @@ function createBridge({
     }
   }
   function appPathOf() {
-    const match = /^(.*\.app)\/Contents\//.exec(String(moduleFile || "").split(path.sep).join("/"));
+    const match = /^(.*\.app)\/Contents\//.exec(String(moduleFile || "").split(path2.sep).join("/"));
     return match ? match[1] : null;
   }
   async function openAgentOs(signal) {
+    if (selfStart) {
+      const started = await selfStart.ensure({ signal, openPage: true });
+      if (!started.ok) return started.opening ? textResult(started.text) : errorResult(started.text);
+      const answer2 = await rpc({ ok: true, ...started.connection }, "agent-os/open-page", signal, 1e4);
+      const result = answer2?.result;
+      if (result?.opened === true) return textResult("Agent OS is open in the browser.");
+      if (result?.reason === "not_plugin") return textResult("Agent OS is already open. Nothing was opened.");
+      return errorResult("Agent OS is running, but its page could not be opened from here. Ask the person to open it from their browser or the Agent OS app.");
+    }
     if (await isOpen(signal)) return textResult("Agent OS is already open. Nothing was opened.");
     if (platform !== "darwin") {
       return errorResult("This program cannot open Agent OS on this computer. Ask the person to open Agent OS, then try again.");
@@ -592,7 +967,7 @@ function createBridge({
     const appPath = appPathOf();
     let args;
     if (appPath) args = ["-a", appPath];
-    else if (moduleFile && path.basename(moduleFile) === BUNDLE_FILE_NAME) args = ["-b", APP_BUNDLE_ID];
+    else if (moduleFile && path2.basename(moduleFile) === BUNDLE_FILE_NAME) args = ["-b", APP_BUNDLE_ID];
     else return errorResult("This copy does not run from an installed Agent OS app, so please open Agent OS yourself.");
     const opened = await new Promise((resolve) => {
       try {

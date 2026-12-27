@@ -83,6 +83,11 @@ const activeJobs = new Map(); // id -> { job, controller }
 let runningJobId = null;
 let persistHookForTest = null; // see setPersistHookForTest
 
+// Is a Setup job running (or being started) right now? The plug-in's server ends by itself only when none is.
+export function isSetupJobRunning() {
+  return runningJobId !== null;
+}
+
 function jobError(code, message) {
   const error = new Error(message);
   error.code = code;

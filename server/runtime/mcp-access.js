@@ -38,12 +38,19 @@ async function readConfig() {
     keyHash,
     keyCreatedAt: keyHash && typeof config.keyCreatedAt === "string" ? config.keyCreatedAt : null,
     localConnect: config.localConnect === true,
+    // true once the person (or the plug-in on a new computer) has decided; a server the plug-in starts never overrules it.
+    localConnectChosen: config.localConnectChosen === true,
     allowStart: keyHash || config.localConnect === true ? config.allowStart === true : false
   };
 }
 
 async function save(config) {
   await writeJson(configPath(), { ...config, updatedAt: new Date().toISOString() });
+}
+
+export async function localConnectIsUndecided() {
+  const raw = await readJson(configPath(), null);
+  return !raw || typeof raw !== "object" || Object.keys(raw).length === 0;
 }
 
 function publicStatus(config) {
@@ -110,7 +117,7 @@ export function setMcpLocalConnect(on) {
   }
   return inTurn(async () => {
     const config = await readConfig();
-    const next = { ...config, localConnect: on, allowStart: (on || config.keyHash !== null) && config.allowStart };
+    const next = { ...config, localConnect: on, localConnectChosen: true, allowStart: (on || config.keyHash !== null) && config.allowStart };
     await save(next);
     return publicStatus(next);
   });
@@ -134,4 +141,12 @@ export async function verifyMcpKey(presented) {
   const isKey = sameHash(keyHash ? Buffer.from(keyHash, "hex") : null, given);
   const isLocal = sameHash(localKeyHash, given);
   return isKey || (localConnect && isLocal);
+}
+
+// Is this the key of the local connection file (and the switch on)? Only that key may ask the server about itself
+// ("ping" with who started it, and "open the page"). The key of "Another app with a key" may not.
+export async function isLocalKey(presented) {
+  if (typeof presented !== "string" || presented.length < MIN_PRESENTED || presented.length > MAX_PRESENTED) return false;
+  const { localConnect } = await readConfig();
+  return localConnect && sameHash(localKeyHash, sha256(presented));
 }

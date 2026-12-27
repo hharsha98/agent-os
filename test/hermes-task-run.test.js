@@ -1060,7 +1060,7 @@ test("taskPrompt: the task exactly, between two lines, then the rules for the ac
   assert.match(taskPrompt({ task, access: "web" }), /give|Give the address of every page you used/);
   const computer = taskPrompt({ task, access: "computer", apps: [CALC, { name: "Notes", path: "/n.app" }] });
   assert.match(computer, /These apps were opened for you: Calculator, Notes\./);
-  assert.match(computer, /Your first call must be computer_use with action "capture" and app "Calculator"\./);
+  assert.match(computer, /Your first call must be computer_use with exactly these arguments: \{"action":"capture","app":"Calculator"\}\./);
   assert.match(computer, /never use shot\(\) before that first capture/);
   assert.match(computer, /call list_apps: macOS may show the app under a translated name\./);
   assert.match(computer, /quit only the apps that were opened for you/);

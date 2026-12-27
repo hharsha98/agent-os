@@ -521,7 +521,8 @@ export function taskPrompt({ task, access, apps = [] } = {}) {
     const first = names[0] || "the app";
     lines.push(
       `These apps were opened for you: ${names.join(", ") || "none"}. Work only in them.`,
-      `Your first call must be computer_use with action "capture" and app "${first}". Never capture the screen, the desktop or another app, and never use shot() before that first capture: Agent OS stops you if you look at or act in another app. If you lose the window, capture with app "${first}" again.`,
+      // As exact arguments: Hermes's tool leads with "program", and it once wrote capture('Calculator') as program code and gave up.
+      `Your first call must be computer_use with exactly these arguments: ${JSON.stringify({ action: "capture", app: first })}. "capture" is an action of its own, never code inside action "program". If a call answers that it needs a captured window, make this capture call. Never capture the screen, the desktop or another app, and never use shot() before that first capture: Agent OS stops you if you look at or act in another app. If you lose the window, capture with app "${first}" again.`,
       "If capture finds no window with that name, call list_apps: macOS may show the app under a translated name.",
       "Read results from the window; do not work them out yourself.",
       "When done, quit only the apps that were opened for you if the task asks for it or they hold nothing unsaved."

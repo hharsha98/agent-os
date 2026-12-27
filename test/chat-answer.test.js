@@ -290,6 +290,26 @@ test("a held yes: Allow lets it land at once, No ends it, and so does an answer 
   });
 });
 
+test("while Allow is being written down the key is waiting or allowed, never unknown", async () => {
+  await withChat(async ({ chat }) => {
+    for (let round = 0; round < 5; round += 1) {
+      const { key, code } = chat.pair();
+      const seen = new Set();
+      let done = false;
+      const allowing = chat.allow(code).then((result) => ((done = true), result));
+      const looks = [];
+      while (!done) {
+        looks.push(chat.checkKey(key).then((verdict) => seen.add(verdict)));
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      assert.equal((await allowing).ok, true);
+      await Promise.all(looks);
+      assert.equal(seen.has("unknown"), false, `round ${round}: ${[...seen]}`);
+      assert.equal(await chat.checkKey(key), "allowed");
+    }
+  });
+});
+
 test("a chat that goes away while its yes is held starts nothing, even when Allow comes later", async () => {
   await withChat(async ({ s, base, mcpKey, chatCall, windowHeaders }) => {
     const { task } = await s.manager.ask(ASK);

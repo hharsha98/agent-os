@@ -151,13 +151,17 @@ export function createChatAnswer({ now = Date.now } = {}) {
   async function checkKey(presented) {
     if (typeof presented !== "string" || presented.length < MIN_PRESENTED || presented.length > MAX_PRESENTED) return "unknown";
     const given = sha256(presented);
-    let found = false;
-    for (const entry of await readKeys()) {
-      if (sameHash(Buffer.from(entry.hash, "hex"), given)) found = true;
-    }
-    if (found) return "allowed";
-    const waiting = pendingNow();
-    return waiting && sameHash(waiting.hash, given) ? "waiting" : "unknown";
+    // In turn with the writes: while Allow is being saved the key is no longer pending and not yet in the file, and a held
+    // Yes that looked right then would hear "unknown" and give up.
+    return inTurn(async () => {
+      let found = false;
+      for (const entry of await readKeys()) {
+        if (sameHash(Buffer.from(entry.hash, "hex"), given)) found = true;
+      }
+      if (found) return "allowed";
+      const waiting = pendingNow();
+      return waiting && sameHash(waiting.hash, given) ? "waiting" : "unknown";
+    });
   }
 
   // The chat says that it shows this question now (so the plug-in's own server need not open the page for it), or that it

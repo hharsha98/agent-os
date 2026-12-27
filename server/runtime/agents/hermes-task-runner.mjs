@@ -451,6 +451,7 @@ export function startTask(job, io, deps = {}) {
   const env = deps.env || process.env;
   const openApp = deps.openApp || defaultOpenApp;
   const settleMs = deps.settleMs ?? OPEN_APP_SETTLE_MS;
+  const createWait = deps.createTimeoutMs ? { timeoutMs: deps.createTimeoutMs } : {}; // tests only; otherwise the usual wait
   const access = job.access;
   const apps = Array.isArray(job.apps) ? job.apps : [];
   const state = { target: null, calls: new Map(), anonymous: 0, windows: [], places: null };
@@ -735,7 +736,12 @@ export function startTask(job, io, deps = {}) {
       cwd: job.cwd
     };
     if (parameters.includes("run_budget") && Number(job.budgetSeconds) > 0) createParams.run_budget = Number(job.budgetSeconds);
-    const created = await gateway.rpc("session.create", createParams);
+    // Right after Hermes has started on a busy computer, the first session can take longer than one wait. It is asked for once
+    // more with the same request_id: Hermes answers that with the same session, never a second one. No task text has been sent.
+    const created = await gateway.rpc("session.create", createParams, createWait).catch((error) => {
+      if (!error?.timedOut || stopping) throw error;
+      return gateway.rpc("session.create", createParams, createWait);
+    });
     sessionId = created?.stored_session_id;
     if (!sessionId) throw new Error("Hermes did not start a session.");
     if (Number.isFinite(created?.execution_generation)) generation = created.execution_generation;

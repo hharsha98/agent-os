@@ -732,6 +732,62 @@ test("stop while session.create is in flight: the task text is never sent", asyn
   }
 });
 
+test("a session.create without an answer is asked for once more, with the same request number, before any task text", async () => {
+  let asked = 0;
+  const r = await launch({
+    script: { createSilent: () => (asked += 1) === 1, onSubmit: ({ emit }) => complete(emit) },
+    deps: { createTimeoutMs: 200 }
+  });
+  try {
+    assert.equal(await r.exited, 0, r.errors()[0]);
+    const creates = r.gateway.callsOf("session.create");
+    assert.equal(creates.length, 2);
+    assert.deepEqual(creates[1].params, creates[0].params);
+    assert.equal(r.gateway.callsOf("prompt.submit").length, 1);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("session.create: two waits without an answer fail in plain words; a stop in between asks no second time", async () => {
+  const silent = await launch({ script: { createSilent: () => true }, deps: { createTimeoutMs: 200 } });
+  try {
+    assert.equal(await silent.exited, 1);
+    assert.equal(silent.gateway.callsOf("session.create").length, 2);
+    assert.equal(silent.gateway.callsOf("prompt.submit").length, 0);
+    assert.match(silent.errors()[0], /did not answer session\.create in time/);
+  } finally {
+    await silent.cleanup();
+  }
+  const stopped = await launch({ script: { createSilent: () => true }, deps: { createTimeoutMs: 600 } });
+  try {
+    await waitFor(() => stopped.gateway.callsOf("session.create").length);
+    stopped.controller.requestStop();
+    assert.equal(await stopped.exited, 130);
+    assert.equal(stopped.gateway.callsOf("session.create").length, 1);
+    assert.equal(stopped.gateway.callsOf("prompt.submit").length, 0);
+  } finally {
+    await stopped.cleanup();
+  }
+});
+
+test("each kind of task runs while nine MCP servers are connected to the gateway", async () => {
+  const mcp_servers = Array.from({ length: 9 }, (_, i) => ({ name: `server-${i + 1}`, status: "connected", connected: true, tools: 12 }));
+  const tools = { talk: { other: ["tool_search", "tool_describe", "tool_call"] }, web: { web: ["web_extract", "web_search"] }, computer: { computer_use: ["computer_use"] } };
+  for (const access of Object.keys(tools)) {
+    const r = await launch({
+      access,
+      apps: access === "computer" ? [CALC] : [],
+      script: { info: () => ({ tools: tools[access], mcp_servers, yolo: false, approval_mode: "manual" }), onSubmit: ({ emit }) => complete(emit) }
+    });
+    try {
+      assert.equal(await r.exited, 0, `${access}: ${r.errors()[0]}`);
+    } finally {
+      await r.cleanup();
+    }
+  }
+});
+
 test("stop while prompt.submit is in flight: the work is interrupted afterwards", async () => {
   const r = await launch({ script: { submitDelayMs: 300 } });
   try {

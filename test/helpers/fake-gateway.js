@@ -116,6 +116,7 @@ export async function startFakeGateway(script = {}) {
           return reply({ session_create: { parameters: script.describeParams || ["toolsets", "ignore_rules", "cwd", "title", "run_budget"] } });
         case "session.create": {
           if (script.createDelayMs) await sleep(script.createDelayMs);
+          if (script.createSilent?.()) return undefined;
           state.toolset = params.toolsets?.[0] || "todo";
           const info = script.info
             ? script.info(state.toolset)

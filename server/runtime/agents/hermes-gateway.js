@@ -190,7 +190,7 @@ export async function connectGateway({ hermesPath, env, start = false, timeoutMs
         const id = nextId++;
         const timer = setTimeout(() => {
           pending.delete(id);
-          reject(plainError(`The Hermes gateway did not answer ${method} in time.`));
+          reject(plainError(`The Hermes gateway did not answer ${method} in time.`, { timedOut: true }));
         }, rpcTimeout);
         pending.set(id, { resolve, reject, timer });
         try {

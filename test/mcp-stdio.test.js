@@ -40,7 +40,7 @@ const posixSkip = { skip: isWindows ? "POSIX file modes and shell scripts" : fal
 const macSkip = { skip: process.platform === "darwin" ? false : "the app is opened on macOS only" };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const NAME = localConnectName(process.platform);
-const NOT_OPEN = "Agent OS is not open, so nothing was started. Call open_agent_os to open it, or ask the person to open it.";
+const NOT_OPEN = "Agent OS is not open, so nothing was started. Tell the person, and offer to open it with open_agent_os. Open it only if they agree.";
 const NOT_OPEN_MISSING = `${NOT_OPEN} If it is open, turn on "${NAME}" under Safety, Connected apps.`;
 
 // ---- a home, an app and a stand-in for the task manager -------------------------------------------------------------

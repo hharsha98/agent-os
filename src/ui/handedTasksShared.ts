@@ -315,7 +315,7 @@ export function resultView(task: TaskView): ResultView {
     return { tone: "ok", text: `Done. The answer went back to ${askerName(task)}.`, canShowAnswer: true };
   }
   // The server's note is written for the other app ("The person said No"); here the person reads it.
-  const note = task.state === "declined" ? "" : task.note;
+  const note = task.state === "declined" ? "" : task.note?.replace(/^The person pressed Stop in the Agent OS window\./, "You pressed Stop.");
   const tone = task.state === "declined" || task.state === "expired" || task.state === "cancelled" || task.state === "stopped" ? "neutral" : "warn";
   return { tone, text: note || ENDED_FALLBACK[task.state] || "The task ended.", canShowAnswer: Boolean(task.answer) };
 }

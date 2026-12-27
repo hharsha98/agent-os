@@ -111,6 +111,8 @@ test("result wording", () => {
   assert.equal(h.resultView(task({ state: "failed", note: "It ran into a problem." })).text, "It ran into a problem.");
   assert.equal(h.resultView(task({ state: "timed_out" })).canShowAnswer, false);
   const no = h.resultView(task({ state: "declined", note: "The person said No. Nothing was started." }));
+  const halted = h.resultView(task({ state: "stopped", note: "The person pressed Stop in the Agent OS window. The helper was stopped before it finished." }));
+  assert.equal(halted.text, "You pressed Stop. The helper was stopped before it finished.");
   assert.equal(no.text, "You said No. Nothing was started.", "the note is written for the other app, not for this window");
   assert.equal(h.toolsText({ toolsUsed: [{ name: "web_search", count: 3 }] }), "web_search ×3");
   assert.equal(h.toolsText({ toolsUsed: [] }), "No tools were used.");

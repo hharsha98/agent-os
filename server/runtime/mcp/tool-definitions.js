@@ -193,7 +193,7 @@ export const OPEN_AGENT_OS_TOOL = {
   name: "open_agent_os",
   title: "Open Agent OS",
   description:
-    "Open the Agent OS app on this computer and wait until it answers. Use it only when another Agent OS tool says Agent OS is not open. " +
+    "Open the Agent OS app on this computer and wait until it answers. Use it only when another Agent OS tool says Agent OS is not open and the person agreed to open it. " +
     "It starts no task and no run. If Agent OS is already open it says so and does nothing.",
   inputSchema: NO_INPUT,
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }

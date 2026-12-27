@@ -307,7 +307,7 @@ const NEXT = {
   expired: "Nobody answered in time and nothing was started. Ask the person if they still want it before you call give_task again.",
   cancelled: "The question was withdrawn and nothing was started.",
   failed: "Tell the person it failed and what the note says. Do not say the task is done.",
-  stopped: "Tell the person the helper was stopped. Do not say the task is done.",
+  stopped: "Tell the person the helper was stopped. Do not say the task is done, and do not start it again unless they ask.",
   timed_out: "Tell the person the helper ran out of time. Do not say the task is done.",
   interrupted: "Tell the person Agent OS was closed while the helper worked. Do not say the task is done."
 };

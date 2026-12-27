@@ -116,7 +116,15 @@ test("No and Stop work with the launch token too; bad bodies and ids are refused
       let res = await call("POST", `/api/tasks/${a.id}/answer`, { body: { answer: "no", fingerprint: a.fingerprint }, headers: token });
       assert.equal(res.status, 200);
       assert.equal(res.body.task.state, "declined");
+      const realStop = s.manager.stop;
+      let stopOptions = null;
+      s.manager.stop = (id, options) => {
+        stopOptions = options;
+        return realStop(id, options);
+      };
       res = await call("POST", `/api/tasks/${b.id}/stop`, { headers: token });
+      s.manager.stop = realStop;
+      assert.deepEqual(stopOptions, { byPerson: true }, "the window's Stop counts as the person's");
       assert.equal(res.status, 200);
       assert.equal(res.body.task.state, "cancelled");
       res = await call("POST", `/api/tasks/${a.id}/answer`, { body: { answer: "no", fingerprint: a.fingerprint } });

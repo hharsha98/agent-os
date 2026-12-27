@@ -513,6 +513,12 @@ test("stop: a waiting question is withdrawn, a working task is stopped, a finish
   assert.equal(again.state, "stopped");
   assert.equal(s.runManager.stopped.length, 1);
   assert.equal(await s.manager.stop("task_doesnotexist1"), null);
+  // The asking app is told who stopped it: the person's own button, or a call from an app.
+  assert.doesNotMatch(stopped.note, /The person pressed Stop/);
+  const mine = (await s.manager.ask({ ...ASK, task: "work again" })).task;
+  await yes(s, mine);
+  const byPerson = await s.manager.stop(mine.id, { byPerson: true });
+  assert.match(byPerson.note, /^The person pressed Stop in the Agent OS window\. The helper was stopped/);
 });
 
 test("waitForChange: returns at once on a change, after the seconds otherwise, and when aborted", async () => {

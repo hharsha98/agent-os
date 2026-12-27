@@ -204,7 +204,7 @@ export function postToApp({ port, key, body, extraHeaders = {}, signal, timeoutM
 
 // ---- the sentences a model reads ----------------------------------------------------------------------------------
 
-const NOT_OPEN = "Agent OS is not open, so nothing was started. Call open_agent_os to open it, or ask the person to open it.";
+const NOT_OPEN = "Agent OS is not open, so nothing was started. Tell the person, and offer to open it with open_agent_os. Open it only if they agree.";
 
 export function notOpenText(connection, platform) {
   const name = localConnectName(platform);

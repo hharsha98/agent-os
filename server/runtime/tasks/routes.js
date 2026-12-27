@@ -62,7 +62,7 @@ export function createTasksRouter({ manager, isWindow } = {}) {
         res.status(404).json({ error: "not_found" });
         return;
       }
-      const task = await tasks().stop(req.params.id);
+      const task = await tasks().stop(req.params.id, { byPerson: true });
       if (!task) {
         res.status(404).json({ error: "not_found" });
         return;

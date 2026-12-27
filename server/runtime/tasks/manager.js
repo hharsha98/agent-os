@@ -51,6 +51,7 @@ export const NOTES = {
   declined: "The person said No. Nothing was started.",
   expired: "Nobody answered within 10 minutes. Nothing was started.",
   cancelled: "Withdrawn before anyone answered.",
+  personStopped: "The person pressed Stop in the Agent OS window.",
   notChecked: "Agent OS did not check this answer itself.",
   noWeb: "The helper did not open any web page, so the answer comes from memory.",
   noScreen: "The helper did not use the screen, so nothing was read from an app.",
@@ -126,7 +127,7 @@ const WEB_TOOL = /web|browse|search|fetch|crawl|scrape|http|url/i;
 const COMPUTER_TOOL = /computer/i;
 
 // The one honest sentence or two about how a task ended. From the event log, never from the helper's own word.
-export function resultNote({ state, access, toolsUsed = [], unconfirmed = false }) {
+export function resultNote({ state, access, toolsUsed = [], unconfirmed = false, stoppedByPerson = false }) {
   const parts = [];
   if (state === "done") {
     parts.push(NOTES.notChecked);
@@ -135,6 +136,7 @@ export function resultNote({ state, access, toolsUsed = [], unconfirmed = false 
   } else if (state === "failed") {
     parts.push("The helper did not finish, so there is no answer to rely on.");
   } else if (state === "stopped") {
+    if (stoppedByPerson) parts.push(NOTES.personStopped);
     parts.push("The helper was stopped before it finished. Whatever it did before that may still be there.");
   } else if (state === "timed_out") {
     parts.push("The helper ran out of time and was stopped. Whatever it did before that may still be there.");
@@ -598,7 +600,7 @@ export function createTaskManager(deps = {}) {
     }
     if (live.controlLost) return finish("stopped", NOTES.controlLost);
     const state = ["stopped", "timed_out", "interrupted"].includes(status) ? status : "failed";
-    const note = resultNote({ state, access: record.access, toolsUsed, unconfirmed });
+    const note = resultNote({ state, access: record.access, toolsUsed, unconfirmed, stoppedByPerson: live.stoppedByPerson });
     // Why it failed (for example: it looked at another app, so Agent OS stopped it) comes first.
     const why = state === "failed" ? oneLine([...events].reverse().find((event) => event?.type === "error")?.text, 300) : "";
     return finish(state, why ? `${why} ${note}` : note);
@@ -606,7 +608,8 @@ export function createTaskManager(deps = {}) {
 
   // ---- stopping, waiting, starting up -------------------------------------------------------
 
-  async function stop(id) {
+  // `byPerson` is true only for the Stop button in the Agent OS window, so the asking app can be told who stopped it.
+  async function stop(id, { byPerson = false } = {}) {
     const record = await getRecord(id);
     if (!record) return null;
     expireIfDue(record);
@@ -614,14 +617,14 @@ export function createTaskManager(deps = {}) {
       await update(record, { state: "cancelled", endedAt: iso(), note: NOTES.cancelled });
     } else if (record.state === "working") {
       const live = liveOf(record.id);
-      live.stoppedByPerson = true;
+      live.stoppedByPerson = byPerson;
       if (record.runId) await runs().stopRun(record.runId).catch(() => {});
       else live.stopRequested = true;
       let timer;
       await Promise.race([live.ended, new Promise((resolve) => (timer = setTimeout(resolve, stopWaitMs)))]);
       clearTimeout(timer);
       if (record.state === "working") {
-        await update(record, { state: "stopped", endedAt: iso(), note: resultNote({ state: "stopped", access: record.access }) });
+        await update(record, { state: "stopped", endedAt: iso(), note: resultNote({ state: "stopped", access: record.access, stoppedByPerson: byPerson }) });
       }
     }
     return toView(record);

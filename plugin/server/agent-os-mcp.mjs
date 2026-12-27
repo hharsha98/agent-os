@@ -321,7 +321,7 @@ function localConnectName(platform = process.platform) {
 var OPEN_AGENT_OS_TOOL = {
   name: "open_agent_os",
   title: "Open Agent OS",
-  description: "Open the Agent OS app on this computer and wait until it answers. Use it only when another Agent OS tool says Agent OS is not open. It starts no task and no run. If Agent OS is already open it says so and does nothing.",
+  description: "Open the Agent OS app on this computer and wait until it answers. Use it only when another Agent OS tool says Agent OS is not open and the person agreed to open it. It starts no task and no run. If Agent OS is already open it says so and does nothing.",
   inputSchema: NO_INPUT,
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
 };
@@ -468,7 +468,7 @@ function postToApp({ port, key, body, extraHeaders = {}, signal, timeoutMs = CAL
     request.end(payload);
   });
 }
-var NOT_OPEN = "Agent OS is not open, so nothing was started. Call open_agent_os to open it, or ask the person to open it.";
+var NOT_OPEN = "Agent OS is not open, so nothing was started. Tell the person, and offer to open it with open_agent_os. Open it only if they agree.";
 function notOpenText(connection, platform) {
   const name = localConnectName(platform);
   if (connection?.reason === "missing") return `${NOT_OPEN} If it is open, turn on "${name}" under Safety, Connected apps.`;

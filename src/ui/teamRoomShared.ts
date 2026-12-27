@@ -23,6 +23,18 @@ export function agentMaker(agentId: string | undefined) {
   return (agentId && TEAM_AGENT_MAKER[agentId]) || "";
 }
 
+// A Team Room needs both agents. A sentence when the list says one of them (or both) is known not to be
+// installed; null when both are installed or we don't know yet (list loading, failed, or agent not listed).
+export function teamRoomBlock(agents: Array<{ id: string; detected: { installed: boolean } }> | null): string | null {
+  const missing = (["hermes", "openclaw"] as const).filter((id) => {
+    const found = agents?.find((agent) => agent.id === id);
+    return found !== undefined && !found.detected.installed;
+  });
+  if (missing.length === 0) return null;
+  const names = missing.map((id) => agentLabel(id)).join(" and ");
+  return `A Team Room needs both Hermes Agent and OpenClaw. ${names} ${missing.length === 1 ? "isn't" : "aren't"} installed.`;
+}
+
 export function plural(count: number, one: string, many?: string) {
   return `${count} ${count === 1 ? one : many || `${one}s`}`;
 }

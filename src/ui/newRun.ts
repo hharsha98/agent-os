@@ -115,6 +115,29 @@ export function pickAgent(agents: Array<{ id: string; detected: { installed: boo
   return installed || order[0];
 }
 
+// true only when the agent list has loaded AND says this agent is not installed. While the list is still
+// loading or failed (null), or does not mention the agent, we don't know, so the answer is false.
+export function isKnownMissing(agents: Array<{ id: string; detected: { installed: boolean } }> | null, id: string): boolean {
+  const found = agents?.find((agent) => agent.id === id);
+  return found !== undefined && !found.detected.installed;
+}
+
+// `order` with the agents known to be missing moved to the end; the order inside both groups stays.
+export function orderInstalledFirst(agents: Array<{ id: string; detected: { installed: boolean } }> | null, order: string[]): string[] {
+  return [...order.filter((id) => !isKnownMissing(agents, id)), ...order.filter((id) => isKnownMissing(agents, id))];
+}
+
+// The workflow builder's two runtimes. When the open workflow is set to one that is known to be missing, the
+// native Run button stays off and this sentence says what to do; null when nothing is in the way.
+const WORKFLOW_RUNTIME_LABEL: Record<string, string> = { hermes: "Hermes", openclaw: "OpenClaw" };
+export function workflowRuntimeBlock(agents: Array<{ id: string; detected: { installed: boolean } }> | null, runtime: string | undefined): string | null {
+  if (!runtime || !WORKFLOW_RUNTIME_LABEL[runtime] || !isKnownMissing(agents, runtime)) return null;
+  const name = WORKFLOW_RUNTIME_LABEL[runtime];
+  const other = runtime === "hermes" ? "openclaw" : "hermes";
+  if (isKnownMissing(agents, other)) return `${name} isn't installed. Install it in Setup.`;
+  return `${name} isn't installed. Choose ${WORKFLOW_RUNTIME_LABEL[other]}, or install ${name} in Setup.`;
+}
+
 // Real folders inside the Workspace (first two levels), for the Folder field's suggestions.
 export function folderSuggestions(files: Array<{ root: string; relativePath: string }>): string[] {
   const found = new Set<string>();

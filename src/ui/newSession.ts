@@ -2,6 +2,10 @@
 // anything is sent, and the words for what the server may answer. No React and only `import type` (decision
 // P14), so `node --test` loads it straight from src/ (test/sessions-page-logic.test.js).
 import type { ExecutionGateStatus, FolderCheck } from "../types";
+// The path carries its .ts extension so Node can load this file straight from src/ in a test; tsconfig does
+// not allow the extension, so TypeScript's one complaint (TS5097) is silenced on this line (same as homeShared.ts).
+// @ts-expect-error TS5097
+import { isKnownMissing } from "./newRun.ts";
 
 export const NEW_SESSION_EVENT = "aos-new-session";
 export interface NewSessionRequest {
@@ -22,6 +26,18 @@ export function pickSessionAgent(agents: Array<{ id: string; detected: { install
   if (wanted && SESSION_AGENT_ORDER.includes(wanted)) return wanted;
   const installed = agents ? SESSION_AGENT_ORDER.find((id) => agents.some((agent) => agent.id === id && agent.detected.installed)) : undefined;
   return installed || SESSION_AGENT_ORDER[0];
+}
+
+// The chip the arrow keys move to: one step (1 or -1) along SESSION_AGENT_ORDER, wrapping round and skipping
+// agents known to be missing (`isKnownMissing` in newRun.ts). Stays on `current` when no other chip can be picked.
+export function nextSessionAgent(agents: Array<{ id: string; detected: { installed: boolean } }> | null, current: string, step: 1 | -1): string {
+  const size = SESSION_AGENT_ORDER.length;
+  const start = SESSION_AGENT_ORDER.indexOf(current);
+  for (let i = 1; i < size; i += 1) {
+    const id = SESSION_AGENT_ORDER[(start + step * i + size * i) % size];
+    if (!isKnownMissing(agents, id)) return id;
+  }
+  return current;
 }
 
 // Decision Q15, verbatim.

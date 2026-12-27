@@ -2,7 +2,7 @@ import { Loader2, MessageSquare, RefreshCcw, ShieldCheck, Terminal } from "lucid
 import { useEffect, useState } from "react";
 import { getExecutionGateStatus, getLocalAgentDashboard, getProductStatus, runLiveMission } from "../api";
 import { DEMO_BADGE } from "../demo";
-import { chatLabel, statusTone, type LocalAgentDashboard, type LocalAgentRecord, type ProductStatus } from "../localAgents";
+import { chatLabel, missionBlock, statusTone, type LocalAgentDashboard, type LocalAgentRecord, type ProductStatus } from "../localAgents";
 import { navigateTo } from "../nav";
 import type { ExecutionGateStatus } from "../types";
 import { HonestNote, PageFrame } from "./PageFrame";
@@ -48,6 +48,7 @@ export default function MissionControlPage() {
   }, []);
 
   const agents = dashboard?.agents || [];
+  const blocked = product?.demoPublic ? null : missionBlock(agents);
 
   return (
     <PageFrame
@@ -136,7 +137,7 @@ export default function MissionControlPage() {
         {product?.demoPublic ? null : (
           <button
             className="aos-secondary"
-            disabled={busy}
+            disabled={busy || blocked !== null}
             onClick={() => {
               setBusy(true);
               setMissionNote("");
@@ -161,6 +162,7 @@ export default function MissionControlPage() {
         <button className="aos-secondary" onClick={() => navigateTo("workspace")}>Open Workspace sandbox</button>
         <button className="aos-secondary" onClick={() => navigateTo("machine")}>Machine Control checklist</button>
       </div>
+      {blocked ? <p className="aos-honest-note">{blocked}</p> : null}
       {missionNote ? <p className="aos-honest-note">{missionNote}</p> : null}
     </PageFrame>
   );

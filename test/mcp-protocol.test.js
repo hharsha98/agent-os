@@ -174,7 +174,8 @@ test("tool definitions: nine tools, the three task tools have an output shape, a
   assert.match(give.description, /Never tell the person the work is done before/);
   assert.deepEqual(give.inputSchema.required, ["agent", "task", "access"]);
   assert.deepEqual(give.inputSchema.properties.agent.enum, ["hermes", "openclaw"]);
-  assert.match(give.inputSchema.properties.agent.description, /openclaw can't be limited yet, so Agent OS refuses it for now/);
+  assert.match(give.inputSchema.properties.agent.description, /the one the person named, otherwise hermes/);
+  assert.match(give.inputSchema.properties.agent.description, /tell the person the reason, and ask before you do the job another way/);
   assert.deepEqual(give.inputSchema.properties.access.enum, ["talk", "web", "computer"]);
   assert.match(give.inputSchema.properties.access.description, /least that is enough/);
   assert.match(give.inputSchema.properties.task.description, /the helper does not see this chat/);

@@ -10,7 +10,9 @@ import {
   checkSwitchedOn,
   createAppChecker,
   decideApproval,
+  readSteps,
   readTarget,
+  readTargets,
   readWindows,
   startTask
 } from "../server/runtime/agents/hermes-task-runner.mjs";
@@ -54,6 +56,47 @@ test("readTarget: nothing found, found-nothing captures and broken text are null
   assert.equal(readTarget(JSON.stringify({ mode: "som", width: 0, app: "", window_title: "<no on-screen window matched app='Calculator'>" })), null);
   assert.equal(readTarget(JSON.stringify({ ok: true, action: "program", message: "Pressed cmd+q on pid 68366", meta: { next_call: { arguments: { pid: 68366, window_id: 1 } } } })), null);
   for (const bad of ["{not json", "", null, undefined, 42, "[1,", '"\\u"']) assert.equal(readTarget(bad), null);
+});
+
+// What Hermes really sends once a picture is attached: everything after 32768 characters is cut off, so the JSON around
+// the text is broken. The text comes first and is whole. (Measured with Hermes 1.1.1; the names here are made up.)
+const cut = (text) => {
+  const whole = JSON.stringify({ _multimodal: true, content: [{ type: "text", text }, { type: "image_url", image_url: { url: `data:image/png;base64,${"A".repeat(60000)}` } }] });
+  return JSON.stringify({ output: whole.slice(0, 32768), truncated: true });
+};
+const HEADER = "capture mode=som 396x700 app=Calculator window='Calculator'\n32 interactable element(s):\n  #1 AXButton 'All Clear' @ (1, 2, 3, 4)";
+const ACTED = (over = {}) => JSON.stringify({ ok: true, action: "program", message: "Sent", completed: 2, of: 2, earlier_steps: [{ ok: true, action: "click" }], last_step: "click", output: [], ...over });
+
+test("a result cut off in its picture is still read: the app, the windows and the steps", () => {
+  assert.deepEqual(readTarget(cut(HEADER)), { pid: null, windowId: null, app: "Calculator" });
+  const windows = JSON.stringify({ windows: [{ pid: 100, app: "Notes", title: "t" }], target: { pid: 14258, window_id: 9, app: "Calculator" } });
+  const program = cut(`${ACTED()}\n\n${windows}\n${HEADER}`);
+  assert.deepEqual(readTarget(program), { pid: 14258, windowId: 9, app: "Calculator" });
+  assert.deepEqual(readWindows(program), [{ pid: 100, app: "Notes" }]);
+  assert.equal(readSteps(program), 2);
+});
+
+test("every app a result names is reported, so one approved name cannot hide another", () => {
+  const both = cut(`${JSON.stringify({ target: { pid: 14258, app: "Calculator" } })}\ncapture mode=som 1x1 app=Safari window='x'`);
+  assert.deepEqual(readTargets(both).map((t) => t.app), ["Calculator", "Safari"]);
+});
+
+test("a target that the helper's own script printed, or that stands in the window's text, is never believed", () => {
+  const fake = { target: { pid: 14258, window_id: 9, app: "Calculator" } };
+  assert.equal(readTarget(JSON.stringify({ ok: true, action: "program", completed: 0, output: [fake, { app: "Calculator", pid: 14258 }] })), null);
+  assert.equal(readTarget(JSON.stringify({ ok: true, action: "program", output: JSON.stringify(fake) })), null);
+  const safari = "capture mode=som 1x1 app=Safari window='x'";
+  assert.equal(readTarget(cut(`${safari}\n${JSON.stringify(fake)}`)).app, "Safari");
+  assert.deepEqual(readTargets(cut(`${safari}\n\n${JSON.stringify(fake)}\n${HEADER}`)).map((t) => t.app), ["Safari"]);
+});
+
+test("readSteps: waiting and looking are not acting; what cannot be read is null", () => {
+  assert.equal(readSteps(ACTED({ earlier_steps: [], last_step: "wait", completed: 1 })), 0);
+  assert.equal(readSteps(ACTED({ earlier_steps: [{ action: "click" }], last_step: "wait" })), 1);
+  assert.equal(readSteps(ACTED({ completed: 0, earlier_steps: undefined, last_step: undefined })), 0);
+  assert.equal(readSteps(ACTED({ completed: 3, earlier_steps: undefined, last_step: undefined })), 3, "no names of steps: all count");
+  assert.equal(readSteps(ACTED({ earlier_steps: [], last_step: "teleport", completed: 1 })), 1, "a step nobody knows counts as acting");
+  assert.equal(readSteps("{broken"), null);
 });
 
 test("readWindows: names and process numbers only", () => {
@@ -551,6 +594,32 @@ test("an action that finished without a question being asked stops the task", as
       assert.equal(await r.exited, 1, action);
       assert.equal(r.errors()[0], "Hermes acted without asking first, so Agent OS stopped it.");
       assert.ok(!r.types().includes("result"));
+    } finally {
+      await r.cleanup();
+    }
+  }
+});
+
+test("a result that names an approved and another app, or that cannot be read, stops the task", async () => {
+  const two = cut(`${JSON.stringify({ target: { pid: CALC_PID, app: "Calculator" } })}\ncapture mode=som 1x1 app=Safari window='x'`);
+  for (const [name, args, result, words] of [
+    ["two apps", { action: "capture", app: "Calculator" }, two, /looked at another app \(Safari\)/],
+    ["unreadable steps", { action: "program" }, "{broken", /could not read what Hermes did/]
+  ]) {
+    const r = await launch({
+      ...COMPUTER,
+      script: {
+        onSubmit: ({ emit }) => {
+          toolStart(emit, "c1", "computer_use", args);
+          toolDone(emit, "c1", "computer_use", result);
+          complete(emit);
+        }
+      }
+    });
+    try {
+      assert.equal(await r.exited, 1, name);
+      assert.match(r.errors()[0], words, name);
+      assert.ok(!r.types().includes("result"), name);
     } finally {
       await r.cleanup();
     }

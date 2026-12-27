@@ -92,82 +92,122 @@ export function appNameApproved(apps, name) {
 }
 
 // ---- reading what a computer_use result says it acted on --------------------------------------------------------
+//
+// Only facts Hermes itself wrote are read, from exactly the places where it writes them (measured with 1.1.1):
+//   - a result without a picture is one JSON object;
+//   - a result with a picture is {"output": "<JSON of {_multimodal, content: [text, picture]}>", "truncated": true}, cut
+//     off after 32768 characters. The picture is what gets cut; the text comes first and is whole. That text holds one
+//     JSON object per line (what was done, the list of windows), then "capture mode=som 396x700 app=<Name> window='…'",
+//     then the text of the window.
+// Never read: what follows the capture line (anybody may have written the text of a window), and the "output" of a
+// program (what the helper's own script printed). A helper that was talked into it could write a false target there.
 
-function targetFrom(object) {
-  if (!object || typeof object !== "object") return null;
-  const pick = (source) => {
-    if (!source || typeof source !== "object" || typeof source.app !== "string" || !source.app) return null;
-    const pid = Number(source.pid);
-    return {
-      pid: Number.isInteger(pid) && pid > 0 ? pid : null,
-      windowId: source.window_id ?? source.windowId ?? null,
-      app: source.app
-    };
-  };
-  // The "target" object wins: the long "windows" list next to it names every window, not the one acted on.
-  return pick(object.target) || (typeof object.app === "string" ? pick(object) : null);
+const CAPTURE_LINE = /^capture mode=\w+ \d+x\d+ app=(.+?) window='/;
+// The first text of a result whose JSON may be cut off later on.
+const FIRST_TEXT = /^\{"_multimodal":\s*true,\s*"content":\s*\[\s*\{"type":\s*"text",\s*"text":\s*("(?:[^"\\]|\\.)*)("?)/;
+
+function parseObject(text) {
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
 }
 
-// Walks a computer_use result layer by layer. A result string may hold JSON, JSON in JSON (escaped quotes, up to three
-// levels) or several JSON blocks one after the other. Yields { text } for a string and { object } for an object.
-function* layers(result, depth = 0) {
-  if (depth > 14 || result == null) return;
-  if (typeof result === "string") {
-    const text = result.trim();
-    if (!text) return;
-    yield { text };
-    if (text[0] !== "{" && text[0] !== "[" && text[0] !== '"') return;
-    for (const piece of [text, ...text.split(/\n\s*\n/).map((part) => part.trim())]) {
-      let value;
-      try {
-        value = JSON.parse(piece);
-      } catch {
-        continue;
-      }
-      yield* layers(value, depth + 1);
+// The text part of a picture result, or null. A text that is itself cut off is used up to the cut: its last line is
+// then no whole JSON object, so it is not believed.
+function firstText(raw) {
+  const match = FIRST_TEXT.exec(raw);
+  if (!match) return null;
+  const literal = match[2] ? match[1] : match[1].replace(/\\(?:u[0-9a-fA-F]{0,3})?$/, "");
+  try {
+    return JSON.parse(`${literal}"`);
+  } catch {
+    return null;
+  }
+}
+
+// The facts at the top of a text: JSON objects, one per line, then at most one capture line. Anything else ends it.
+function readHead(text) {
+  const facts = { objects: [], captured: "" };
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    const object = line.startsWith("{") ? parseObject(line) : null;
+    if (object) {
+      facts.objects.push(object);
+      continue;
     }
-    return;
+    facts.captured = CAPTURE_LINE.exec(line)?.[1].trim() ?? "";
+    break;
   }
-  if (Array.isArray(result)) {
-    for (const item of result) yield* layers(item, depth + 1);
-    return;
-  }
-  if (typeof result !== "object") return;
-  yield { object: result };
-  for (const key of ["output", "result", "text", "content"]) {
-    if (result[key] !== undefined) yield* layers(result[key], depth + 1);
-  }
+  return facts;
 }
 
-// Which window did this result act on? -> { pid, windowId, app } or null (also for a capture that found nothing, whose
-// app is empty). Two shapes name it: a "target" object (or top-level app) in JSON, and the first line of a plain
-// capture text, "capture mode=som 396x700 app=Calculator window='...'". The first line only: the lines after it hold
-// the text of the window, which anybody may have written. Never throws.
+function multimodalText(object) {
+  const first = object._multimodal === true && Array.isArray(object.content) ? object.content[0] : null;
+  return first?.type === "text" && typeof first.text === "string" ? first.text : null;
+}
+
+function readFacts(result) {
+  const none = { objects: [], captured: "" };
+  let object = result && typeof result === "object" && !Array.isArray(result) ? result : null;
+  if (!object) {
+    if (typeof result !== "string") return none;
+    object = parseObject(result.trim());
+    if (!object) return readHead(result);
+  }
+  // The wrapper around a picture result holds nothing but the text and the "cut off" mark.
+  const wrapper = typeof object.output === "string" && Object.keys(object).every((key) => key === "output" || key === "truncated");
+  if (wrapper) {
+    const inner = parseObject(object.output);
+    if (!inner) return readHead(firstText(object.output) ?? object.output);
+    object = inner;
+  }
+  const text = multimodalText(object);
+  return text === null ? { objects: [object], captured: "" } : readHead(text);
+}
+
+function namedWindow(source) {
+  if (!source || typeof source !== "object" || typeof source.app !== "string" || !source.app) return null;
+  const pid = Number(source.pid);
+  return { pid: Number.isInteger(pid) && pid > 0 ? pid : null, windowId: source.window_id ?? source.windowId ?? null, app: source.app };
+}
+
+// Every window a result says it looked at or acted in, the most exact one first: the "target" objects (they carry the
+// process number), then an object's own app, then the capture line. The long list of all windows is not in here.
+export function readTargets(result) {
+  const { objects, captured } = readFacts(result);
+  return [
+    ...objects.map((object) => namedWindow(object.target)),
+    ...objects.map(namedWindow),
+    captured ? { pid: null, windowId: null, app: captured } : null
+  ].filter(Boolean);
+}
+
 export function readTarget(result) {
-  for (const layer of layers(result)) {
-    if (layer.object) {
-      const found = targetFrom(layer.object);
-      if (found) return found;
-    } else {
-      const match = /^capture mode=\w+ \d+x\d+ app=(.+?) window='/.exec(layer.text);
-      if (match && match[1].trim()) return { pid: null, windowId: null, app: match[1].trim() };
-    }
-  }
-  return null;
+  return readTargets(result)[0] ?? null;
 }
 
 // The list of windows a result carries (names and process numbers only): [{ pid, app }].
 export function readWindows(result) {
-  const list = [];
-  for (const layer of layers(result)) {
-    if (!layer.object || !Array.isArray(layer.object.windows)) continue;
-    for (const entry of layer.object.windows) {
-      const pid = Number(entry?.pid);
-      if (typeof entry?.app === "string" && entry.app && Number.isInteger(pid) && pid > 1) list.push({ pid, app: entry.app });
-    }
-    if (list.length) return list;
-  }
-  return list;
+  const list = readFacts(result).objects.find((object) => Array.isArray(object.windows))?.windows ?? [];
+  return list
+    .map((entry) => ({ pid: Number(entry?.pid), app: entry?.app }))
+    .filter((entry) => typeof entry.app === "string" && entry.app && Number.isInteger(entry.pid) && entry.pid > 1);
+}
+
+// Steps of a program that only wait or look. Every other step, also one with a name nobody knows, counts as acting.
+const LOOKING_STEPS = new Set(["wait", "capture", "shot", "screenshot", "find", "emit", "list_apps", "list_windows", "focus", "focus_app"]);
+
+// How many steps of a program acted in an app, by its own result -> a number, or null when that cannot be read.
+export function readSteps(result) {
+  const report = readFacts(result).objects.find((object) => Number.isInteger(object.completed));
+  if (!report) return null;
+  const names = Array.isArray(report.earlier_steps) ? report.earlier_steps.map((step) => String(step?.action ?? "")) : [];
+  if (typeof report.last_step === "string" && report.last_step) names.push(report.last_step);
+  if (!names.length) return report.completed;
+  return names.filter((name) => !LOOKING_STEPS.has(name)).length;
 }
 
 function defaultPsComm(pid) {
@@ -440,26 +480,22 @@ export function startTask(job, io, deps = {}) {
     const failed = payload.is_error === true;
     const windows = readWindows(payload.result);
     if (windows.length) state.windows = windows;
-    const target = readTarget(payload.result);
-    if (target && !(await appAllowed({ pid: target.pid, app: target.app }))) return stop(lookedAtOther(target.app));
+    const targets = readTargets(payload.result);
+    for (const seen of targets) {
+      if (!(await appAllowed({ pid: seen.pid, app: seen.app }))) return stop(lookedAtOther(seen.app));
+    }
+    const target = targets[0] ?? null;
     if (action === "capture") state.target = failed ? null : target;
     else if (target && !failed) state.target = target;
     if (failed || !call) return;
-    // An old "always allow" grant can let an action through with no question. That is never accepted.
-    let acted = NEEDS_ASKING.has(action);
+    // An old "always allow" grant can let an action through with no question. That is never accepted: each step that
+    // acted must have had its own question.
+    let acted = NEEDS_ASKING.has(action) ? 1 : 0;
     if (action === "run_steps" || action === "program") {
-      const completed = Number(toObject(typeof payload.result === "string" ? firstJson(payload.result) : payload.result).completed);
-      acted = completed >= 1;
+      acted = readSteps(payload.result);
+      if (acted === null) return stop("Agent OS could not read what Hermes did in the app, so it stopped the task.");
     }
-    if (acted && call.approvals < 1) stop("Hermes acted without asking first, so Agent OS stopped it.");
-  }
-
-  function firstJson(text) {
-    try {
-      return JSON.parse(text);
-    } catch {
-      return {};
-    }
+    if (acted > call.approvals) stop("Hermes acted without asking first, so Agent OS stopped it.");
   }
 
   async function onApproval(payload, gw) {

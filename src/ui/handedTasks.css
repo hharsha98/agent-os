@@ -177,7 +177,8 @@
 /* A computer task: a clear bar that says the agent is in control. */
 .os-handed__work--bar {
   border-color: var(--os-danger-line);
-  background: var(--os-danger-wash);
+  /* The wash is almost clear, so it lies on the solid surface: the page must not shine through. */
+  background: linear-gradient(var(--os-danger-wash), var(--os-danger-wash)), var(--os-surface-1);
 }
 .os-handed__control {
   display: flex;

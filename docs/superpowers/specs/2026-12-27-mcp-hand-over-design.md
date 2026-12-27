@@ -54,7 +54,8 @@ The switch "Let connected apps start runs" stays off until the person turns it o
   (`hermes gateway attach`), and Stop, a time limit and quitting Agent OS all interrupt the work itself and check
   that it ended. Ordinary Hermes runs get the same Stop.
 - Only the chosen tool group is switched on. Before the task text is sent, the runner reads the list of tools Hermes
-  really switched on and refuses if anything else is there. The person's Hermes memory and rules are left out.
+  really switched on and refuses if anything else is there. MCP servers in the person's own Hermes settings
+  are fine as long as none of their tools is in that list and none has the tool group's name. The person's Hermes memory and rules are left out.
 - Hermes keeps asking before each click or key press, and names the window it acts in. The runner says yes only for a
   `computer` task, one step at a time, when that window belongs to an app on the card (checked by name and by the
   program behind it). Unknown means no. No `--yolo`, no "always allow", no change to the person's Hermes settings.

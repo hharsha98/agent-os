@@ -197,7 +197,21 @@ test("checkSwitchedOn: only the allowed names, a readable list, no extra program
   assert.equal(checkSwitchedOn("web", { tools: { web: "nope" } }).problem, "unreadable");
   assert.equal(ok("talk", { other: ["tool_search", "tool_describe", "tool_call"], todo: ["todo"] }).problem, undefined);
   assert.equal(ok("talk", {}).problem, undefined, "talk may have no tools at all");
-  assert.equal(ok("web", { web: ["web_search"] }, { mcp_servers: ["x"] }).problem, "extra");
+  // a server that is only written in the person's Hermes settings refuses nothing; anything of it in the list does
+  const set = { mcp_servers: [{ name: "github", status: "connected", tools: 26 }, { name: "chrome-devtools", status: "configured", tools: 0 }] };
+  assert.deepEqual(ok("web", { web: ["web_search", "web_extract"] }, set), { names: ["web_extract", "web_search"] });
+  assert.equal(ok("computer", { computer_use: ["computer_use"] }, set).problem, undefined);
+  assert.equal(ok("talk", { todo: ["todo_list"], other: ["tool_search", "tool_describe", "tool_call"] }, set).problem, undefined);
+  assert.deepEqual(ok("web", { web: ["web_search"], "mcp-github": ["mcp__github__create_issue"] }, set).extra, ["github__create_issue", "mcp-github"]);
+  assert.deepEqual(ok("web", { "mcp-web": ["web_search"] }, set).extra, ["mcp-web"], "a server's tool with the name of an approved one");
+  assert.deepEqual(ok("web", { "mcp-web": ["web_search"] }).extra, ["mcp-web"], "also when the server list is empty");
+  // Hermes adds the tools of a server to the tool group of the same name: refused, also before that server has connected
+  assert.deepEqual(ok("web", { web: ["web_search"] }, { mcp_servers: [{ name: "Web", status: "connecting" }] }).extra, ["mcp server Web, which has the same name as this tool group: rename it in Hermes"]);
+  assert.deepEqual(ok("web", { web: ["web_search"] }, { mcp_servers: ["mcp-web"] }).extra, ["mcp server mcp-web, which has the same name as this tool group: rename it in Hermes"]);
+  assert.deepEqual(ok("computer", { computer_use: ["computer_use"] }, { mcp_servers: ["computer-use"] }).extra, ["mcp server computer-use, which has the same name as this tool group: rename it in Hermes"]);
+  assert.deepEqual(ok("talk", {}, { mcp_servers: ["todo"] }).extra, ["mcp server todo, which has the same name as this tool group: rename it in Hermes"]);
+  assert.equal(ok("talk", {}, { mcp_servers: ["web"] }).problem, undefined, "that name only matters for a web task");
+  assert.equal(ok("web", { web: ["web_search"] }, { mcp_servers: "x" }).problem, "unreadable");
   assert.equal(ok("computer", { computer_use: ["computer_use"] }, { yolo: true }).problem, "yolo");
   assert.equal(ok("computer", { computer_use: ["computer_use"] }, { approval_mode: "off" }).problem, "yolo");
   assert.equal(ok("web", { web: ["web_search"] }, { approval_mode: "off" }).problem, undefined, "only computer needs approvals");
@@ -325,7 +339,7 @@ test("a Hermes that cannot limit its tools never gets a session", async () => {
 test("tools check: more tools than approved, an unreadable or empty list, an mcp server: nothing is submitted", async () => {
   const cases = [
     [{ tools: { web: ["web_search", "browser_navigate"] }, mcp_servers: [] }, /more tools than you approved \(browser_navigate\)\. Nothing was started\./],
-    [{ tools: { web: ["web_search"] }, mcp_servers: ["github"] }, /more tools than you approved \(mcp server github\)/],
+    [{ tools: { web: ["web_search"], "mcp-github": ["mcp__github__create_issue"] }, mcp_servers: [{ name: "github" }] }, /more tools than you approved \(github__create_issue, mcp-github\)/],
     [{ tools: {}, mcp_servers: [] }, /could not read which tools Hermes switched on, so nothing was started\./],
     [undefined, /could not read which tools Hermes switched on, so nothing was started\./],
     [{ tools: "x" }, /could not read which tools Hermes switched on/]
@@ -396,6 +410,40 @@ test("a tool outside the task's tools interrupts at once (the second net), and a
     } finally {
       await r.cleanup();
     }
+  }
+});
+
+test("a talk task may keep its checklist; Hermes's tool_call counts as the tool it names", async () => {
+  const run = async (args) => {
+    const r = await launch({
+      access: "talk",
+      script: {
+        info: () => ({ tools: { other: ["tool_search", "tool_describe", "tool_call"] }, mcp_servers: [{ name: "github", status: "connected" }] }),
+        onSubmit: ({ emit }) => {
+          toolStart(emit, "c1", ...args);
+          complete(emit);
+        }
+      }
+    });
+    try {
+      return { code: await r.exited, error: r.errors()[0] ?? "", interrupted: r.gateway.callsOf("session.interrupt").length > 0 };
+    } finally {
+      await r.cleanup();
+    }
+  };
+  for (const args of [["todo_list"], ["tool_call", { calls: [{ name: "todo_list", arguments: {} }] }], ["tool_search", { queries: ["list"] }]]) {
+    const done = await run(args);
+    assert.equal(done.code, 0, `${JSON.stringify(args)} ${done.error}`);
+  }
+  for (const args of [
+    ["tool_call", { calls: [{ name: "mcp__github__create_issue", arguments: {} }] }],
+    ["tool_call", { calls: [{ name: "todo_list" }, { name: "gmail_send" }] }],
+    ["tool_call", { name: "terminal", arguments: {} }]
+  ]) {
+    const stopped = await run(args);
+    assert.equal(stopped.code, 1, JSON.stringify(args));
+    assert.ok(stopped.interrupted);
+    assert.match(stopped.error, /not allowed \((github__create_issue|mcp__github__create_issue|gmail_send|terminal)\)/);
   }
 });
 

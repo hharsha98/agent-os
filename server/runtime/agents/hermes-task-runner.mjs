@@ -29,12 +29,15 @@ const META_TOOLS = ["tool_search", "tool_describe", "tool_call"];
 // web tools and computer exactly computer_use: a browser tool or anything else means Hermes switched on more than the
 // person approved.
 const SWITCHED_ON = {
-  talk: ["todo", ...META_TOOLS],
+  talk: ["todo", "todo_list", ...META_TOOLS], // Hermes renamed its checklist to todo_list
   web: ["web_search", "web_extract"],
   computer: ["computer_use"]
 };
 // The second net (what a tool.start event may name while the task works) is exactly as tight as the first.
 const TOOLS_BY_ACCESS = SWITCHED_ON;
+
+// The Hermes tool group each kind of task is started with.
+const TOOL_GROUP = { talk: "todo", web: "web", computer: "computer_use" };
 
 export function allowedToolNames(access) {
   return TOOLS_BY_ACCESS[access] ? [...TOOLS_BY_ACCESS[access]] : [];
@@ -45,26 +48,40 @@ export function toolIsAllowed(access, rawName) {
   return allowedToolNames(access).includes(name);
 }
 
+// Hermes's tool_call is only a wrapper: it names the tool to use, or several, in its arguments. Those names count too.
+// -> the first name that is not allowed, or "".
+export function wrappedToolNotAllowed(access, args) {
+  const calls = Array.isArray(args?.calls) ? args.calls : [];
+  const names = [args?.name, ...calls.map((call) => call?.name)].filter((name) => name !== undefined && name !== null);
+  return String(names.find((name) => !toolIsAllowed(access, name)) ?? "");
+}
+
 // What Hermes says it switched on -> { names } or { problem }. `info` is session.create's info object.
+//
+// `info.tools` is the list the AI model really gets, by tool group. `info.mcp_servers` is something else: every server
+// written in the person's Hermes settings, whether or not this session can use it (read in Hermes's source, and measured
+// with a profile that has some). Hermes keeps a session, its tool search included, to the tool group it was started with. So
+// a server in that list alone refuses nothing. Two things do: a server's tool or group in `info.tools`, and a server with the
+// same name as the task's tool group, because Hermes adds the tools of such a server to the group (maybe only later, when it
+// has connected). A tool that is used later is checked again by name.
 export function checkSwitchedOn(access, info) {
-  const allowed = SWITCHED_ON[access];
-  if (!allowed) return { problem: "unknown access" };
+  if (!SWITCHED_ON[access]) return { problem: "unknown access" };
   const tools = info?.tools;
   if (!tools || typeof tools !== "object" || Array.isArray(tools)) return { problem: "unreadable" };
   const names = [];
+  const groups = Object.keys(tools).filter((group) => /^mcp([-_]|$)/i.test(group) && tools[group]?.length !== 0);
   for (const list of Object.values(tools)) {
     if (!Array.isArray(list) || !list.every((n) => typeof n === "string")) return { problem: "unreadable" };
     for (const n of list) names.push(n.replace(/^mcp__/, ""));
   }
   const unique = [...new Set(names)].sort();
   if ((access === "web" || access === "computer") && !unique.length) return { problem: "empty", names: unique };
-  const extra = unique.filter((n) => !allowed.includes(n));
-  const servers = Array.isArray(info?.mcp_servers) ? info.mcp_servers : info?.mcp_servers == null ? [] : null;
-  if (servers === null) return { problem: "unreadable", names: unique };
-  if (extra.length || servers.length) {
-    const named = [...extra, ...servers.map((s) => `mcp server ${typeof s === "string" ? s : (s?.name ?? "")}`.trim())];
-    return { problem: "extra", names: unique, extra: named };
-  }
+  const list = Array.isArray(info?.mcp_servers) ? info.mcp_servers : info?.mcp_servers == null ? [] : null;
+  if (list === null) return { problem: "unreadable", names: unique };
+  const plain = (name) => String(name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^mcp_/, "");
+  const sameName = list.map((s) => (typeof s === "string" ? s : s?.name)).filter((name) => plain(name) === TOOL_GROUP[access]);
+  const extra = [...unique.filter((n) => !allowedToolNames(access).includes(n)), ...groups, ...sameName.map((name) => `mcp server ${name}, which has the same name as this tool group: rename it in Hermes`)];
+  if (extra.length) return { problem: "extra", names: unique, extra };
   if (access === "computer" && (info?.yolo === true || info?.approval_mode === "off")) return { problem: "yolo", names: unique };
   return { names: unique };
 }
@@ -501,11 +518,12 @@ export function startTask(job, io, deps = {}) {
   async function onToolStart(payload) {
     const rawName = payload.tool_name ?? payload.name ?? "";
     const name = String(rawName).replace(/^mcp__/, "");
-    if (!toolIsAllowed(access, rawName)) {
-      stop(`Hermes used a tool that was not allowed (${name || "unknown"}). Agent OS stopped it.`);
+    const args = toObject(payload.args);
+    const wrapped = name === "tool_call" ? wrappedToolNotAllowed(access, args) : "";
+    if (!toolIsAllowed(access, rawName) || wrapped) {
+      stop(`Hermes used a tool that was not allowed (${wrapped || name || "unknown"}). Agent OS stopped it.`);
       return;
     }
-    const args = toObject(payload.args);
     const id = payload.tool_call_id ?? `anon-${(state.anonymous += 1)}`;
     const call = { id, name, args, action: String(args.action ?? ""), approvals: 0, focused: null };
     state.calls.set(id, call);

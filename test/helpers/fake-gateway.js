@@ -74,6 +74,8 @@ const TOOLS_BY_TOOLSET = {
 //   info(toolset)         the info object session.create returns (default: the real shape)
 //   onSubmit(ctx)         called after prompt.submit's reply is sent; ctx.emit(type, payload) plays an event
 //   submitDelayMs         delay before prompt.submit is answered (createDelayMs: the same for session.create)
+//   runtimeCheck          what setup.runtime_check answers: a function returning the result, or "silent" (never answers).
+//                         Without it the method is "not found", as on an older Hermes.
 //   closeError            session.close answers "method not found" (as on the real version)
 //   staleOnce             the first session.interrupt fails with stale_generation and the generation moves on
 export async function startFakeGateway(script = {}) {
@@ -114,6 +116,10 @@ export async function startFakeGateway(script = {}) {
       switch (method) {
         case "runtime.describe":
           return reply({ session_create: { parameters: script.describeParams || ["toolsets", "ignore_rules", "cwd", "title", "run_budget"] } });
+        case "setup.runtime_check":
+          if (script.runtimeCheck === undefined) return fail(-32601, "Method not found");
+          if (script.runtimeCheck === "silent") return undefined;
+          return reply(script.runtimeCheck());
         case "session.create": {
           if (script.createDelayMs) await sleep(script.createDelayMs);
           if (script.createSilent?.()) return undefined;

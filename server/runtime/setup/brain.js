@@ -701,6 +701,22 @@ async function agentBrainStatus(agentId, detected) {
   if (!detected?.installed) {
     return { installed: false, configured: false, source: "doctor", summary: `${adapter.label} is not installed.` };
   }
+  if (agentId === "hermes") {
+    // Hermes's own quick reading first. A model with a provider the person chose counts as a brain; the sample model a new
+    // Hermes comes with has the provider "auto", and does not. `hermes doctor` is slow and exits 1 for many unrelated reasons
+    // on a working Mac, so it is only asked when the quick reading does not answer. (Loaded here, not at the top: models.js
+    // imports this file.)
+    try {
+      const { readAgentModel } = await import("./models.js");
+      const info = await readAgentModel("hermes", detected);
+      const provider = typeof info?.provider === "string" ? info.provider.trim() : "";
+      if (info?.model && provider && provider.toLowerCase() !== "auto") {
+        return { installed: true, configured: true, source: "config", summary: `${adapter.label} has an AI model chosen.` };
+      }
+    } catch {
+      // not readable: doctor decides
+    }
+  }
   const status = await adapter.configStatus(detected);
   if (agentId === "openclaw") {
     const jsonExists = await fileExists(path.join(os.homedir(), ".openclaw", "openclaw.json"));

@@ -67,9 +67,9 @@ After the table: one round of fixes, then the filled table with pictures goes to
 
 Limits to say openly at the end: which systems were really tested, and that OpenClaw cannot be limited to one task yet.
 
-## Results so far (e81caaa, 2026-12-27)
+## Results so far (2026-12-27)
 
-Full suite: 2,717 tests, 2,712 pass, 0 fail, 5 skipped.
+Full suite on the version with the model check: 2,725 tests, 2,720 pass, 0 fail, 5 skipped. Rows without another note were seen at e81caaa.
 
 | Row | Result |
 | --- | --- |
@@ -82,4 +82,6 @@ Full suite: 2,717 tests, 2,712 pass, 0 fail, 5 skipped.
 | LoopBay with the real Claude Code as its engine | not tested: not signed in there |
 | Computer task from the pop-up | not tested; needs machine control on, and the owner's decision on one click |
 | Install of a missing Hermes, for real | not tested; waits for the owner's yes to the download |
-| Claude Code desktop app, Codex, Cursor, both hand-over plug-ins together, update and removal | not tested on this version |
+| Cursor (its command-line chat, MCP settings instead of the plug-in): Yes, No, handing over by itself | works, one task with the real Hermes; its app window is not tested |
+| A new Hermes with only its sample model | tested with stand-ins: the question comes back with "choose a model"; the real Hermes answers the check in 0.1 s |
+| Claude Code desktop app, Codex, both hand-over plug-ins together, update and removal | not tested on this version |

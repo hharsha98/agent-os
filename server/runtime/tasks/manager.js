@@ -794,6 +794,20 @@ export function createTaskManager(deps = {}) {
     armExpiry(record);
   }
 
+  // A task that started and found Hermes has no usable model. Nothing was done, so it goes back to the question with the note
+  // (no failed state, no answer). It is not hard-blocked: the quick model check can read the sample model as "there", so a
+  // block would either vanish at once or stay stuck after a model was chosen. The note stays readable, Yes stays pressable,
+  // and that Yes asks Hermes again. Nothing starts again without a click.
+  async function backToModelQuestion(record, live) {
+    if (record.state !== "working") return;
+    if (live.controlTimer) clearInterval(live.controlTimer);
+    live.controlTimer = null;
+    live.stopRequested = false;
+    modelCache.delete(record.agent);
+    Object.assign(record, { runId: null, startedAt: null, endedAt: null, answer: null, toolsUsed: [] });
+    await backToQuestion(record, { note: NOTES.noModel });
+  }
+
   // Back through the queue: every check a Yes needs is made again, and only then does the task start by itself.
   async function afterInstall(record, result) {
     if (record.state !== "installing") return;
@@ -892,7 +906,17 @@ export function createTaskManager(deps = {}) {
       } catch {
         events = [];
       }
-      if (record.state === "working") await update(record, outcomeOf(record, live, meta, events));
+      if (record.state !== "working") return;
+      // Hermes said it has no model it can serve (a brand-new Hermes only has a sample one written down). That is not a
+      // failure: the question comes back, and the person chooses a model and answers Yes again.
+      const lastError = [...events].reverse().find((event) => event?.type === "error");
+      if (lastError?.code === "needs_model" && !live.stoppedByPerson && !live.controlLost) {
+        const turn = answerQueue.then(() => backToModelQuestion(record, live));
+        answerQueue = turn.catch(() => {});
+        await turn;
+        return;
+      }
+      await update(record, outcomeOf(record, live, meta, events));
     })().catch(async () => {
       if (record.state === "working") {
         await update(record, { state: "failed", endedAt: iso(), note: "Agent OS lost track of the helper, so there is no answer to rely on." });

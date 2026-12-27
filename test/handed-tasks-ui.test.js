@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { NOTES } from "../server/runtime/tasks/manager.js";
 import * as h from "../src/ui/handedTasksShared.ts";
 
 const NOW = new Date(2026, 11, 27, 14, 0, 0).getTime();
@@ -215,6 +216,10 @@ test("a Hermes with no AI model: the message under the card and a button to Setu
   assert.equal(h.CHOOSE_MODEL_LABEL, "Choose an AI model");
   assert.equal(h.yesState(needs, NOW - 5000, NOW, false).disabled, true);
   assert.equal(h.wantsChooseModel(task()), false);
+  // Hermes itself said so after a Yes: the question is back with this note, and the button is there too.
+  assert.equal(h.NO_MODEL_NOTE, NOTES.noModel);
+  assert.equal(h.wantsChooseModel(task({ state: "waiting_for_yes", note: NOTES.noModel })), true);
+  assert.equal(h.wantsChooseModel(task({ state: "failed", note: NOTES.noModel })), false);
 });
 
 test("the component draws the install block and the Choose-an-AI-model button with existing classes and no tiny text", () => {

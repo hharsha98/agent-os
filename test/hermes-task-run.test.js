@@ -771,6 +771,59 @@ test("session.create: two waits without an answer fail in plain words; a stop in
   }
 });
 
+// ---- setup.runtime_check (a brand-new Hermes with only its sample model) -----------------------------------------
+
+const SECRET_ERROR = "provider anthropic key sk-private-1234 at /Users/someone/.hermes";
+
+test("runtime check: a clear no ends the task before any session, with a code and none of Hermes's text", async () => {
+  const r = await launch({ script: { runtimeCheck: () => ({ ok: false, error: SECRET_ERROR, provider: "anthropic" }) } });
+  try {
+    assert.equal(await r.exited, 1);
+    assert.equal(r.gateway.callsOf("setup.runtime_check").length, 1);
+    assert.deepEqual(r.gateway.callsOf("setup.runtime_check")[0].params, {});
+    assert.equal(r.gateway.callsOf("session.create").length, 0);
+    assert.equal(r.gateway.callsOf("prompt.submit").length, 0);
+    const error = r.out.find((o) => o.type === "error");
+    assert.equal(error.code, "needs_model");
+    assert.doesNotMatch(JSON.stringify(r.out), /sk-private|someone|anthropic/);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("runtime check: ok:true, an older Hermes without the method, a garbled answer and a slow answer all go on", async () => {
+  const cases = [
+    { script: { runtimeCheck: () => ({ ok: true, provider: "x", model: "y" }) } },
+    { script: {} },
+    { script: { runtimeCheck: () => "nonsense" } },
+    { script: { runtimeCheck: () => ({ provider: "x" }) } },
+    { script: { runtimeCheck: "silent" }, deps: { modelCheckTimeoutMs: 150 } }
+  ];
+  for (const one of cases) {
+    const r = await launch({ ...one, script: { ...one.script, onSubmit: ({ emit }) => complete(emit) } });
+    try {
+      assert.equal(await r.exited, 0, r.errors()[0]);
+      assert.equal(r.gateway.callsOf("session.create").length, 1);
+      assert.equal(r.gateway.callsOf("prompt.submit").length, 1);
+    } finally {
+      await r.cleanup();
+    }
+  }
+});
+
+test("runtime check: Stop during the check starts nothing", async () => {
+  const r = await launch({ script: { runtimeCheck: "silent" } });
+  try {
+    await waitFor(() => r.gateway.callsOf("setup.runtime_check").length);
+    r.controller.requestStop();
+    assert.equal(await r.exited, 130);
+    assert.equal(r.gateway.callsOf("session.create").length, 0);
+    assert.deepEqual(r.out.at(-1), { type: "stopped", ended: true });
+  } finally {
+    await r.cleanup();
+  }
+});
+
 test("each kind of task runs while nine MCP servers are connected to the gateway", async () => {
   const mcp_servers = Array.from({ length: 9 }, (_, i) => ({ name: `server-${i + 1}`, status: "connected", connected: true, tools: 12 }));
   const tools = { talk: { other: ["tool_search", "tool_describe", "tool_call"] }, web: { web: ["web_extract", "web_search"] }, computer: { computer_use: ["computer_use"] } };
@@ -1069,6 +1122,8 @@ test("buildTaskRun: the runner's lines become the events of a task run", async (
   assert.deepEqual(result[0], { type: "result", text: "A", data: { outcome: "completed" } });
   assert.deepEqual(result[1], { type: "usage", inputTokens: 2, outputTokens: 3 });
   assert.deepEqual(parse({ type: "error", message: "bad" }), [{ type: "error", text: "bad" }]);
+  assert.deepEqual(parse({ type: "error", message: "no model", code: "needs_model" }), [{ type: "error", text: "no model", code: "needs_model" }]);
+  assert.deepEqual(parse({ type: "error", message: "bad", code: "../x y" }), [{ type: "error", text: "bad" }], "an odd code is dropped");
   assert.equal(parse({ type: "stopped", ended: true })[0].text, "Hermes confirmed the work has ended.");
   assert.equal(parse({ type: "stopped", ended: false })[0].text, "Hermes did not confirm that the work ended.");
   assert.equal(plan.parseLine("not json", "stdout"), null);

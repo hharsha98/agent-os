@@ -821,6 +821,55 @@ test("install: Hermes is installed but has no model -> the question comes back, 
   assert.equal(s.helperSetup.startCalls.length, 1, "Hermes was installed once");
 });
 
+test("no usable model found by the runner: back to the question (not failed), Yes stays pressable and asks again, no loop without a click", async () => {
+  const s = await makeTaskStack();
+  const card = (await s.manager.ask(ASK)).task;
+  await yes(s, card);
+  await until(() => s.runManager.started.length === 1);
+  const first = s.runManager.started[0].id;
+  // The quick check said "model there" (the sample one); the runner then found out that Hermes can't serve it.
+  s.runManager.finish(first, "failed", [
+    { type: "text", text: "never shown" },
+    { type: "error", text: "Hermes has no AI model it can use yet, so nothing was started.", code: "needs_model" }
+  ]);
+  await until(async () => (await stateOf(s, card.id)) === "waiting_for_yes");
+  const back = await s.manager.get(card.id);
+  assert.equal(back.note, "Hermes is installed but has no AI model yet. Choose one in Setup, then answer Yes.");
+  assert.equal(back.blockedBy, null, "no hard block: it would vanish at once or stay stuck after a model was chosen");
+  assert.deepEqual([back.answer, back.runId, back.startedAt, back.endedAt, back.toolsUsed, back.elapsedSeconds], [null, null, null, null, [], 0]);
+  assert.equal(Date.parse(back.expiresAt) - s.env.clock, 10 * 60 * 1000, "a fresh 10 minutes");
+  assert.equal(back.fingerprint, card.fingerprint, "the same card: the same Yes");
+  await sleep(60);
+  assert.equal(s.runManager.started.length, 1, "nothing starts again without a Yes");
+  // Yes again: the run is started once more (and so Hermes is asked again).
+  assert.equal((await yes(s, back)).ok, true);
+  await until(() => s.runManager.started.length === 2);
+  assert.equal(await stateOf(s, card.id), "working");
+  // This time it works.
+  s.runManager.finish(s.runManager.started[1].id, "succeeded", [{ type: "result", text: "Done.", data: { outcome: "completed" } }]);
+  await until(async () => (await stateOf(s, card.id)) === "done");
+  const done = await s.manager.get(card.id);
+  assert.equal(done.answer, "Done.");
+  assert.notEqual(done.note, back.note);
+});
+
+test("no usable model: the same thing twice just comes back again, and Stop and 'Hermes's own words' stay out of it", async () => {
+  const s = await makeTaskStack();
+  const card = (await s.manager.ask(ASK)).task;
+  for (const round of [1, 2]) {
+    await yes(s, card);
+    await until(() => s.runManager.started.length === round);
+    s.runManager.finish(s.runManager.started[round - 1].id, "failed", [{ type: "error", text: "no model", code: "needs_model" }]);
+    await until(async () => (await stateOf(s, card.id)) === "waiting_for_yes" && (await s.manager.get(card.id)).runId === null);
+  }
+  assert.equal(JSON.stringify(await s.manager.get(card.id)).includes("sk-"), false);
+  // a plain failure with another code is still a failure
+  await yes(s, card);
+  await until(() => s.runManager.started.length === 3);
+  s.runManager.finish(s.runManager.started[2].id, "failed", [{ type: "error", text: "boom", code: "other" }]);
+  await until(async () => (await stateOf(s, card.id)) === "failed");
+});
+
 test("install: an installed Hermes without a model is refused at the Yes, and the answer is asked only once in a few seconds", async () => {
   const s = await makeTaskStack();
   let asked = 0;

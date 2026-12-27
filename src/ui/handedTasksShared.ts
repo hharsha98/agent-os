@@ -181,9 +181,11 @@ export function guardLeftMs(shownAt: number, now: number): number {
   return Math.max(0, YES_GUARD_MS - (now - shownAt));
 }
 
-// "Hermes is installed but has no AI model yet": the button opens the Setup page where one is chosen.
-export function wantsChooseModel(task: Pick<TaskView, "blockedBy">): boolean {
-  return task.blockedBy?.code === "agent_needs_model";
+// "Hermes is installed but has no AI model yet": the button opens the Setup page where one is chosen. The same words come
+// back as the task's note when Hermes itself said so after a Yes; Yes stays open then, because only Hermes knows when it is ready.
+export const NO_MODEL_NOTE = "Hermes is installed but has no AI model yet. Choose one in Setup, then answer Yes.";
+export function wantsChooseModel(task: Pick<TaskView, "blockedBy" | "state" | "note">): boolean {
+  return task.blockedBy?.code === "agent_needs_model" || (task.state === "waiting_for_yes" && task.note === NO_MODEL_NOTE);
 }
 export const CHOOSE_MODEL_LABEL = "Choose an AI model";
 

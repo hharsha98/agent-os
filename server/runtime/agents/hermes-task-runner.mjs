@@ -23,6 +23,8 @@ import { connectGateway, interruptHermesSession, interruptSession } from "./herm
 const CLARIFY_ANSWER = "Nobody can answer here. Do what you can without it, and say in your answer what was missing.";
 const OPEN_APP_SETTLE_MS = 1200;
 const STOP_WAIT_MS = 4000;
+// The quick "can Hermes serve a model right now?" question. A slow answer is treated as no answer.
+const MODEL_CHECK_MS = 20000;
 const META_TOOLS = ["tool_search", "tool_describe", "tool_call"];
 
 // The tools Hermes may report as switched on (session.create's info.tools), per kind of task. Web gets exactly the two
@@ -451,6 +453,7 @@ export function startTask(job, io, deps = {}) {
   const env = deps.env || process.env;
   const openApp = deps.openApp || defaultOpenApp;
   const settleMs = deps.settleMs ?? OPEN_APP_SETTLE_MS;
+  const modelWait = { timeoutMs: deps.modelCheckTimeoutMs || MODEL_CHECK_MS };
   const createWait = deps.createTimeoutMs ? { timeoutMs: deps.createTimeoutMs } : {}; // tests only; otherwise the usual wait
   const access = job.access;
   const apps = Array.isArray(job.apps) ? job.apps : [];
@@ -726,6 +729,17 @@ export function startTask(job, io, deps = {}) {
       return exit(1);
     }
     if (stopping) return stoppedExit();
+
+    // Does Hermes have a model it can really serve? A brand-new Hermes only has a sample model written down, and a task would
+    // fail halfway. Only a clear "no" stops here; an older Hermes without this question, a slow answer or anything odd goes on.
+    // Hermes's own error text is never passed on: it may hold private details.
+    const ready = await Promise.race([gateway.rpc("setup.runtime_check", {}, modelWait).catch(() => null), stopSignal]);
+    if (stopping) return stoppedExit();
+    if (ready && typeof ready === "object" && ready.ok === false) {
+      out({ type: "error", code: "needs_model", message: "Hermes has no AI model it can use yet, so nothing was started." });
+      gateway.close();
+      return exit(1);
+    }
 
     const createParams = {
       request_id: hex32(),

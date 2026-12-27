@@ -572,7 +572,7 @@ function parseTaskLine(line) {
       return events;
     }
     case "error":
-      return [{ type: "error", text: String(evt.message ?? "The task failed.") }];
+      return [{ type: "error", text: String(evt.message ?? "The task failed."), ...(typeof evt.code === "string" && /^[a-z_]{1,40}$/.test(evt.code) ? { code: evt.code } : {}) }];
     case "stopped":
       return [
         {

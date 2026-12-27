@@ -100,8 +100,11 @@ export const NOTES = {
   notChecked: "Agent OS did not check this answer itself.",
   noWeb: "The helper did not open any web page, so the answer comes from memory.",
   noScreen: "The helper did not use the screen, so nothing was read from an app.",
-  unconfirmed: "Hermes did not confirm that the work ended.",
+  unconfirmed: "Hermes has not confirmed that it stopped. It may still be working, so look at it yourself.",
   controlLost: "App control was switched off in Agent OS, so the helper was stopped.",
+  controlLostOnly: "App control was switched off in Agent OS.",
+  restartConfirmed:
+    "Agent OS was closed while the helper worked. Hermes has confirmed that it is no longer working on it. The work may be unfinished, so check it yourself before relying on it.",
   installStopped:
     "Hermes was being installed when this was stopped, and the task was not started. Whatever the installer already put on the computer may still be there: open Setup to see what is there.",
   longInstall: "The install took longer than 10 minutes. This task controls an app, so Agent OS asks again before it starts.",
@@ -194,14 +197,28 @@ export function resultNote({ state, access, toolsUsed = [], unconfirmed = false,
     parts.push("The helper did not finish, so there is no answer to rely on.");
   } else if (state === "stopped") {
     if (stoppedByPerson) parts.push(NOTES.personStopped);
-    parts.push("The helper was stopped before it finished. Whatever it did before that may still be there.");
+    // "Stopped" is said only when it is known. Otherwise the sentence about the missing confirmation follows below.
+    parts.push(unconfirmed ? "Agent OS told the helper to stop." : "The helper was stopped before it finished. Whatever it did before that may still be there.");
   } else if (state === "timed_out") {
-    parts.push("The helper ran out of time and was stopped. Whatever it did before that may still be there.");
+    parts.push(unconfirmed ? "The helper ran out of time." : "The helper ran out of time and was stopped. Whatever it did before that may still be there.");
   } else if (state === "interrupted") {
     parts.push("Agent OS was closed while the helper worked. The work may be unfinished, so check it yourself before relying on it.");
   }
   if (unconfirmed && ["done", "failed", "stopped", "timed_out", "interrupted"].includes(state)) parts.push(NOTES.unconfirmed);
   return parts.join(" ");
+}
+
+// Did the work in Hermes really end? The helper program ending proves nothing: Hermes works in its own background program.
+// "yes" only when Hermes said so or gave its result; "unknown" when it had a session and nothing says that it ended.
+export function workEnded(meta, events) {
+  const said = [...events].reverse().find((event) => event?.type === "system" && /^Hermes (confirmed the work has|did not confirm)/i.test(String(event.text || "")));
+  if (said) return /^Hermes confirmed/i.test(said.text) ? "yes" : "unknown";
+  if (events.some((event) => event?.type === "result")) return "yes";
+  return sessionIdOf(meta, events) ? "unknown" : "yes"; // no session: Hermes never got the task
+}
+
+function sessionIdOf(meta, events = []) {
+  return meta?.sessionId || events.find((event) => typeof event?.sessionId === "string" && event.sessionId)?.sessionId || "";
 }
 
 function cutAnswer(text) {
@@ -448,6 +465,8 @@ export function createTaskManager(deps = {}) {
       answer: record.answer ?? null,
       toolsUsed: record.toolsUsed || [],
       note: record.note || "",
+      // True: the task is over for Agent OS, but Hermes has not confirmed that it stopped.
+      unconfirmed: record.unconfirmed === true,
       // Where the Yes came from once it was given: "window" or "chat" (the button in Claude Code). Null before.
       answeredIn: record.answeredIn || null,
       blockedBy
@@ -922,6 +941,20 @@ export function createTaskManager(deps = {}) {
       } catch {
         events = [];
       }
+      // A Stop that waited long enough already ended the task as "not confirmed"; the end is still looked at, to correct that.
+      const late = record.state === "stopped" && record.unconfirmed === true;
+      if (record.state !== "working" && !late) return;
+      let unconfirmed = workEnded(meta, events) === "unknown";
+      if (unconfirmed && (await askHermesToEnd(record, sessionIdOf(meta, events)))) unconfirmed = false;
+      if (record.state === "stopped" && record.unconfirmed === true) {
+        if (!unconfirmed) {
+          await update(record, {
+            unconfirmed: false,
+            note: live.controlLost ? NOTES.controlLost : resultNote({ state: "stopped", access: record.access, stoppedByPerson: live.stoppedByPerson })
+          });
+        }
+        return;
+      }
       if (record.state !== "working") return;
       // Hermes said it has no model it can serve (a brand-new Hermes only has a sample one written down). That is not a
       // failure: the question comes back, and the person chooses a model and answers Yes again.
@@ -932,18 +965,36 @@ export function createTaskManager(deps = {}) {
         await turn;
         return;
       }
-      await update(record, outcomeOf(record, live, meta, events));
+      await update(record, { ...outcomeOf(record, live, meta, events, unconfirmed), unconfirmed });
     })().catch(async () => {
       if (record.state === "working") {
-        await update(record, { state: "failed", endedAt: iso(), note: "Agent OS lost track of the helper, so there is no answer to rely on." });
+        await update(record, {
+          state: "failed",
+          endedAt: iso(),
+          unconfirmed: true,
+          note: `Agent OS lost track of the helper, so there is no answer to rely on. ${NOTES.unconfirmed}`
+        });
       }
     });
   }
 
+  // One more try when nobody confirmed the end (the helper program died, for example): Hermes itself is asked to stop this
+  // session. True only when Hermes says that nothing runs any more.
+  async function askHermesToEnd(record, sessionId) {
+    const adapter = adapters[record.agent];
+    if (!sessionId || typeof adapter?.interruptTask !== "function") return false;
+    try {
+      const detected = await adapter.detect();
+      if (!detected?.installed) return false;
+      return (await adapter.interruptTask({ detected, sessionId }))?.ended === true;
+    } catch {
+      return false;
+    }
+  }
+
   // What the run's stored events say happened. The helper's own word counts for nothing here.
-  function outcomeOf(record, live, meta, events) {
+  function outcomeOf(record, live, meta, events, unconfirmed) {
     const toolsUsed = toolsUsedFrom(events);
-    const unconfirmed = events.some((event) => event?.type === "system" && /did not confirm/i.test(String(event.text || "")));
     const base = { endedAt: iso(), activity: lastActivity(events), toolsUsed, answer: null };
     const status = meta?.status;
     const result = [...events].reverse().find((event) => event?.type === "result");
@@ -956,7 +1007,7 @@ export function createTaskManager(deps = {}) {
       }
       return { ...finish("done", resultNote({ state: "done", access: record.access, toolsUsed, unconfirmed })), answer: cutAnswer(text) };
     }
-    if (live.controlLost) return finish("stopped", NOTES.controlLost);
+    if (live.controlLost) return finish("stopped", unconfirmed ? `${NOTES.controlLostOnly} ${NOTES.unconfirmed}` : NOTES.controlLost);
     const state = ["stopped", "timed_out", "interrupted"].includes(status) ? status : "failed";
     const note = resultNote({ state, access: record.access, toolsUsed, unconfirmed, stoppedByPerson: live.stoppedByPerson });
     // Why it failed (for example: it looked at another app, so Agent OS stopped it) comes first.
@@ -991,7 +1042,13 @@ export function createTaskManager(deps = {}) {
       await Promise.race([live.ended, new Promise((resolve) => (timer = setTimeout(resolve, stopWaitMs)))]);
       clearTimeout(timer);
       if (record.state === "working") {
-        await update(record, { state: "stopped", endedAt: iso(), note: resultNote({ state: "stopped", access: record.access, stoppedByPerson: byPerson }) });
+        // Nothing has said that the work ended, so "stopped" is not claimed. follow() corrects this if the confirmation comes later.
+        await update(record, {
+          state: "stopped",
+          endedAt: iso(),
+          unconfirmed: true,
+          note: resultNote({ state: "stopped", access: record.access, unconfirmed: true, stoppedByPerson: byPerson })
+        });
       }
     }
     return toView(record);
@@ -1029,7 +1086,23 @@ export function createTaskManager(deps = {}) {
     records.clear();
     await ensureLoaded();
     syncLock();
+    // Not waited for: Agent OS must not start slower because Hermes is slow or gone.
+    void (async () => {
+      for (const { id } of changed) {
+        const record = records.get(id);
+        if (record?.state === "interrupted" && record.unconfirmed === true) await endAfterRestart(record).catch(() => {});
+      }
+    })();
     return changed.length;
+  }
+
+  // Agent OS was closed or crashed while a task worked. The task's own helper stops Hermes when Agent OS goes away, but it may
+  // have died too, so Hermes is told to stop that session now, and the note says what came out.
+  async function endAfterRestart(record) {
+    const meta = await runs().getRun(record.runId).catch(() => null);
+    const events = (await Promise.resolve(runs().readEvents(record.runId, 0)).catch(() => null)) || [];
+    if (!(await askHermesToEnd(record, sessionIdOf(meta, events)))) return;
+    await update(record, { unconfirmed: false, note: NOTES.restartConfirmed });
   }
 
   // For list_agents: could a helper that is not on this computer be installed after the person's Yes? Remembered for a

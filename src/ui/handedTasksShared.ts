@@ -355,11 +355,20 @@ export interface TrackState {
 
 export const EMPTY_TRACK: TrackState = { seen: [], results: [], dismissed: [] };
 
+const resultUntil = (task: TaskView, now: number) => (task.unconfirmed ? Number.POSITIVE_INFINITY : now + RESULT_MS);
+
 export function trackTasks(state: TrackState, tasks: readonly TaskView[], now: number): TrackState {
   const seen = new Set(state.seen);
   const known = new Set([...state.results.map((r) => r.task.id), ...state.dismissed]);
-  const results = state.results.filter((r) => r.until > now);
+  let results = state.results.filter((r) => r.until > now);
   let changed = results.length !== state.results.length;
+  // "Not confirmed that it stopped" stays until the person dismisses it. When Hermes confirms later, the row says that instead.
+  results = results.map((r) => {
+    const latest = tasks.find((task) => task.id === r.task.id);
+    if (!latest || Boolean(latest.unconfirmed) === Boolean(r.task.unconfirmed)) return r;
+    changed = true;
+    return { task: latest, until: resultUntil(latest, now) };
+  });
   for (const task of tasks) {
     if (isWaiting(task) || isWorking(task) || isInstalling(task)) {
       if (!seen.has(task.id)) {
@@ -369,7 +378,7 @@ export function trackTasks(state: TrackState, tasks: readonly TaskView[], now: n
       continue;
     }
     if (isEnded(task) && seen.has(task.id) && !known.has(task.id)) {
-      results.push({ task, until: now + RESULT_MS });
+      results.push({ task, until: resultUntil(task, now) });
       known.add(task.id);
       changed = true;
     }
@@ -412,8 +421,9 @@ const ENDED_FALLBACK: Record<string, string> = {
   failed: "The task did not finish.",
   stopped: "The task was stopped.",
   timed_out: "The task ran out of time and was stopped.",
-  interrupted: "Agent OS was closed while the task worked, so it was stopped."
+  interrupted: "Agent OS was closed while the task worked. The work may be unfinished."
 };
+export const NOT_CONFIRMED_TEXT = "Hermes has not confirmed that it stopped. It may still be working, so look at it yourself.";
 
 export function resultView(task: TaskView): ResultView {
   if (task.state === "done") {
@@ -421,6 +431,7 @@ export function resultView(task: TaskView): ResultView {
   }
   // The server's note is written for the other app ("The person said No"); here the person reads it.
   const note = task.state === "declined" ? "" : task.note?.replace(/^The person pressed Stop in the Agent OS window\./, "You pressed Stop.");
+  if (task.unconfirmed) return { tone: "warn", text: note || NOT_CONFIRMED_TEXT, canShowAnswer: Boolean(task.answer) };
   const tone = task.state === "declined" || task.state === "expired" || task.state === "cancelled" || task.state === "stopped" ? "neutral" : "warn";
   return { tone, text: note || ENDED_FALLBACK[task.state] || "The task ended.", canShowAnswer: Boolean(task.answer) };
 }

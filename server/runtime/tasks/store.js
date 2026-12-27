@@ -66,7 +66,9 @@ export function createTaskStore({ dir } = {}) {
         Object.assign(task, {
           state: "interrupted",
           endedAt: task.endedAt || at,
-          note: "Agent OS was closed while the helper worked. The work may be unfinished, so check it yourself before relying on it."
+          // The manager then asks Hermes to end it and corrects this when Hermes confirms.
+          unconfirmed: true,
+          note: "Agent OS was closed while the helper worked. Hermes has not confirmed that it stopped. It may still be working, so look at it yourself."
         });
       } else if (task.state === "installing") {
         Object.assign(task, {

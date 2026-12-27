@@ -8,7 +8,7 @@ import { afterEach, test } from "node:test";
 
 import { appRefused, isBrowserApp, resolveApp, resolvedAppRefused } from "../server/runtime/tasks/apps.js";
 import { COMPUTER_TASK_LOCK_MESSAGE, isComputerTaskWorking, setComputerTaskWorking } from "../server/runtime/tasks/lock.js";
-import { fingerprintOf, ONE_TASK_CONTROL, resultNote, warningsFor } from "../server/runtime/tasks/manager.js";
+import { fingerprintOf, NOTES, ONE_TASK_CONTROL, resultNote, warningsFor, workEnded } from "../server/runtime/tasks/manager.js";
 import { createTaskStore } from "../server/runtime/tasks/store.js";
 import { ASK, fakeAdapter, makeTaskStack, sleep, until } from "./helpers/fake-tasks.js";
 
@@ -474,8 +474,110 @@ test("resultNote: honest sentences from the event log", () => {
     resultNote({ state: "done", access: "computer", toolsUsed: [{ name: "web_search", count: 1 }] }),
     "Agent OS did not check this answer itself. The helper did not use the screen, so nothing was read from an app."
   );
-  assert.match(resultNote({ state: "done", access: "talk", unconfirmed: true }), /Hermes did not confirm that the work ended\.$/);
+  assert.match(resultNote({ state: "done", access: "talk", unconfirmed: true }), /Hermes has not confirmed that it stopped\. It may still be working, so look at it yourself\.$/);
   assert.match(resultNote({ state: "failed", access: "talk" }), /did not finish/);
+});
+
+// ---- "stopped" is said only when Hermes confirmed it ------------------------------------------------------------------
+
+const SESSION = { type: "system", text: "Hermes started working.", sessionId: "local-abc" };
+const CONFIRMED = { type: "system", text: "Hermes confirmed the work has ended." };
+const DENIED = { type: "system", text: "Hermes did not confirm that the work ended." };
+const NEVER_STOPPED = /was stopped|has stopped\b/;
+
+test("workEnded: only Hermes's own word or its result counts, and a task that never reached Hermes has nothing to confirm", () => {
+  assert.equal(workEnded({}, [SESSION, CONFIRMED]), "yes");
+  assert.equal(workEnded({}, [SESSION, DENIED]), "unknown");
+  assert.equal(workEnded({}, [SESSION, DENIED, CONFIRMED]), "yes", "the last word counts");
+  assert.equal(workEnded({}, [SESSION]), "unknown", "the helper program died without a word");
+  assert.equal(workEnded({ sessionId: "local-abc" }, []), "unknown", "the events can't be read");
+  assert.equal(workEnded({}, [SESSION, { type: "result", text: "x" }]), "yes");
+  assert.equal(workEnded({}, [SESSION, { type: "text", text: "Hermes confirmed the work has ended." }]), "unknown", "the helper's own words don't count");
+  assert.equal(workEnded({}, []), "yes");
+});
+
+// A stack whose Hermes answers a second request to stop with `ended`.
+async function endStack(ended, overrides = {}) {
+  const s = await makeTaskStack(overrides);
+  s.asked = [];
+  s.ended = ended;
+  s.hermes.interruptTask = async ({ sessionId }) => {
+    s.asked.push(sessionId);
+    return { ended: s.ended };
+  };
+  return s;
+}
+const endedView = (s, id) => until(async () => { const v = await s.manager.get(id); return v.state === "working" ? null : v; });
+
+for (const [status, extra] of [["stopped", [DENIED]], ["stopped", []], ["failed", []], ["timed_out", []], ["interrupted", []]]) {
+  test(`${status}${extra.length ? "" : " without a word"}: Hermes is asked once more; without a yes nothing says that it stopped`, async () => {
+    const s = await endStack(false);
+    const { task } = await s.manager.ask(ASK);
+    await yes(s, task);
+    s.runManager.finish(s.runManager.started[0].id, status, [SESSION, ...extra]);
+    const v = await endedView(s, task.id);
+    assert.deepEqual([v.state, v.unconfirmed, s.asked], [status, true, ["local-abc"]]);
+    assert.ok(v.note.endsWith(NOTES.unconfirmed), v.note);
+    assert.doesNotMatch(v.note, NEVER_STOPPED);
+    // the same end, but Hermes says yes this time
+    const good = await endStack(true);
+    const other = (await good.manager.ask(ASK)).task;
+    await yes(good, other);
+    good.runManager.finish(good.runManager.started[0].id, status, [SESSION, ...extra]);
+    const w = await endedView(good, other.id);
+    assert.equal(w.unconfirmed, false);
+    assert.doesNotMatch(w.note, /not confirmed/);
+  });
+}
+
+test("app control switched off: 'so the helper was stopped' only when Hermes confirmed it", async () => {
+  for (const [events, note, unconfirmed] of [
+    [[SESSION, CONFIRMED], NOTES.controlLost, false],
+    [[SESSION, DENIED], `App control was switched off in Agent OS. ${NOTES.unconfirmed}`, true]
+  ]) {
+    const s = await endStack(false);
+    s.runManager.stopRun = async (id) => s.runManager.finish(id, "stopped", events);
+    const { task } = await s.manager.ask(COMPUTER);
+    await yes(s, task);
+    s.env.offs += 1;
+    const v = await endedView(s, task.id);
+    assert.deepEqual([v.state, v.note, v.unconfirmed], ["stopped", note, unconfirmed]);
+  }
+});
+
+test("Stop: when the work has not ended in time it says 'not confirmed', and corrects itself when the confirmation comes later", async () => {
+  const s = await endStack(false, { stopWaitMs: 60 });
+  s.runManager.stopRun = async () => {}; // the run takes longer than the wait
+  const { task } = await s.manager.ask(ASK);
+  await yes(s, task);
+  const v = await s.manager.stop(task.id, { byPerson: true });
+  assert.deepEqual([v.state, v.unconfirmed], ["stopped", true]);
+  assert.equal(v.note, `${NOTES.personStopped} Agent OS told the helper to stop. ${NOTES.unconfirmed}`);
+  s.runManager.finish(s.runManager.started[0].id, "stopped", [SESSION, CONFIRMED]);
+  const later = await until(async () => { const x = await s.manager.get(task.id); return x.unconfirmed ? null : x; });
+  assert.equal(later.state, "stopped");
+  assert.match(later.note, /^The person pressed Stop in the Agent OS window\. The helper was stopped before it finished\./);
+});
+
+test("restart after a crash: Hermes is told to stop the old session, and the note says what came out", async () => {
+  for (const ended of [true, false]) {
+    const s = await makeTaskStack();
+    const { task } = await s.manager.ask(ASK);
+    await yes(s, task);
+    s.runManager.emit(s.runManager.started[0].id, SESSION);
+    const next = await endStack(ended, { store: createTaskStore({ dir: path.join(s.dir, "tasks") }), runManager: s.runManager });
+    assert.equal(await next.manager.recover(), 1);
+    const first = await next.manager.get(task.id);
+    assert.deepEqual([first.state, first.unconfirmed], ["interrupted", true], "not claimed before Hermes has answered");
+    await until(() => next.asked.length === 1);
+    assert.deepEqual(next.asked, ["local-abc"]);
+    await sleep(30);
+    const v = await next.manager.get(task.id);
+    assert.equal(v.unconfirmed, !ended);
+    assert.match(v.note, ended ? /Hermes has confirmed that it is no longer working on it/ : /Hermes has not confirmed that it stopped/);
+    assert.equal(await next.manager.recover(), 0, "once");
+    setComputerTaskWorking(null);
+  }
 });
 
 test("a web task that used no web tool says so; a computer task that never used the screen says so", async () => {
@@ -487,7 +589,7 @@ test("a web task that used no web tool says so; a computer task that never used 
     const v = await s.manager.get(task.id);
     return v.state === "done" ? v : null;
   });
-  assert.equal(view.note, "Agent OS did not check this answer itself. The helper did not open any web page, so the answer comes from memory. Hermes did not confirm that the work ended.");
+  assert.equal(view.note, "Agent OS did not check this answer itself. The helper did not open any web page, so the answer comes from memory. Hermes has not confirmed that it stopped. It may still be working, so look at it yourself.");
   const { task: c } = await s.manager.ask(COMPUTER);
   await yes(s, c);
   s.runManager.finish(s.runManager.started[1].id, "succeeded", [{ type: "result", text: "Guess", data: { outcome: "completed" } }]);

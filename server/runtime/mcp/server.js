@@ -336,7 +336,12 @@ function whyIsNew(view) {
   return true;
 }
 
+// The task is over for Agent OS, but Hermes has not confirmed that it stopped: never call that "stopped".
+const NOT_CONFIRMED = "Hermes has not confirmed that it stopped. It may still be working.";
+const endIsOpen = (view) => view.unconfirmed === true && view.state !== "done";
+
 function nextFor(view) {
+  if (endIsOpen(view)) return `Tell the person exactly this: "${NOT_CONFIRMED}" Do not say that it was stopped or that the task is done, and do not start it again unless they ask.`;
   const why = waitingWhy(view);
   if (why) return `Tell the person exactly this: "${why}" The question waits in the Agent OS window; open_agent_os opens it if they ask. Then call get_task with waitSeconds 45.`;
   return NEXT[view.state] || "Call get_task to see what happened.";
@@ -405,6 +410,7 @@ async function getTask(tasks, args, ctx) {
     working: `The helper is working (${view.elapsedSeconds} s so far).`,
     done: `The helper finished after ${view.elapsedSeconds} s. ${LABEL}`
   };
+  if (endIsOpen(view)) return taskResult(NOT_CONFIRMED, view);
   return taskResult(where[view.state] || `The task ended: ${view.state.replace(/_/g, " ")}.`, view);
 }
 
@@ -412,6 +418,7 @@ async function stopTask(tasks, args) {
   if (typeof args.taskId !== "string" || !TASK_ID_PATTERN.test(args.taskId)) return refusal(NO_SUCH_TASK);
   const view = await tasks.stop(args.taskId);
   if (!view) return refusal(NO_SUCH_TASK);
+  if (endIsOpen(view)) return taskResult(NOT_CONFIRMED, view);
   return taskResult(`The task is now: ${view.state.replace(/_/g, " ")}.`, view);
 }
 

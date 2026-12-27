@@ -40,6 +40,16 @@ test("the words for each kind of access", () => {
   assert.equal(h.NAME_NOTE, "The app gave this name itself. Agent OS can't check it.");
 });
 
+test("a result that is not confirmed stays until it is dismissed, and changes when Hermes confirms later", () => {
+  const id = task().id;
+  let state = h.trackTasks(h.EMPTY_TRACK, [task({ id, state: "working" })], NOW);
+  state = h.trackTasks(state, [task({ id, state: "stopped", unconfirmed: true, note: "open" })], NOW);
+  assert.equal(h.visibleResults(state, NOW + 86_400_000).length, 1);
+  state = h.trackTasks(state, [task({ id, state: "stopped", unconfirmed: false, note: "ended" })], NOW + 1000);
+  assert.equal(h.visibleResults(state, NOW + 1000)[0].task.note, "ended");
+  assert.equal(h.visibleResults(state, NOW + 86_400_000).length, 0);
+});
+
 test("Yes: off for 700 ms, off while busy or blocked, and the blocked sentence and button", () => {
   const t = task();
   assert.equal(h.yesState(t, NOW, NOW + 100, false).why, "guard");
@@ -116,6 +126,13 @@ test("result wording", () => {
   assert.equal(halted.text, "You pressed Stop. The helper was stopped before it finished.");
   assert.equal(no.text, "You said No. Nothing was started.", "the note is written for the other app, not for this window");
   assert.equal(h.toolsText({ toolsUsed: [{ name: "web_search", count: 3 }] }), "web_search ×3");
+  // Not confirmed by Hermes: a warning that never says "stopped" as a fact, with or without the server's note.
+  for (const state of ["stopped", "failed", "timed_out", "interrupted"]) {
+    const open = h.resultView(task({ state, note: "", unconfirmed: true }));
+    assert.deepEqual([open.tone, open.text], ["warn", h.NOT_CONFIRMED_TEXT], state);
+  }
+  assert.equal(h.NOT_CONFIRMED_TEXT, NOTES.unconfirmed);
+  assert.doesNotMatch(h.resultView(task({ state: "interrupted", note: "" })).text, /stopped/);
   assert.equal(h.toolsText({ toolsUsed: [] }), "No tools were used.");
 });
 

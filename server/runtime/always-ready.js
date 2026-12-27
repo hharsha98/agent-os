@@ -15,12 +15,12 @@
 // launchctl program are given in from outside, and inside a test run nothing real is ever used as a default.
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isTestRun } from "./mcp/local-door.js";
-import { isPluginStarted } from "./plugin-host.js";
+import { ORPHAN_MARKER, isPluginStarted } from "./plugin-host.js";
 import { computerTaskLockBody, isComputerTaskWorking } from "./tasks/lock.js";
 
 export const LABEL = "dev.agentos.plugin";
@@ -127,6 +127,8 @@ function newestBeside(appDir) {
     const candidate = path.join(versions, name, "server", "app");
     if (path.join(versions, name) === mine) continue;
     if (!isFile(path.join(candidate, "server.mjs")) || !isFile(path.join(versions, name, ".claude-plugin", "plugin.json"))) continue;
+    // Claude Code marks a removed or replaced version with this file instead of always deleting the folder.
+    if (fs.existsSync(path.join(versions, name, ${JSON.stringify(ORPHAN_MARKER)}))) continue;
     const version = (readJson(path.join(candidate, "bundle.json")) || {}).version || "0";
     if (!best || newer(version, bestVersion)) {
       best = candidate;
@@ -185,7 +187,12 @@ function removeSelf() {
 
 let appDir = typeof memory.pluginApp === "string" ? memory.pluginApp : null;
 const origin = appDir;
-if (appDir && !isFile(path.join(appDir, "server.mjs"))) {
+const isGone = (dir) => {
+  if (!isFile(path.join(dir, "server.mjs"))) return true;
+  const version = path.dirname(path.dirname(dir));
+  return fs.existsSync(path.join(version, ${JSON.stringify(ORPHAN_MARKER)})) && isFile(path.join(version, ".claude-plugin", "plugin.json"));
+};
+if (appDir && isGone(appDir)) {
   const moved = newestBeside(appDir);
   if (moved) {
     appDir = moved;
@@ -193,7 +200,7 @@ if (appDir && !isFile(path.join(appDir, "server.mjs"))) {
   }
 }
 let program = null;
-if (appDir && isFile(path.join(appDir, "server.mjs")) && isFile(path.join(path.dirname(appDir), "agent-os-mcp.mjs"))) {
+if (appDir && !isGone(appDir) && isFile(path.join(path.dirname(appDir), "agent-os-mcp.mjs"))) {
   program = path.join(path.dirname(appDir), "agent-os-mcp.mjs");
 } else {
   // The plug-in's folder is not there (yet): the newest private copy still starts Agent OS, and the server then decides
@@ -285,6 +292,8 @@ export function findNewerPluginApp(appDir) {
     if (base === mine) continue;
     const candidate = path.join(base, "server", "app");
     try {
+      // A version that Claude Code has marked as left behind is not a newer one.
+      if (existsSync(path.join(base, ORPHAN_MARKER))) continue;
       if (!statSync(path.join(candidate, "server.mjs")).isFile() || !statSync(path.join(base, ".claude-plugin", "plugin.json")).isFile()) continue;
     } catch {
       continue;

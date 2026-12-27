@@ -9,7 +9,8 @@
 //     with one fixed sentence (no task text) is shown instead. At most one browser opening a minute.
 //   - With "Always ready" on (always-ready.js, read from its files) it never ends for being idle, and a vanished plug-in folder
 //     is first checked for an UPDATE (a newer version stands beside it: move over, remove nothing) and must stay gone a few
-//     minutes before it counts as removed; then the start files go first.
+//     minutes before it counts as removed; then the start files go first. "Gone" also means: Claude Code left the version
+//     folder but marked it with an ".orphaned_at" file (after an uninstall or an update), see pluginVersionIsGone.
 //   - It ends by itself: after 30 minutes with nothing waiting or working, no run, no live session, no setup job, no open
 //     page and no MCP call; and, once idle, when the plug-in folder it came from is gone (uninstalled) or when the connection
 //     file now belongs to another Agent OS (the desktop app took over). In the second case it removes what it made first.
@@ -31,6 +32,22 @@ export const TICK_MS = 30000;
 export const REMOVAL_GRACE_MS = 3 * 60 * 1000;
 // A question is given this long to be answered in the chat pop-up before the page is opened for it.
 export const QUESTION_DELAY_MS = 3000;
+
+export const ORPHAN_MARKER = ".orphaned_at";
+// Once the plug-in was removed or replaced, a page or a chat call this recent still keeps a gone server alive. Without it a
+// chat that is still open could start the server by a tool call and see it end again at the next look.
+export const GONE_QUIET_MS = 2 * 60 * 1000;
+
+// Has this plug-in version gone away? `appDir` is <version folder>/server/app. Claude Code does not always delete a removed
+// or replaced version: it can leave the folder and put an ".orphaned_at" file in it (only that it exists counts).
+// The marker is only looked at in a folder that really is a plug-in version (.claude-plugin/plugin.json), so a source
+// checkout or the app itself is never affected.
+export function pluginVersionIsGone(appDir) {
+  if (!appDir) return false;
+  if (!existsSync(path.join(appDir, "server.mjs"))) return true;
+  const versionDir = path.dirname(path.dirname(appDir));
+  return existsSync(path.join(versionDir, ORPHAN_MARKER)) && existsSync(path.join(versionDir, ".claude-plugin", "plugin.json"));
+}
 
 export function isPluginStarted(env = process.env) {
   return env.AGENT_OS_STARTED_BY === "plugin";
@@ -211,15 +228,18 @@ export function createPluginHost({
     return now() - goneSince >= removalGraceMs;
   }
 
+  const inUse = (t) => t > 0 && now() - t >= 0 && now() - t < GONE_QUIET_MS;
+
   // One look: should this server end now?
   async function tick() {
     if (ending) return "ending";
     if (!superseded && connectionIsOthers()) superseded = true;
     const keep = alwaysReady ? await alwaysReady.isOn().catch(() => false) : false;
-    let gone = originServer !== null && !existsSync(originServer);
+    let gone = originServer !== null && pluginVersionIsGone(path.dirname(originServer));
     if (gone && keep) gone = await removalIsReal();
     else if (!gone) goneSince = 0;
     if (await busy()) return "busy";
+    if (gone && (inUse(seen.page) || inUse(seen.mcp))) return "ok";
     if (gone) {
       // The start files first: nothing may be left that starts a server for a plug-in that is not there.
       if (keep) await alwaysReady.turnOff().catch(() => {});

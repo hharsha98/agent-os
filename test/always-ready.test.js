@@ -466,6 +466,112 @@ test("host, always ready on: a folder that stays gone is a removal only after a 
   }
 });
 
+// What Claude Code leaves behind after `claude plugin uninstall` / `update`: the folder stays, with an empty marker file.
+const mark = (version) => writeFile(path.join(version.base, ".orphaned_at"), "");
+
+test("a version marked as left behind is not a newer version; unmarked ones still are", skip, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "agent-os-versions-"));
+  try {
+    const versions = path.join(dir, "agent-os");
+    const old = await writeVersion(versions, "0.4.3");
+    const marked = await writeVersion(versions, "0.4.9");
+    await mark(marked);
+    assert.equal(findNewerPluginApp(old.app), null, "an uninstall with two marked versions finds nothing");
+    const fresh = await writeVersion(versions, "0.4.4");
+    assert.equal(findNewerPluginApp(old.app), fresh.app, "an update finds the new one, not the marked one beside it");
+    await rm(path.join(marked.base, ".orphaned_at"));
+    assert.equal(findNewerPluginApp(old.app), marked.app, "reinstalled: the marker is gone, so it counts again");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("host, always ready on, marker: an uninstall is a removal after the grace time (entry and starter first); busy is never cut off", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "agent-os-host-"));
+  try {
+    const old = await writeVersion(path.join(dir, "versions"), "0.4.3");
+    const clock = { t: 1_000_000 };
+    const state = { on: true };
+    const events = [];
+    const busy = { now: true };
+    const host = createPluginHost({
+      env: { NODE_ENV: "test", AGENT_OS_PLUGIN_APP: old.app },
+      platform: "darwin",
+      getPort: () => 1,
+      now: () => clock.t,
+      exit: () => events.push("exit"),
+      removalGraceMs: 5 * 60 * 1000,
+      probes: { tasks: async () => busy.now },
+      alwaysReady: { isOn: async () => state.on, turnOff: async () => { events.push("turnOff"); state.on = false; }, findNewer: findNewerPluginApp, remember: async () => {} }
+    });
+    assert.equal(await host.tick(), "busy");
+    await mark(old); // uninstalled: the folder stays, only the marker is new
+    clock.t += 10 * 60 * 1000;
+    assert.equal(await host.tick(), "busy", "a working task is never cut off");
+    busy.now = false;
+    assert.equal(await host.tick(), "ok", "just marked: it must stay so for the grace time");
+    clock.t += 6 * 60 * 1000;
+    assert.equal(await host.tick(), "plugin_removed");
+    assert.deepEqual(events, ["turnOff", "exit"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("host, always ready on, marker: an update (old marked, new beside it) moves over and removes nothing; reinstalling counts as there", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "agent-os-host-"));
+  try {
+    const versions = path.join(dir, "versions");
+    const old = await writeVersion(versions, "0.4.3");
+    const clock = { t: 1_000_000 };
+    const state = { on: true };
+    const events = [];
+    const host = createPluginHost({
+      env: { NODE_ENV: "test", AGENT_OS_PLUGIN_APP: old.app },
+      platform: "darwin",
+      getPort: () => 1,
+      now: () => clock.t,
+      exit: () => events.push("exit"),
+      removalGraceMs: 0,
+      alwaysReady: { isOn: async () => state.on, turnOff: async () => events.push("turnOff"), findNewer: findNewerPluginApp, remember: async (a) => events.push(`remember ${path.basename(path.dirname(path.dirname(a)))}`) }
+    });
+    await mark(old);
+    const next = await writeVersion(versions, "0.4.4");
+    assert.equal(await host.tick(), "ok");
+    assert.deepEqual(events, ["remember 0.4.4"]);
+    events.length = 0;
+    clock.t += 60 * 60 * 1000;
+    assert.equal(await host.tick(), "ok", "it now watches the new version");
+    assert.deepEqual(events, []);
+
+    // Reinstalled: a marked version whose marker is gone again is simply there.
+    await mark(next);
+    const other = hostFor({ pluginApp: next.app, alwaysReady: { on: true, newer: null }, clock });
+    assert.equal(await other.host.tick(), "ok", "marked: the grace time starts");
+    await rm(path.join(next.base, ".orphaned_at"));
+    clock.t += 10 * 60 * 1000;
+    assert.equal(await other.host.tick(), "ok");
+    assert.equal(other.events.includes("exit"), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("host: a marker in a folder that is not a plug-in version is ignored", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "agent-os-host-"));
+  try {
+    const v = await writeVersion(path.join(dir, "versions"), "0.4.3", { plugin: false });
+    await mark(v);
+    const clock = { t: 1_000_000 };
+    const { host, events } = hostFor({ pluginApp: v.app, alwaysReady: { on: true, newer: null }, clock });
+    clock.t += 60 * 60 * 1000;
+    assert.equal(await host.tick(), "ok");
+    assert.deepEqual(events, [], "nothing is looked for, nothing ends");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("host: busy work is never cut off, another Agent OS taking over still ends it, and with it off a vanished folder still ends at once as before", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "agent-os-host-"));
   try {
@@ -624,6 +730,40 @@ test("starter: the plug-in was UPDATED meanwhile: it starts from the new version
     assert.equal(started[0].version, "0.4.4");
     assert.equal(JSON.parse(await readFile(path.join(world.folder, "plugin.json"), "utf8")).pluginApp, next.app);
     assert.equal(existsSync(world.plist), true, "an update removes nothing");
+  } finally {
+    await world.cleanup();
+  }
+});
+
+test("starter: the plug-in was UPDATED and Claude Code only marked the old folder: it starts from the new version", skip, async () => {
+  const world = await plugInWorld();
+  try {
+    await world.ar.enable();
+    await writeFile(path.join(world.first.base, ".orphaned_at"), "");
+    const next = await world.addVersion("0.4.4");
+    const run = await world.runStarter();
+    assert.equal(run.code, 0);
+    await waitFor(() => world.connectionAnswers());
+    const started = await world.starts();
+    assert.equal(started.length, 1);
+    assert.equal(started[0].version, "0.4.4");
+    assert.equal(JSON.parse(await readFile(path.join(world.folder, "plugin.json"), "utf8")).pluginApp, next.app);
+    assert.equal(existsSync(world.plist), true, "an update removes nothing");
+  } finally {
+    await world.cleanup();
+  }
+});
+
+test("starter: the plug-in was uninstalled (folder marked, nothing else): it starts nothing and takes its own files away", skip, async () => {
+  const world = await plugInWorld();
+  try {
+    await world.ar.enable();
+    await writeFile(path.join(world.first.base, ".orphaned_at"), "");
+    const run = await world.runStarter();
+    assert.deepEqual({ code: run.code, stdout: run.stdout, stderr: run.stderr }, { code: 0, stdout: "", stderr: "" });
+    assert.deepEqual(await world.starts(), []);
+    assert.equal(existsSync(world.plist), false);
+    assert.equal(existsSync(world.folder), false);
   } finally {
     await world.cleanup();
   }

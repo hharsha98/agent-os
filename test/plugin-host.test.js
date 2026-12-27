@@ -275,6 +275,47 @@ test("when the plug-in's folder is gone it ends once idle, after taking away its
   }
 });
 
+test("Claude Code marks a removed plug-in version with .orphaned_at: it ends once idle; busy or in use is not cut off; a marker without the plug-in's shape is ignored; marker gone again means there", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "agent-os-host-"));
+  try {
+    const version = path.join(home, "agent-os", "0.4.3");
+    const origin = path.join(version, "server", "app");
+    await mkdir(origin, { recursive: true });
+    await mkdir(path.join(version, ".claude-plugin"), { recursive: true });
+    await writeFile(path.join(origin, "server.mjs"), "x");
+    await writeFile(path.join(version, ".claude-plugin", "plugin.json"), "{}");
+    const removed = [];
+    // marker, but the folder is not a plug-in version (no plugin.json): ignored
+    await rm(path.join(version, ".claude-plugin"), { recursive: true });
+    await writeFile(path.join(version, ".orphaned_at"), "");
+    const fresh = hostOn({ env: { AGENT_OS_PLUGIN_APP: origin }, probes: { tasks: async () => false } });
+    fresh.clock.t += 5 * MINUTE;
+    assert.equal(await fresh.host.tick(), "ok", "ignored");
+    // with the plug-in's shape the marker counts; the marker removed again means it is there
+    await mkdir(path.join(version, ".claude-plugin"), { recursive: true });
+    await writeFile(path.join(version, ".claude-plugin", "plugin.json"), "{}");
+    await rm(path.join(version, ".orphaned_at"));
+    assert.equal(await fresh.host.tick(), "ok", "reinstalled: there");
+    await writeFile(path.join(version, ".orphaned_at"), "");
+    const busy = { v: true };
+    const b = hostOn({ env: { AGENT_OS_PLUGIN_APP: origin }, probes: { tasks: async () => busy.v }, connectionFile: { remove: async () => removed.push("cf") } });
+    assert.equal(await b.host.tick(), "busy", "uninstalled but a task works: not cut off");
+    assert.equal(b.exits.length, 0);
+    busy.v = false;
+    // a page or a chat call a moment ago: a chat that is still open may have started this server; it is not ended under it
+    notePageSeen(b.clock.t - 10 * 1000);
+    assert.equal(await b.host.tick(), "ok");
+    assert.equal(b.exits.length, 0);
+    b.clock.t += 3 * MINUTE;
+    assert.equal(await b.host.tick(), "plugin_removed");
+    assert.equal(b.exits.length, 1);
+    assert.deepEqual(removed, ["cf"], "its connection file goes first");
+  } finally {
+    notePageSeen(0);
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("when the connection file belongs to another Agent OS it takes no new task and ends once idle, leaving that file alone", async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "agent-os-host-"));
   try {

@@ -35,7 +35,7 @@ const PAGE_CONTEXT =
   'Call get_task with waitSeconds 45, and again, until finished is true.'
 const STARTED_CONTEXT =
   'The person pressed "Hand over" in Claude Code. That is their Yes and the task has started, so the answer above, which still says it ' +
-  'waits for a Yes in the Agent OS window, is out of date: do not send them there. ' +
+  'waits for a Yes in the Agent OS window, is out of date: send them there only if get_task says so later. ' +
   'Call get_task with waitSeconds 45, and again, until finished is true.'
 const MYSELF_CONTEXT =
   'The person pressed "I do it myself". Nothing was handed over. Do not ask again, ' +

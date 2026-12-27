@@ -365,6 +365,23 @@ test("a wrong fingerprint is 409 text_changed and starts nothing; a bad body is 
   });
 });
 
+test("a question answered in the chat is no longer shown there: the page stays back after a Yes and comes when the Yes is refused", async () => {
+  await withChat(async ({ s, chat, chatCall, pairAndAllow, yes }) => {
+    const { key } = await pairAndAllow();
+    let pageNeeded = 0;
+    chat.onPairingWaiting(() => (pageNeeded += 1));
+    const { task } = await s.manager.ask(ASK);
+    await chatCall("POST", `/tasks/${task.id}/showing`, { body: { on: true } });
+    s.env.level = 0;
+    assert.equal((await yes(task.id, task, key)).status, 409);
+    assert.deepEqual([chat.isShownInChat(task.id), pageNeeded], [false, 1]);
+    s.env.level = 1;
+    await chatCall("POST", `/tasks/${task.id}/showing`, { body: { on: true } });
+    assert.equal((await yes(task.id, task, key)).status, 200);
+    assert.deepEqual([chat.isShownInChat(task.id), pageNeeded], [false, 1]);
+  });
+});
+
 test("the manager's own checks still decide: level 0 refuses even an allowed chat Yes, and so does the start switch; a computer task needs no level 2", async () => {
   await withChat(async ({ s, pairAndAllow, yes }) => {
     const { task } = await s.manager.ask(ASK);

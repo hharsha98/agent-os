@@ -104,7 +104,7 @@ function oneLine(text, max) {
 export function activityLine(event) {
   if (!event || typeof event !== "object") return "";
   if (event.type === "tool") return oneLine(event.text || event.name || "", ACTIVITY_CHARS);
-  if (event.type === "approval") return oneLine(`${event.allowed ? "Allowed" : "Refused"}: ${event.text || ""}`, ACTIVITY_CHARS);
+  if (event.type === "approval") return oneLine(`${event.allowed ? "Allowed" : `Refused${event.why ? ` (${event.why})` : ""}`}: ${event.text || ""}`, ACTIVITY_CHARS);
   if (event.type === "text") return oneLine(event.text, ACTIVITY_CHARS);
   return "";
 }

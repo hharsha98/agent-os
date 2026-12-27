@@ -141,3 +141,27 @@ test("a name with hidden characters cannot disguise who asks or which app is use
   assert.ok(heading.includes("\u2039U+202E\u203a"));
   assert.ok(!h.accessText(sly).text.includes("\u200b"));
 });
+
+test("activity: technical lines become plain words, and the line itself stays as the detail", () => {
+  const at = (line, over = {}) => h.activityView(task({ state: "working", access: "computer", apps: ["Calculator"], activity: [line], ...over }));
+  const click = "Allowed: computer_use: click at (168, 321) [FOREGROUND — briefly raises the window / changes focus]";
+  assert.deepEqual(at(click), { text: "Clicking in Calculator", detail: click });
+  assert.equal(at("Allowed: computer_use: click element #13").text, "Clicking in Calculator");
+  assert.equal(at("Allowed: computer_use: key 'Escape' [FOREGROUND]").text, "Pressing keys in Calculator");
+  assert.equal(at("Allowed: computer_use: type 'abc'").text, "Typing in Calculator");
+  assert.equal(at("Allowed: computer_use: something new").text, "Working in Calculator");
+  assert.equal(at(click, { apps: ["Calculator", "Notes"] }).text, "Clicking in the apps you allowed");
+  assert.equal(at("Refused (not one of the approved apps): computer_use: click at (1, 2)").text, "Agent OS refused a step: not one of the approved apps");
+  assert.equal(at('computer_use {"action":"capture","app":"Calculator"}').text, "Looking at Calculator");
+  assert.equal(at('computer_use {"action":"program","code":"click(1,2);"}').text, "Working in Calculator");
+  assert.equal(at('web_extract {"urls":["https://example.com/a?b"]}').text, "Reading example.com");
+  assert.equal(at('web_search {"query":"x"}').text, "Searching the web");
+  assert.deepEqual(at("I will clear it first."), { text: "I will clear it first.", detail: "" }, "the helper's own words stay as they are");
+  assert.deepEqual(h.activityView(task({ state: "working", activity: [] })), { text: "Starting…", detail: "" });
+});
+
+test("Yes: for the first moment the button says why it does nothing", () => {
+  const web = task({ access: "web", warnings: ["Where the data goes."], blockedBy: null });
+  assert.equal(h.yesLabel(h.yesState(web, 1000, 1100, false)), "Read first…");
+  assert.equal(h.yesLabel(h.yesState(web, 1000, 9000, false)), "Yes, start it");
+});

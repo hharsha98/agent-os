@@ -37,6 +37,11 @@ const wrap = (text) => JSON.stringify({ output: JSON.stringify({ _multimodal: tr
 test("readTarget: the first line of a plain capture names the app (and only the first line)", () => {
   const result = wrap("capture mode=som 396x700 app=Calculator window='Calculator'\n32 interactable element(s):\nlabel app=Safari window='x'");
   assert.deepEqual(readTarget(result), { pid: null, windowId: null, app: "Calculator" });
+  const lines = (first) => readTarget(wrap(`${first}\n0 interactable element(s):`))?.app ?? null;
+  assert.equal(lines("capture mode=som 477x85 app=Calculator"), "Calculator", "a window without a title");
+  assert.equal(lines(`capture mode=som 9x9 app=Notes window="Harry's list"`), "Notes", "a title with an apostrophe");
+  assert.equal(lines(`capture mode=som 9x9 app=Safari window="a window='b' app=Calculator"`), "Safari", "a title never names the app");
+  assert.equal(lines("capture mode=som 9x9 window='app=Calculator'"), null, "no app is no app");
   const later = wrap("32 interactable element(s):\ncapture mode=som 1x1 app=Safari window='x'");
   assert.equal(readTarget(later), null, "text of the window further down is never read");
 });
@@ -953,6 +958,7 @@ test("buildTaskRun: the runner's lines become the events of a task run", async (
   assert.deepEqual(parse({ type: "tool", name: "web_search", preview: '{"q":1}' }), [{ type: "tool", name: "web_search", text: 'web_search {"q":1}' }]);
   assert.deepEqual(parse({ type: "text", text: "hi" }), [{ type: "text", text: "hi" }]);
   assert.deepEqual(parse({ type: "approval", text: "click", allowed: false }), [{ type: "approval", text: "click", allowed: false }]);
+  assert.equal(parse({ type: "approval", text: "click", allowed: false, why: "not one of the approved apps" })[0].why, "not one of the approved apps");
   const result = parse({ type: "result", outcome: "completed", text: "A", usage: { input: 2, output: 3 } });
   assert.deepEqual(result[0], { type: "result", text: "A", data: { outcome: "completed" } });
   assert.deepEqual(result[1], { type: "usage", inputTokens: 2, outputTokens: 3 });

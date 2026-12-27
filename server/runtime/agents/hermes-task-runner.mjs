@@ -102,7 +102,8 @@ export function appNameApproved(apps, name) {
 // Never read: what follows the capture line (anybody may have written the text of a window), and the "output" of a
 // program (what the helper's own script printed). A helper that was talked into it could write a false target there.
 
-const CAPTURE_LINE = /^capture mode=\w+ \d+x\d+ app=(.+?) window='/;
+// The title is left out when the window has none, and stands in double quotes when it holds an apostrophe.
+const CAPTURE_LINE = /^capture mode=\w+ \d+x\d+ app=(.+?)(?: window=['"].*)?$/;
 // The first text of a result whose JSON may be cut off later on.
 const FIRST_TEXT = /^\{"_multimodal":\s*true,\s*"content":\s*\[\s*\{"type":\s*"text",\s*"text":\s*("(?:[^"\\]|\\.)*)("?)/;
 
@@ -515,7 +516,7 @@ export function startTask(job, io, deps = {}) {
       appAllowed
     });
     if (verdict.allow && verdict.focused && call) call.focused = verdict.focused;
-    out({ type: "approval", text: command.slice(0, 300), allowed: verdict.allow });
+    out({ type: "approval", text: command.slice(0, 300), allowed: verdict.allow, ...(verdict.allow ? {} : { why: verdict.why }) });
     // Awaited, so the answer is really sent before the next event is handled or the task ends.
     await gw
       .rpc(

@@ -234,6 +234,59 @@ export function lastActivity(task: TaskView): string {
   return line || "Starting…";
 }
 
+// What the helper is doing, in plain words, from the technical line the server sends. The line itself stays behind
+// "Details". A line in no known form (mostly the helper's own words) is shown as it is and has no details.
+export interface ActivityView {
+  text: string;
+  detail: string;
+}
+
+const INPUT_WORDS: Array<[RegExp, string]> = [
+  [/^(?:click|double_click|right_click|middle_click)\b/, "Clicking in"],
+  [/^(?:type|set_value)\b/, "Typing in"],
+  [/^key\b/, "Pressing keys in"],
+  [/^scroll\b/, "Scrolling in"],
+  [/^(?:drag|move)\b/, "Moving the mouse in"],
+  [/^(?:focus|bring_to_front)\b/, "Bringing to the front:"]
+];
+
+function appsText(task: Pick<TaskView, "apps">): string {
+  return task.apps.length === 1 ? task.apps[0] : "the apps you allowed";
+}
+
+function hostIn(text: string): string {
+  return /https?:\/\/([^/"'\s?#\\]+)/i.exec(text)?.[1] ?? "";
+}
+
+export function activityView(task: TaskView): ActivityView {
+  const line = lastActivity(task);
+  const asked = /^(Allowed|Refused)(?: \((.+?)\))?: computer_use: (.*)$/.exec(line);
+  if (asked) {
+    const [, verdict, why, action] = asked;
+    if (verdict === "Refused") return { text: `Agent OS refused a step${why ? `: ${why}` : ""}`, detail: line };
+    const words = INPUT_WORDS.find(([pattern]) => pattern.test(action))?.[1] ?? "Working in";
+    return { text: `${words} ${appsText(task)}`, detail: line };
+  }
+  if (/^computer_use \{/.test(line)) {
+    if (/"action":"capture"/.test(line)) return { text: `Looking at ${appsText(task)}`, detail: line };
+    if (/"action":"list_apps"/.test(line)) return { text: "Looking at which apps are open", detail: line };
+    return { text: `Working in ${appsText(task)}`, detail: line };
+  }
+  if (/^web_search\b/.test(line)) return { text: "Searching the web", detail: line };
+  if (/^web_\w+ /.test(line)) return { text: hostIn(line) ? `Reading ${hostIn(line)}` : "Reading a web page", detail: line };
+  return { text: line, detail: "" };
+}
+
+// The words on the Yes button. For a moment after a card appears Yes does nothing, so that a click or key press meant
+// for something else can't start a task; the button says so instead of only being grey.
+export const YES_LABEL = "Yes, start it";
+export const YES_GUARD_LABEL = "Read first…";
+export const YES_GUARD_HINT = "Yes works in a moment, so that a stray click can't start a task.";
+
+export function yesLabel(state: Pick<YesState, "why">): string {
+  return state.why === "guard" ? YES_GUARD_LABEL : YES_LABEL;
+}
+
 export function stopLabel(stopping: boolean): string {
   return stopping ? "Stopping…" : "Stop";
 }

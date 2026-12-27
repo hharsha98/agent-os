@@ -24,7 +24,7 @@ import {
   controllingText,
   dismissResult,
   guardLeftMs,
-  lastActivity,
+  activityView,
   pinResult,
   positionText,
   safetyButtonLabel,
@@ -38,6 +38,8 @@ import {
   waitingTasks,
   workingText,
   workingTasks,
+  YES_GUARD_HINT,
+  yesLabel,
   yesState
 } from "../handedTasksShared";
 import type { TrackState } from "../handedTasksShared";
@@ -161,9 +163,9 @@ function Question({
           <X size={16} aria-hidden="true" />
           No
         </button>
-        <button type="button" className="os-btn os-btn--secondary os-handed__btn" disabled={yes.disabled} onClick={() => void send("yes")}>
+        <button type="button" className="os-btn os-btn--secondary os-handed__btn" disabled={yes.disabled} title={yes.why === "guard" ? YES_GUARD_HINT : undefined} onClick={() => void send("yes")}>
           <Check size={16} aria-hidden="true" />
-          Yes, start it
+          {yesLabel(yes)}
         </button>
         {yes.openSafety ? (
           <button type="button" className="os-btn os-btn--ghost" onClick={() => navigateTo("safety")}>
@@ -196,6 +198,7 @@ function WorkingRow({ task, now, onStopped }: { task: TaskView; now: number; onS
     }
   }
   const computer = task.access === "computer";
+  const activity = activityView(task);
   return (
     <div className={`os-handed__work${computer ? " os-handed__work--bar" : ""}`} data-handed-work={task.id}>
       {computer ? (
@@ -207,7 +210,13 @@ function WorkingRow({ task, now, onStopped }: { task: TaskView; now: number; onS
       <div className="os-handed__workrow">
         <div className="os-handed__worktext">
           <p className="os-handed__workline">{workingText(task, now)}</p>
-          <p className="os-handed__activity">{visibleText(lastActivity(task))}</p>
+          <p className="os-handed__activity">{visibleText(activity.text)}</p>
+          {activity.detail ? (
+            <details className="os-handed__details">
+              <summary>Details</summary>
+              <p className="os-handed__activity os-mono">{visibleText(activity.detail)}</p>
+            </details>
+          ) : null}
         </div>
         <button type="button" className="os-btn os-btn--secondary" disabled={stopping} onClick={() => void stop()}>
           <Square size={14} aria-hidden="true" />

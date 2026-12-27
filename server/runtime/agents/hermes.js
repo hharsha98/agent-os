@@ -563,7 +563,7 @@ function parseTaskLine(line) {
     case "text":
       return [{ type: "text", text: String(evt.text ?? "") }];
     case "approval":
-      return [{ type: "approval", text: String(evt.text ?? ""), allowed: evt.allowed === true }];
+      return [{ type: "approval", text: String(evt.text ?? ""), allowed: evt.allowed === true, ...(typeof evt.why === "string" && evt.why ? { why: evt.why } : {}) }];
     case "result": {
       const events = [{ type: "result", text: String(evt.text ?? ""), data: { outcome: String(evt.outcome ?? "") } }];
       const input = Number(evt.usage?.input);

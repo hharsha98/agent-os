@@ -171,6 +171,12 @@
   color: var(--os-text-2);
   overflow-wrap: anywhere;
 }
+.os-handed__details summary {
+  width: fit-content;
+  font-size: var(--os-fs-12);
+  color: var(--os-text-2);
+  cursor: pointer;
+}
 .os-handed__work {
   border-color: var(--os-line-2);
 }

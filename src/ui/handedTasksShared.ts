@@ -1,0 +1,325 @@
+// The pure rules and words of the question card ("a connected app asks for something"): which task is on the card, what
+// the card says for each kind of access, when Yes may be pressed, how long a task has worked, and which finished tasks
+// get a short result. No React and no browser: the component only draws what these functions say, and
+// test/handed-tasks-ui.test.js loads this file straight from src/ (only `import type`, so Node can strip the types).
+import type { TaskAccess, TaskView } from "../tasksApi";
+
+// How often the list is read while the page is visible.
+export const TASKS_POLL_MS = 2000;
+// A click meant for the page underneath must never become an answer: Yes stays off for this long after a card appears
+// or changes to another task (or to the same task with other text).
+export const YES_GUARD_MS = 700;
+// A finished task shows a short result for this long, or until it is dismissed.
+export const RESULT_MS = 12_000;
+
+export const ENDED_STATES = ["declined", "expired", "cancelled", "done", "failed", "stopped", "timed_out", "interrupted"] as const;
+
+export function isWaiting(task: TaskView): boolean {
+  return task.state === "waiting_for_yes";
+}
+export function isWorking(task: TaskView): boolean {
+  return task.state === "working";
+}
+export function isEnded(task: TaskView): boolean {
+  return (ENDED_STATES as readonly string[]).includes(task.state);
+}
+
+function time(iso: string): number {
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? t : 0;
+}
+
+// The tasks that wait for a Yes, the oldest question first: the one that has waited longest is the one on the card.
+export function waitingTasks(tasks: readonly TaskView[]): TaskView[] {
+  return tasks
+    .filter(isWaiting)
+    .sort((a, b) => time(a.createdAt) - time(b.createdAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+// The tasks at work, the one that began first on top.
+export function workingTasks(tasks: readonly TaskView[]): TaskView[] {
+  return tasks
+    .filter(isWorking)
+    .sort((a, b) => time(a.startedAt ?? a.createdAt) - time(b.startedAt ?? b.createdAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+// "1 of 3" while more than one question waits; nothing while there is one.
+export function positionText(index: number, total: number): string {
+  return total > 1 ? `${index + 1} of ${total}` : "";
+}
+
+// The badge in the top bar, next to the "Waiting for you" one.
+export function questionBadgeText(count: number): string {
+  if (count <= 0) return "";
+  return count === 1 ? "1 question" : `${count} questions`;
+}
+
+export const NAME_NOTE = "The app gave this name itself. Agent OS can't check it.";
+export const WHILE_WORKING_NOTE = "While it works it can move the mouse and bring windows to the front. Don't type passwords until it is done.";
+export const CARD_REGION_LABEL = "A connected app asks for something";
+
+// The app chose this name itself, so it is shown on one line with every hidden character made visible.
+export function askerName(task: Pick<TaskView, "askedBy">): string {
+  return visibleText(task.askedBy.replace(/\s+/g, " ")).trim();
+}
+
+export function cardHeading(task: Pick<TaskView, "askedBy" | "agentLabel">): string {
+  return `${askerName(task)} wants to hand a task to ${task.agentLabel}`;
+}
+
+// What the live region says once when a card first shows. It names the app and the agent; the words of the task are
+// left to the card itself.
+export function announcement(task: TaskView, total: number): string {
+  const more = total > 1 ? ` ${total} questions are waiting.` : "";
+  return `A connected app asks for something. ${cardHeading(task)}.${more}`;
+}
+
+// "Calculator", "Calculator and Notes", "Calculator, Notes and Safari".
+export function joinNames(names: readonly string[]): string {
+  if (names.length === 0) return "";
+  if (names.length === 1) return names[0];
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+export interface AccessText {
+  access: TaskAccess;
+  // The sentence after "It may use:".
+  text: string;
+  // Extra lines under it (only for a computer task).
+  extra: string[];
+}
+
+export function accessText(task: Pick<TaskView, "agent" | "access" | "apps">): AccessText {
+  if (task.access === "talk") return { access: "talk", text: "Nothing. It can only think and answer.", extra: [] };
+  if (task.access === "web") return { access: "web", text: "Only the web: search and read pages. No files, no apps.", extra: [] };
+  if (task.agent === "openclaw") {
+    return { access: "computer", text: "Everything OpenClaw is set up to use on this Mac.", extra: [WHILE_WORKING_NOTE] };
+  }
+  const apps = task.apps.length > 0 ? `Apps it will open: ${joinNames(task.apps.map(visibleText))}.` : "It will not open any app by itself.";
+  return { access: "computer", text: `Screen, mouse and keyboard of this Mac. ${apps}`, extra: [WHILE_WORKING_NOTE] };
+}
+
+// A clock time as HH:MM on a 24 hour clock (the same words for everyone, and the same in a test).
+export function clockTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+export function askedLine(task: Pick<TaskView, "createdAt" | "expiresAt">): string {
+  const asked = clockTime(task.createdAt);
+  const ends = clockTime(task.expiresAt);
+  if (!asked) return "";
+  return ends ? `Asked ${asked}, the question ends at ${ends}` : `Asked ${asked}`;
+}
+
+// The exact words of the task, made safe to look at. Plain text only (the component never builds HTML from it), and
+// every character that could hide something becomes a visible code: an ordinary control character becomes its picture
+// (U+2400 plus its number, so a tab is ␉), and a bidi mark, a zero-width character or a line separator becomes ‹U+202E›.
+// A line break stays a line break, so a long task keeps its shape.
+export function visibleText(text: string): string {
+  const out: string[] = [];
+  const chars = Array.from(text.replace(/\r\n/g, "\n"));
+  for (const ch of chars) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (ch === "\n") out.push(ch);
+    else if (code < 0x20) out.push(String.fromCodePoint(0x2400 + code));
+    else if (code === 0x7f) out.push("\u2421");
+    else if (isHidden(code)) out.push(`\u2039U+${code.toString(16).toUpperCase().padStart(4, "0")}\u203a`);
+    else out.push(ch);
+  }
+  return out.join("");
+}
+
+// C1 controls, the zero-width and bidi marks, line and paragraph separators, the byte order mark, the soft hyphen, and
+// the invisible "tag" characters.
+function isHidden(code: number): boolean {
+  return (
+    (code >= 0x80 && code <= 0x9f) ||
+    code === 0xad ||
+    code === 0x61c ||
+    code === 0x180e ||
+    (code >= 0x200b && code <= 0x200f) ||
+    (code >= 0x2028 && code <= 0x202e) ||
+    (code >= 0x2060 && code <= 0x206f) ||
+    code === 0xfeff ||
+    (code >= 0xfff9 && code <= 0xfffb) ||
+    (code >= 0xe0000 && code <= 0xe007f)
+  );
+}
+
+// ---- Yes and No -------------------------------------------------------------------------------------------------
+
+// A card is one task with one text: if either changes, it counts as a new card and the guard starts again.
+export function cardKey(task: Pick<TaskView, "id" | "fingerprint">): string {
+  return `${task.id}:${task.fingerprint}`;
+}
+
+export function guardLeftMs(shownAt: number, now: number): number {
+  return Math.max(0, YES_GUARD_MS - (now - shownAt));
+}
+
+export const OPEN_SAFETY_CODES = ["execution_gate_off", "machine_control_off"] as const;
+
+export function wantsOpenSafety(task: Pick<TaskView, "blockedBy">): boolean {
+  return Boolean(task.blockedBy && (OPEN_SAFETY_CODES as readonly string[]).includes(task.blockedBy.code));
+}
+
+export interface YesState {
+  disabled: boolean;
+  why: "blocked" | "guard" | "busy" | null;
+  // The sentence shown on the card when Yes is not possible (blocked only).
+  message: string;
+  openSafety: boolean;
+}
+
+// The server's warning sentences (where the data goes, signed-in websites). A missing or odd value is an empty list.
+export function taskWarnings(task: Pick<TaskView, "warnings">): string[] {
+  const w = (task as { warnings?: unknown }).warnings;
+  return Array.isArray(w) ? w.filter((x): x is string => typeof x === "string" && x.trim() !== "") : [];
+}
+
+export const NO_WARNINGS_MESSAGE = "Agent OS could not say where your data goes, so this can't be started.";
+
+// The words on the button that takes the person to the Safety page.
+export function safetyButtonLabel(task: Pick<TaskView, "blockedBy">): string {
+  return task.blockedBy?.code === "machine_control_off" ? "Turn on Machine control" : "Open Safety";
+}
+
+export function yesState(task: TaskView, shownAt: number, now: number, busy: boolean): YesState {
+  if (task.blockedBy) {
+    return { disabled: true, why: "blocked", message: task.blockedBy.message, openSafety: wantsOpenSafety(task) };
+  }
+  // A web or computer task must come with the sentences that say where its data goes; without them Yes is not offered.
+  if ((task.access === "computer" || task.access === "web") && taskWarnings(task).length === 0) {
+    return { disabled: true, why: "blocked", message: NO_WARNINGS_MESSAGE, openSafety: false };
+  }
+  if (busy) return { disabled: true, why: "busy", message: "", openSafety: false };
+  if (guardLeftMs(shownAt, now) > 0) return { disabled: true, why: "guard", message: "", openSafety: false };
+  return { disabled: false, why: null, message: "", openSafety: false };
+}
+
+// ---- Work in progress -------------------------------------------------------------------------------------------
+
+// "0:42", "12:05", "1:02:09".
+export function elapsedText(seconds: number): string {
+  const total = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const ss = String(s).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+// A working task counts up from its start, so the clock moves between two reads; any other task shows what the server said.
+export function liveSeconds(task: Pick<TaskView, "state" | "startedAt" | "elapsedSeconds">, now: number): number {
+  if (task.state === "working" && task.startedAt) return Math.max(task.elapsedSeconds, Math.floor((now - time(task.startedAt)) / 1000));
+  return task.elapsedSeconds;
+}
+
+export function shortAgentName(label: string): string {
+  return label.replace(/\s+Agent$/i, "");
+}
+
+export function workingText(task: TaskView, now: number): string {
+  return `${task.agentLabel} is working for ${askerName(task)} · ${elapsedText(liveSeconds(task, now))}`;
+}
+
+export function controllingText(task: TaskView): string {
+  return `${shortAgentName(task.agentLabel)} is controlling this Mac`;
+}
+
+export function lastActivity(task: TaskView): string {
+  const line = task.activity.length > 0 ? task.activity[task.activity.length - 1] : "";
+  return line || "Starting…";
+}
+
+export function stopLabel(stopping: boolean): string {
+  return stopping ? "Stopping…" : "Stop";
+}
+
+// ---- Results ----------------------------------------------------------------------------------------------------
+
+// What this window has seen: tasks it saw waiting or working, and the short results it still shows. Only a task the
+// window saw is ever shown as a result, so opening the app later never greets the person with old answers.
+export interface TrackState {
+  seen: string[];
+  results: { task: TaskView; until: number }[];
+  dismissed: string[];
+}
+
+export const EMPTY_TRACK: TrackState = { seen: [], results: [], dismissed: [] };
+
+export function trackTasks(state: TrackState, tasks: readonly TaskView[], now: number): TrackState {
+  const seen = new Set(state.seen);
+  const known = new Set([...state.results.map((r) => r.task.id), ...state.dismissed]);
+  const results = state.results.filter((r) => r.until > now);
+  let changed = results.length !== state.results.length;
+  for (const task of tasks) {
+    if (isWaiting(task) || isWorking(task)) {
+      if (!seen.has(task.id)) {
+        seen.add(task.id);
+        changed = true;
+      }
+      continue;
+    }
+    if (isEnded(task) && seen.has(task.id) && !known.has(task.id)) {
+      results.push({ task, until: now + RESULT_MS });
+      known.add(task.id);
+      changed = true;
+    }
+  }
+  // An entry that has already left the visible list stays in `dismissed` so it never comes back.
+  const dismissed = state.dismissed.slice();
+  for (const r of state.results) if (r.until <= now && !dismissed.includes(r.task.id)) dismissed.push(r.task.id);
+  if (!changed && dismissed.length === state.dismissed.length) return state;
+  return { seen: [...seen], results, dismissed };
+}
+
+export function dismissResult(state: TrackState, id: string): TrackState {
+  return {
+    ...state,
+    results: state.results.filter((r) => r.task.id !== id),
+    dismissed: state.dismissed.includes(id) ? state.dismissed : [...state.dismissed, id]
+  };
+}
+
+// A person who opened the answer is reading it: it stays until they dismiss it.
+export function pinResult(state: TrackState, id: string): TrackState {
+  return { ...state, results: state.results.map((r) => (r.task.id === id ? { ...r, until: Number.POSITIVE_INFINITY } : r)) };
+}
+
+// The result rows to draw, oldest first.
+export function visibleResults(state: TrackState, now: number): TrackState["results"] {
+  return state.results.filter((r) => r.until > now);
+}
+
+export interface ResultView {
+  tone: "ok" | "neutral" | "warn";
+  text: string;
+  canShowAnswer: boolean;
+}
+
+const ENDED_FALLBACK: Record<string, string> = {
+  declined: "You said no. Nothing was started.",
+  expired: "Nobody answered in time, so nothing was started.",
+  cancelled: "The app withdrew the question. Nothing was started.",
+  failed: "The task did not finish.",
+  stopped: "The task was stopped.",
+  timed_out: "The task ran out of time and was stopped.",
+  interrupted: "Agent OS was closed while the task worked, so it was stopped."
+};
+
+export function resultView(task: TaskView): ResultView {
+  if (task.state === "done") {
+    return { tone: "ok", text: `Done. The answer went back to ${askerName(task)}.`, canShowAnswer: true };
+  }
+  const tone = task.state === "declined" || task.state === "expired" || task.state === "cancelled" || task.state === "stopped" ? "neutral" : "warn";
+  return { tone, text: task.note || ENDED_FALLBACK[task.state] || "The task ended.", canShowAnswer: Boolean(task.answer) };
+}
+
+// "web_search ×3, read_page ×1" for the tools the helper really used (from the event log, not its word).
+export function toolsText(task: Pick<TaskView, "toolsUsed">): string {
+  if (task.toolsUsed.length === 0) return "No tools were used.";
+  return task.toolsUsed.map((t) => `${t.name} ×${t.count}`).join(", ");
+}

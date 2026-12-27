@@ -1,0 +1,139 @@
+// The question card's pure rules and words (src/ui/handedTasksShared.ts): which question shows first, "1 of 3", the words for
+// each kind of access, when Yes may be pressed, the clock, which finished tasks get a result, and visibleText. No server and
+// no browser. Node strips the types itself; the file keeps only `import type` imports.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import * as h from "../src/ui/handedTasksShared.ts";
+
+const NOW = new Date(2026, 11, 27, 14, 0, 0).getTime();
+const iso = (msAgo) => new Date(NOW - msAgo).toISOString();
+const task = (over = {}) => ({
+  id: "task_1", state: "waiting_for_yes", agent: "hermes", agentLabel: "Hermes Agent", task: "Add 2 and 2", access: "talk", apps: [],
+  reason: "", askedBy: "Claude Code", createdAt: iso(60_000), expiresAt: iso(-540_000), startedAt: null, endedAt: null,
+  elapsedSeconds: 0, fingerprint: "a".repeat(64), activity: [], runId: null, answer: null, toolsUsed: [], note: "", blockedBy: null,
+  warnings: ["Your task goes to the model your Hermes uses."], ...over
+});
+
+test("the oldest question is on the card, with '1 of 3' only when more than one waits", () => {
+  const list = [task({ id: "c", createdAt: iso(1000) }), task({ id: "a", createdAt: iso(90_000) }), task({ id: "b", createdAt: iso(5000) }), task({ id: "w", state: "working" })];
+  assert.deepEqual(h.waitingTasks(list).map((t) => t.id), ["a", "b", "c"]);
+  assert.equal(h.positionText(0, 3), "1 of 3");
+  assert.equal(h.positionText(0, 1), "");
+  assert.equal(h.questionBadgeText(1), "1 question");
+  assert.equal(h.questionBadgeText(3), "3 questions");
+  assert.equal(h.questionBadgeText(0), "");
+  assert.equal(h.cardHeading(task()), "Claude Code wants to hand a task to Hermes Agent");
+});
+
+test("the words for each kind of access", () => {
+  assert.equal(h.accessText(task({ access: "talk" })).text, "Nothing. It can only think and answer.");
+  assert.equal(h.accessText(task({ access: "web" })).text, "Only the web: search and read pages. No files, no apps.");
+  const c = h.accessText(task({ access: "computer", apps: ["Calculator"] }));
+  assert.equal(c.text, "Screen, mouse and keyboard of this Mac. Apps it will open: Calculator.");
+  assert.deepEqual(c.extra, ["While it works it can move the mouse and bring windows to the front. Don't type passwords until it is done."]);
+  assert.match(h.accessText(task({ access: "computer", apps: ["A", "B", "C"] })).text, /A, B and C\./);
+  const o = h.accessText(task({ agent: "openclaw", access: "computer" }));
+  assert.equal(o.text, "Everything OpenClaw is set up to use on this Mac.");
+  assert.equal(h.accessText(task({ access: "web" })).extra.length, 0);
+  assert.equal(h.NAME_NOTE, "The app gave this name itself. Agent OS can't check it.");
+});
+
+test("Yes: off for 700 ms, off while busy or blocked, and the blocked sentence and button", () => {
+  const t = task();
+  assert.equal(h.yesState(t, NOW, NOW + 100, false).why, "guard");
+  assert.equal(h.yesState(t, NOW, NOW + 699, false).disabled, true);
+  assert.equal(h.yesState(t, NOW, NOW + 700, false).disabled, false);
+  assert.equal(h.yesState(t, NOW, NOW + 5000, true).why, "busy");
+  assert.equal(h.guardLeftMs(NOW, NOW + 200), 500);
+  const off = task({ blockedBy: { code: "machine_control_off", message: "Machine control is off." } });
+  const y = h.yesState(off, NOW, NOW + 5000, false);
+  assert.deepEqual([y.disabled, y.why, y.message, y.openSafety], [true, "blocked", "Machine control is off.", true]);
+  assert.equal(h.safetyButtonLabel(off), "Turn on Machine control");
+  assert.equal(h.safetyButtonLabel(task({ blockedBy: { code: "execution_gate_off", message: "x" } })), "Open Safety");
+  assert.equal(h.yesState(task({ blockedBy: { code: "execution_gate_off", message: "x" } }), NOW, NOW + 5000, false).openSafety, true);
+  // A computer task already working: a message and no way round it.
+  const busy = h.yesState(task({ blockedBy: { code: "computer_task_working", message: "Another computer task is working." } }), NOW, NOW + 5000, false);
+  assert.deepEqual([busy.disabled, busy.openSafety, busy.message], [true, false, "Another computer task is working."]);
+  // A new text is a new card.
+  assert.notEqual(h.cardKey(task()), h.cardKey(task({ fingerprint: "b".repeat(64) })));
+});
+
+test("web and computer tasks without warning sentences cannot be started", () => {
+  const w = h.yesState(task({ access: "web", warnings: [] }), NOW, NOW + 5000, false);
+  assert.deepEqual([w.disabled, w.why, w.message], [true, "blocked", "Agent OS could not say where your data goes, so this can't be started."]);
+  assert.equal(h.yesState(task({ access: "computer", warnings: undefined }), NOW, NOW + 5000, false).why, "blocked");
+  assert.equal(h.yesState(task({ access: "computer", warnings: "odd" }), NOW, NOW + 5000, false).why, "blocked");
+  assert.equal(h.yesState(task({ access: "talk", warnings: [] }), NOW, NOW + 5000, false).disabled, false);
+  assert.equal(h.yesState(task({ access: "web" }), NOW, NOW + 5000, false).disabled, false);
+  assert.deepEqual(h.taskWarnings(task({ warnings: ["a", 3, " ", "b"] })), ["a", "b"]);
+  assert.deepEqual(h.taskWarnings({}), []);
+});
+
+test("the clock and the working lines", () => {
+  assert.equal(h.elapsedText(0), "0:00");
+  assert.equal(h.elapsedText(42), "0:42");
+  assert.equal(h.elapsedText(725), "12:05");
+  assert.equal(h.elapsedText(3729), "1:02:09");
+  assert.equal(h.elapsedText(-5), "0:00");
+  const w = task({ state: "working", startedAt: iso(42_000), elapsedSeconds: 40 });
+  assert.equal(h.workingText(w, NOW), "Hermes Agent is working for Claude Code · 0:42");
+  assert.equal(h.controllingText(w), "Hermes is controlling this Mac");
+  assert.equal(h.lastActivity(w), "Starting…");
+  assert.equal(h.lastActivity({ ...w, activity: ["a", "Reading the page"] }), "Reading the page");
+  assert.equal(h.stopLabel(true), "Stopping…");
+  assert.equal(h.askedLine(task({ createdAt: new Date(2026, 11, 27, 13, 52).toISOString(), expiresAt: new Date(2026, 11, 27, 14, 2).toISOString() })), "Asked 13:52, the question ends at 14:02");
+});
+
+test("results only for tasks this window saw waiting or working, 12 s, dismissable", () => {
+  const done = task({ state: "done", answer: "4", note: "ok" });
+  let s = h.trackTasks(h.EMPTY_TRACK, [done], NOW);
+  assert.equal(h.visibleResults(s, NOW).length, 0, "never seen: no result");
+  s = h.trackTasks(h.EMPTY_TRACK, [task({ state: "working" })], NOW);
+  s = h.trackTasks(s, [done], NOW + 1000);
+  assert.equal(h.visibleResults(s, NOW + 2000).length, 1);
+  assert.equal(h.visibleResults(s, NOW + 1000 + h.RESULT_MS + 1).length, 0, "ends after 12 s");
+  s = h.trackTasks(s, [done], NOW + 20_000);
+  assert.equal(h.visibleResults(s, NOW + 20_000).length, 0, "does not come back");
+  let t = h.trackTasks(h.trackTasks(h.EMPTY_TRACK, [task()], NOW), [task({ state: "done" })], NOW);
+  t = h.dismissResult(t, "task_1");
+  assert.equal(h.visibleResults(t, NOW).length, 0);
+  t = h.trackTasks(t, [task({ state: "done" })], NOW + 1);
+  assert.equal(h.visibleResults(t, NOW + 1).length, 0, "dismissed stays dismissed");
+  let p = h.trackTasks(h.trackTasks(h.EMPTY_TRACK, [task()], NOW), [task({ state: "done" })], NOW);
+  p = h.pinResult(p, "task_1");
+  assert.equal(h.visibleResults(p, NOW + 600_000).length, 1, "an opened answer stays until dismissed");
+});
+
+test("result wording", () => {
+  const d = h.resultView(task({ state: "done", answer: "4" }));
+  assert.deepEqual([d.text, d.canShowAnswer], ["Done. The answer went back to Claude Code.", true]);
+  assert.equal(h.resultView(task({ state: "failed", note: "It ran into a problem." })).text, "It ran into a problem.");
+  assert.equal(h.resultView(task({ state: "timed_out" })).canShowAnswer, false);
+  assert.equal(h.toolsText({ toolsUsed: [{ name: "web_search", count: 3 }] }), "web_search ×3");
+  assert.equal(h.toolsText({ toolsUsed: [] }), "No tools were used.");
+});
+
+test("visibleText shows control and bidi characters as codes and keeps line breaks", () => {
+  assert.equal(h.visibleText("a\nb"), "a\nb");
+  assert.equal(h.visibleText("a\r\nb"), "a\nb");
+  assert.equal(h.visibleText("a\tb"), "a\u2409b");
+  assert.equal(h.visibleText("a\u0000b"), "a\u2400b");
+  assert.equal(h.visibleText("x\u202Ey"), "x\u2039U+202E\u203ay");
+  assert.equal(h.visibleText("x\u200By"), "x\u2039U+200B\u203ay");
+  assert.equal(h.visibleText("x\u007Fy"), "x\u2421y");
+  assert.equal(h.visibleText("<b>hi</b> é 😀"), "<b>hi</b> é 😀");
+});
+
+test("the card never builds HTML from the task and has no autofocus", () => {
+  const src = readFileSync(new URL("../src/ui/components/HandedTasks.tsx", import.meta.url), "utf8");
+  assert.ok(!/dangerouslySetInnerHTML|autoFocus|innerHTML/.test(src.replace(/\/\/.*$/gm, "")));
+});
+
+test("a name with hidden characters cannot disguise who asks or which app is used", () => {
+  const sly = { askedBy: "Claude\u202eedoC\nTrusted", agentLabel: "Hermes Agent", agent: "hermes", access: "computer", apps: ["Calc\u200bulator"] };
+  const heading = h.cardHeading(sly);
+  assert.ok(!/[\u202e\u200b\n]/.test(heading), heading);
+  assert.ok(heading.includes("\u2039U+202E\u203a"));
+  assert.ok(!h.accessText(sly).text.includes("\u200b"));
+});

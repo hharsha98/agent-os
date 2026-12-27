@@ -1,0 +1,230 @@
+/* The question card of "hand a task to Agent OS" (HandedTasks.tsx). Tokens only, so light and dark, density and the
+   rest follow. A stack at the bottom right on wide windows, full width at the bottom below 900px. It sits above the page
+   (z-index 50) and below the toast (70); it never reaches the top bar, where "Hold to stop all" is. */
+.os-handed {
+  position: fixed;
+  right: var(--os-sp-4);
+  bottom: var(--os-sp-4);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: var(--os-sp-2);
+  width: min(460px, calc(100vw - 2 * var(--os-sp-4)));
+  max-height: calc(100svh - var(--os-bar-h, 48px) - 2 * var(--os-sp-4));
+  overflow-y: auto;
+}
+.os-handed__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.os-handed__card,
+.os-handed__work,
+.os-handed__result {
+  padding: var(--os-sp-4);
+  border: 1px solid var(--os-warn-line);
+  border-radius: var(--os-r-md);
+  background: var(--os-surface-1);
+  box-shadow: var(--os-e3);
+  color: var(--os-text-1);
+}
+.os-handed__card:focus-visible {
+  outline: 2px solid var(--os-accent-strong);
+  outline-offset: 2px;
+}
+.os-handed__head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--os-sp-2);
+}
+.os-handed__head svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--os-warn);
+}
+.os-handed__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--os-fs-15);
+  overflow-wrap: anywhere;
+}
+.os-handed__count {
+  flex: none;
+  font-size: var(--os-fs-12);
+  color: var(--os-text-2);
+}
+.os-handed__quiet {
+  margin: var(--os-sp-1) 0 var(--os-sp-2);
+  font-size: var(--os-fs-12);
+  color: var(--os-text-2);
+  overflow-wrap: anywhere;
+}
+/* The exact words of the task, as plain text with its own line breaks, in a box that scrolls. */
+.os-handed__task {
+  margin: 0 0 var(--os-sp-2);
+  padding: var(--os-sp-2) var(--os-sp-3);
+  border-radius: var(--os-r-sm);
+  background: var(--os-surface-2);
+  font-size: var(--os-fs-13);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 11em;
+  overflow: auto;
+}
+.os-handed__task::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.os-handed__task::-webkit-scrollbar-track {
+  background: var(--os-surface-3);
+  border-radius: 5px;
+}
+.os-handed__task::-webkit-scrollbar-thumb {
+  background: var(--os-line-3);
+  border: 2px solid var(--os-surface-3);
+  border-radius: 5px;
+}
+.os-handed__why,
+.os-handed__label,
+.os-handed__access {
+  margin: 0 0 var(--os-sp-1);
+  font-size: var(--os-fs-13);
+  overflow-wrap: anywhere;
+}
+.os-handed__label {
+  font-weight: 600;
+}
+.os-handed__access,
+.os-handed__warn,
+.os-handed__blocked {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--os-sp-2);
+}
+.os-handed__access svg,
+.os-handed__warn svg,
+.os-handed__blocked svg {
+  flex: none;
+  margin-top: 2px;
+}
+.os-handed__warn {
+  margin: 0 0 var(--os-sp-1);
+  font-size: var(--os-fs-12);
+  color: var(--os-text-2);
+  overflow-wrap: anywhere;
+}
+.os-handed__info svg {
+  color: var(--os-accent-strong);
+}
+.os-handed__blocked {
+  margin: var(--os-sp-2) 0;
+  font-size: var(--os-fs-13);
+  font-weight: 500;
+  color: var(--os-warn);
+  overflow-wrap: anywhere;
+}
+.os-handed__error {
+  margin: var(--os-sp-2) 0 0;
+  font-size: var(--os-fs-13);
+  color: var(--os-danger);
+  overflow-wrap: anywhere;
+}
+.os-handed__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--os-sp-2);
+  margin-top: var(--os-sp-3);
+}
+/* Yes and No are the same size and the same look: neither is pushed. */
+.os-handed .os-handed__btn {
+  min-width: 132px;
+  justify-content: center;
+}
+.os-handed .os-handed__later {
+  margin-left: auto;
+}
+.os-handed__workrow {
+  display: flex;
+  align-items: center;
+  gap: var(--os-sp-3);
+}
+.os-handed__worktext {
+  flex: 1;
+  min-width: 0;
+}
+.os-handed__workline {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--os-fs-13);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.os-handed__activity {
+  margin: var(--os-sp-1) 0 0;
+  font-size: var(--os-fs-12);
+  color: var(--os-text-2);
+  overflow-wrap: anywhere;
+}
+.os-handed__work {
+  border-color: var(--os-line-2);
+}
+/* A computer task: a clear bar that says the agent is in control. */
+.os-handed__work--bar {
+  border-color: var(--os-danger-line);
+  background: var(--os-danger-wash);
+}
+.os-handed__control {
+  display: flex;
+  align-items: center;
+  gap: var(--os-sp-2);
+  margin: 0 0 var(--os-sp-2);
+  font-size: var(--os-fs-14);
+  font-weight: 700;
+  color: var(--os-danger);
+}
+.os-handed__result {
+  border-color: var(--os-line-2);
+}
+.os-handed__result--ok {
+  border-color: var(--os-ok-line);
+}
+.os-handed__answer {
+  margin-top: var(--os-sp-3);
+}
+@media (max-width: 900px) {
+  .os-handed {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-height: calc(100svh - var(--os-bar-h, 48px));
+  }
+  .os-handed__card,
+  .os-handed__work,
+  .os-handed__result {
+    border-radius: var(--os-r-md) var(--os-r-md) 0 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .os-handed__card,
+  .os-handed__work,
+  .os-handed__result {
+    animation: os-handed-in 160ms var(--os-ease-out);
+  }
+}
+@keyframes os-handed-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

@@ -43,6 +43,7 @@ import { getExecutionGateStatus } from "../api";
 import CommandPalette from "./components/CommandPalette";
 import type { PaletteItem } from "./components/CommandPalette";
 import GetStartedPill from "./components/GetStartedPill";
+import HandedTasks from "./components/HandedTasks";
 import HoldToStopAll from "./components/HoldToStopAll";
 import NewRunDialog from "./components/NewRunDialog";
 import NewSessionDialog from "./components/NewSessionDialog";
@@ -71,6 +72,8 @@ import { stopAllMessage } from "./stopAll";
 import QuitQuestion, { useDesktopQuit } from "./components/QuitQuestion";
 import { SessionsListProvider, useLiveSessionCount, useSessionsList } from "./useSessionsList";
 import { UpdatesProvider, useUpdates } from "./useUpdates";
+import { useHandedTasks } from "./useHandedTasks";
+import { questionBadgeText, waitingTasks } from "./handedTasksShared";
 import { AGENTS_ORDER } from "./agentsShared";
 import { UPDATE_DOT_TIP, anyUpdateAvailable, firstAvailableAgent } from "./updatesShared";
 import { PALETTE_EVENT } from "./palette";
@@ -213,6 +216,10 @@ function ShellFrame({ page, onNavigate, demoPublic, children }: ShellProps) {
   const updateDot = !demoPublic && anyUpdateAvailable(updates.data);
   const updateAgent = firstAvailableAgent(updates.data, AGENTS_ORDER);
   const quitQuestion = useDesktopQuit();
+  // Tasks that a connected app hands to Agent OS: the question card is on every page; the top bar badge brings it back.
+  const handed = useHandedTasks(!demoPublic);
+  const handedQuestions = waitingTasks(handed.tasks).length;
+  const [handedShowTick, setHandedShowTick] = useState(0);
   // SP4 alerts from the shared sessions list (ruling R22). The badge counts agent sessions that wait for you (K22) and
   // opens the one that has waited longest; a list that could not be refreshed shows no badge, as the menu shows no count.
   const knownSessions = useMemo<SessionSummary[]>(
@@ -576,6 +583,12 @@ function ShellFrame({ page, onNavigate, demoPublic, children }: ShellProps) {
             <span>{waitingBadgeText(waitingN)}</span>
           </button>
         ) : null}
+        {handedQuestions > 0 ? (
+          <button type="button" className="os-statusbar__wait" aria-label={questionBadgeText(handedQuestions)} onClick={() => setHandedShowTick((n) => n + 1)}>
+            <CircleHelp size={15} aria-hidden="true" />
+            <span>{questionBadgeText(handedQuestions)}</span>
+          </button>
+        ) : null}
         <HoldToStopAll onResult={(result) => setToast({ id: Date.now(), ...stopAllMessage(result) })} />
       </div>
 
@@ -682,6 +695,7 @@ function ShellFrame({ page, onNavigate, demoPublic, children }: ShellProps) {
         {children}
       </div>
       <UpdateBanner />
+      <HandedTasks read={handed} showTick={handedShowTick} />
       {inSlot ? <Toast key={inSlot.key} message={inSlot.message} tone={inSlot.tone} onClose={inSlot.close} /> : null}
       {paletteOpen ? <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} /> : null}
       {stopAllOpen ? (

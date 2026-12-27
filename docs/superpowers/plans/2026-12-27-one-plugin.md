@@ -69,7 +69,7 @@ Limits to say openly at the end: which systems were really tested, and that Open
 
 ## Results so far (2026-12-27)
 
-Full suite on the version with the model check: 2,725 tests, 2,720 pass, 0 fail, 5 skipped. Rows without another note were seen at e81caaa.
+Full suite at 85b46a3: 2,771 tests, 2,766 pass, 0 fail, 5 skipped. (One version-check test ran out of time while everything ran at once; its whole part passed when run again.) Rows without another note were seen at e81caaa.
 
 | Row | Result |
 | --- | --- |
@@ -89,7 +89,9 @@ Full suite on the version with the model check: 2,725 tests, 2,720 pass, 0 fail,
 | Codex: Yes with a real answer | not tested yet; waits for a test profile in Hermes |
 | Claude Code (2.1.326): install, update | works in a throwaway Claude folder with a built 0.4.4: the old server is replaced in 1.9 s. Found on the way: the version script had left the plug-in at the old number, fixed in 3a24db5 |
 | Claude Code: removal, and the same version installed again | works at fd2a100: about two and a half minutes after a real uninstall the server ended by itself and took its copy and key file away. Before, it did not notice, because Claude Code keeps the folder and only marks it (`.orphaned_at`); installing the same version again clears the mark |
-| Claude Code desktop app, both hand-over plug-ins together | not tested on this version |
+| Nobody answers for 10 minutes, safety level 0 | the question ended by itself after 10 minutes ("Nobody answered within 10 minutes. Nothing was started."), the level stayed at 0; the card offers "Yes, allow and start" |
+| Both hand-over plug-ins in one Claude Code (a copy of the desk's plug-in with a stand-in desk) | 8 questions in both load orders, always exactly one pop-up, never both; each answered No, a Yes was not tested. Two lines named "Agent OS" above the prompt can confuse a person |
+| Claude Code desktop app | not tested on this version |
 
 ### Stop, proven with Hermes's own log
 
@@ -113,4 +115,4 @@ A question that was already waiting before Stop was tested without the button: i
 
 What Stop promises: no new step after it. A step or an AI answer already running may still finish.
 
-Known, not fixed: when the end of an app task is not confirmed, the lock against raising the safety settings is already released; after a crash the open page shows "Can't reach Agent OS", but its card still says "is working"; `activity` holds only the last 5 lines, and a chat took it for the full log.
+Fixed after these runs: the lock against raising the safety settings stays until the end of an app task is confirmed, also after a restart (d5688c2; tested with stand-ins, not with a real Hermes that stays silent); the card no longer says "is working" when Agent OS does not answer (85b46a3); `get_task` says that only the last 5 steps are listed (d5688c2).

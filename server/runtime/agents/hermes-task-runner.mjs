@@ -447,6 +447,87 @@ function lastAssistantText(messages) {
 
 const SCREEN_WORDS = new Set(["screen", "desktop", "display", "all"]);
 
+// ---- "always allow" saved in Hermes for mouse and keyboard ----------------------------------------------------------
+// Hermes keeps such answers in its config key `command_allowlist`; computer steps are written `cua:<action>:<mode>`. With one
+// saved, Hermes no longer asks, and the brake below would stop the task. So a task may start the session with its own
+// settings (ignore_user_config) instead, but only when nothing of the person's stricter settings is lost.
+const CONFIG_READ_MS = 10000;
+const COMPUTER_STEP_PREFIX = "cua:";
+
+// Can this saved entry cover a computer step? Hermes matches an entry as the exact text or, with * ? [, as a glob. When in
+// doubt the answer is yes: the glob's fixed start must fit the start of "cua:" (or already begin with it).
+export function entryCoversComputerStep(entry) {
+  if (typeof entry !== "string") return false; // Hermes ignores anything that is not text
+  const text = entry.trim().toLowerCase();
+  if (!text) return false;
+  if (text.startsWith(COMPUTER_STEP_PREFIX)) return true;
+  const glob = text.search(/[*?[]/);
+  if (glob < 0) return false;
+  return COMPUTER_STEP_PREFIX.startsWith(text.slice(0, glob));
+}
+
+// The list as read -> "none" (no entry can cover a computer step), "some", or "unknown" (not a list: the brake protects).
+export function allowlistState(read) {
+  if (read?.state === "missing") return "none";
+  if (read?.state !== "value" || !Array.isArray(read.value)) return "unknown";
+  return read.value.some(entryCoversComputerStep) ? "some" : "none";
+}
+
+const isBlank = (value) =>
+  value == null || (typeof value === "string" && !value.trim()) || (Array.isArray(value) && !value.length) ||
+  (typeof value === "object" && !Array.isArray(value) && !Object.keys(value).length);
+const textOf = (read) => (read?.state === "value" && typeof read.value === "string" ? read.value.trim() : "");
+
+function isPlainAddress(text) {
+  try {
+    const url = new URL(text);
+    return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
+  } catch {
+    return false;
+  }
+}
+
+// May the session use its own settings? `reads` are the config reads ({ state, value }); `describe` is runtime.describe's
+// parameter list. Returns { params } to add to session.create, or { refused: true }.
+export function ownSettingsFor(reads, describe) {
+  const refused = { refused: true };
+  if (!Array.isArray(describe) || !["ignore_user_config", "model", "provider"].every((name) => describe.includes(name))) return refused;
+  const model = textOf(reads.model);
+  const provider = textOf(reads.provider);
+  if (!model || !provider || ["auto", "custom"].includes(provider.toLowerCase())) return refused;
+  // The person's stricter settings must not be lost; an unreadable one counts as "not allowed".
+  const quiet = (read) => read?.state === "missing" || (read?.state === "value" && isBlank(read.value));
+  if (!quiet(reads.deny) || !quiet(reads.manifest) || !quiet(reads.hooks)) return refused;
+  const mode = reads.mode;
+  if (!(mode?.state === "missing" || (mode?.state === "value" && (isBlank(mode.value) || String(mode.value).trim().toLowerCase() === "standard")))) return refused;
+  const params = { ignore_user_config: true, model, provider };
+  // The address the model runs at goes along unchanged. Hermes writes it down for ordinary providers too. An address Hermes
+  // would not take, or one with a login in it, is refused here.
+  if (!quiet(reads.baseUrl)) {
+    if (!describe.includes("base_url") || !isPlainAddress(textOf(reads.baseUrl))) return refused;
+    params.base_url = textOf(reads.baseUrl);
+  }
+  return { params };
+}
+
+// `hermes config get <key> --json` -> { state: "value", value } | { state: "missing" } | { state: "unreadable" }. No shell; the
+// output is never logged. Only Hermes's own "Config key not set" (or no output) means missing; any other failure is unreadable.
+export function readHermesConfig({ hermesPath, env, key, timeoutMs = CONFIG_READ_MS, run = execFile }) {
+  return new Promise((resolve) => {
+    run(hermesPath, ["config", "get", key, "--json"], { env, windowsHide: true, timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) return resolve({ state: /config key not set/i.test(String(stderr ?? "")) ? "missing" : "unreadable" });
+      const text = String(stdout ?? "").trim();
+      if (!text) return resolve({ state: "missing" });
+      try {
+        const value = JSON.parse(text);
+        resolve(value === null ? { state: "missing" } : { state: "value", value });
+      } catch {
+        resolve({ state: "unreadable" });
+      }
+    });
+  });
+}
+
 // Starts the task. Returns { requestStop, done }. `io` is { out(object), exit(code) }; `deps` is for tests.
 export function startTask(job, io, deps = {}) {
   const { out, exit } = io;
@@ -461,6 +542,7 @@ export function startTask(job, io, deps = {}) {
   const appAllowed = createAppChecker({ apps, psComm: deps.psComm, real: deps.realpath, platform: deps.platform, getWindows: () => state.windows });
   const isMac = (deps.platform || process.platform) === "darwin";
   const windowPlaces = deps.windowPlaces || defaultWindowPlaces;
+  const readConfig = deps.readConfig || ((key) => readHermesConfig({ hermesPath: job.hermesPath, env, key }));
   // The places of the approved apps' windows only.
   async function approvedPlaces() {
     const all = await windowPlaces();
@@ -750,6 +832,31 @@ export function startTask(job, io, deps = {}) {
       cwd: job.cwd
     };
     if (parameters.includes("run_budget") && Number(job.budgetSeconds) > 0) createParams.run_budget = Number(job.budgetSeconds);
+
+    // Mouse and keyboard only: "always allow" saved in Hermes means it would not ask, and the brake would stop the task. Then the
+    // session starts with its own settings (same model and provider); if that would lose a stricter setting, nothing starts.
+    if (access === "computer") {
+      const listed = await Promise.race([readConfig("command_allowlist"), stopSignal]);
+      if (stopping) return stoppedExit();
+      if (allowlistState(listed) === "some") {
+        const keys = { model: "model.default", provider: "model.provider", baseUrl: "model.base_url", deny: "approvals.deny", mode: "computer_use.permission_mode", manifest: "computer_use.capability_manifest", hooks: "hooks" };
+        // At the same time: each read starts Hermes once and takes about half a second.
+        const values = await Promise.race([Promise.all(Object.values(keys).map((key) => readConfig(key))), stopSignal]);
+        if (stopping) return stoppedExit();
+        const reads = Object.fromEntries(Object.keys(keys).map((name, index) => [name, values[index]]));
+        const own = ownSettingsFor(reads, parameters);
+        if (own.refused) {
+          out({
+            type: "error",
+            code: "always_allow",
+            message: 'Hermes has "always allow" saved for mouse and keyboard in its own settings, so Agent OS can\'t check each step. Remove those entries (command_allowlist) in Hermes and try again. Nothing was started.'
+          });
+          gateway.close();
+          return exit(1);
+        }
+        Object.assign(createParams, own.params);
+      }
+    }
     // Right after Hermes has started on a busy computer, the first session can take longer than one wait. It is asked for once
     // more with the same request_id: Hermes answers that with the same session, never a second one. No task text has been sent.
     const created = await gateway.rpc("session.create", createParams, createWait).catch((error) => {

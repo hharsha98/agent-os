@@ -230,33 +230,44 @@ function isStaleGeneration(error) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// What a session.resume answer says about the work: "running", "queued" (text is waiting, the work has not begun),
+// "idle" (Hermes clearly says that nothing runs and nothing waits) or "unknown". Hermes answers with `running` and
+// `pending`; an answer without a clear `running` is never read as "it ended".
+export function workState(resumed) {
+  if (resumed?.running === true) return "running";
+  if (resumed?.running !== false) return "unknown";
+  return Array.isArray(resumed.pending) && resumed.pending.length > 0 ? "queued" : "idle";
+}
+
 // Interrupts a session and waits for it to stop. A session.interrupt fails with "stale_generation" unless it names
-// the current generation, so session.resume always comes first and its number is the one used (up to 3 tries).
+// the current generation, so session.resume always comes first and its number is the one used. The interrupt is sent
+// again for a new generation (text that was still waiting has begun by then).
+// `ended` is true only when Hermes itself says that nothing runs and nothing waits.
 // -> { interrupted: boolean, ended: boolean }
 export async function interruptSession(gateway, sessionId, { waitMs = 4000 } = {}) {
-  let interrupted = false;
-  let state = null;
+  let sentFor = null;
+  let stale = 0;
   // A gateway that says nothing must not hold a Stop up for long.
   const quick = { timeoutMs: Math.max(1000, waitMs) };
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const resumed = await gateway.rpc("session.resume", { session_id: sessionId }, quick);
-    state = resumed?.execution_state ?? null;
-    if (state !== "running") return { interrupted, ended: true };
-    try {
-      await gateway.rpc("session.interrupt", { session_id: sessionId, execution_generation: resumed?.execution_generation }, quick);
-      interrupted = true;
-      break;
-    } catch (error) {
-      if (!isStaleGeneration(error) || attempt === 2) throw error;
-    }
-  }
   const deadline = Date.now() + waitMs;
-  while (Date.now() < deadline) {
-    await sleep(200);
+  for (;;) {
     const resumed = await gateway.rpc("session.resume", { session_id: sessionId }, quick);
-    if (resumed?.execution_state !== "running") return { interrupted, ended: true };
+    const state = workState(resumed);
+    if (state === "idle") return { interrupted: sentFor !== null, ended: true };
+    const generation = resumed?.execution_generation;
+    if (state !== "queued" && sentFor !== generation) {
+      try {
+        await gateway.rpc("session.interrupt", { session_id: sessionId, execution_generation: generation }, quick);
+        sentFor = generation;
+      } catch (error) {
+        stale += 1;
+        if (!isStaleGeneration(error) || stale >= 3) throw error;
+        continue;
+      }
+    }
+    if (Date.now() >= deadline) return { interrupted: sentFor !== null, ended: false };
+    await sleep(200);
   }
-  return { interrupted, ended: false };
 }
 
 // The same for callers with no connection (an ordinary run's Stop): connects, interrupts, closes. Never throws.

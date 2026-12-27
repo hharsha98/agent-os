@@ -7,7 +7,11 @@ import path from "node:path";
 import test from "node:test";
 import hermes, { gatewayAttachFromHelp, taskPrompt } from "../server/runtime/agents/hermes.js";
 import {
+  allowlistState,
   checkSwitchedOn,
+  entryCoversComputerStep,
+  ownSettingsFor,
+  readHermesConfig,
   createAppChecker,
   decideApproval,
   readSteps,
@@ -17,7 +21,7 @@ import {
   readWindows,
   startTask
 } from "../server/runtime/agents/hermes-task-runner.mjs";
-import { makeFakeHermes, newTempDir, readLog, removeDir, sleep, startFakeGateway, waitFor } from "./helpers/fake-gateway.js";
+import { FAKE_SECRET, makeFakeHermes, newTempDir, readLog, removeDir, sleep, startFakeGateway, waitFor } from "./helpers/fake-gateway.js";
 
 const RUNNER = path.resolve("server/runtime/agents/hermes-task-runner.mjs");
 const CALC = { name: "Calculator", path: "/System/Applications/Calculator.app" };
@@ -1238,4 +1242,226 @@ test("windowsStayed: the known window must be in its place; without one, no wind
   assert.equal(windowsStayed([w(1, 0), w(2, 0)], [w(1, 0), w(2, 50)]), false);
   assert.equal(windowsStayed([w(1, 0), w(2, 0)], [w(1, 0)]), true, "a closed dialog beside the window");
   for (const [a, b] of [[null, [w(1, 0)]], [[w(1, 0)], null], [[], []]]) assert.equal(windowsStayed(a, b), false);
+});
+
+// ---- "always allow" saved for mouse and keyboard ------------------------------------------------------------------
+
+const V = (value) => ({ state: "value", value });
+const MISSING = { state: "missing" };
+const OWN_PARAMS = ["toolsets", "ignore_rules", "cwd", "title", "run_budget", "ignore_user_config", "model", "provider"];
+const SECRET_ENTRY = "cua:click:background";
+const SECRET_MODEL = "secret-model-name-zz";
+// A fake config: key -> read result. Keys it does not know are missing. `calls` records which keys were asked.
+const fakeConfig = (table, calls = []) => async (key) => {
+  calls.push(key);
+  return table[key] ?? MISSING;
+};
+const GOOD_TABLE = { "command_allowlist": V([SECRET_ENTRY]), "model.default": V(SECRET_MODEL), "model.provider": V("anthropic") };
+const SAYING = 'Hermes has "always allow" saved for mouse and keyboard in its own settings, so Agent OS can\'t check each step. Remove those entries (command_allowlist) in Hermes and try again. Nothing was started.';
+
+test("always allow: which saved entries can cover a computer step", () => {
+  for (const yes of ["cua:click:background", " CUA:key:x ", "*", "cu*", "cua:*:*", "c?a:*", "[c]ua:*", "?*", "cua*"]) assert.equal(entryCoversComputerStep(yes), true, yes);
+  for (const no of ["podman *", "git status", "recursive delete", "", "  ", 5, null, "rm -rf [a]*"]) assert.equal(entryCoversComputerStep(no), false, String(no));
+  assert.equal(allowlistState(V(["git status", "cua:click:foreground"])), "some");
+  assert.equal(allowlistState(V(["git status"])), "none");
+  assert.equal(allowlistState(V([])), "none");
+  assert.equal(allowlistState(MISSING), "none");
+  assert.equal(allowlistState(V("cua:click:background")), "unknown", "not a list");
+  assert.equal(allowlistState({ state: "unreadable" }), "unknown");
+});
+
+test("always allow: ownSettingsFor allows a plain setup and refuses anything that would lose a stricter setting", () => {
+  const base = { model: V("m1"), provider: V("anthropic"), baseUrl: MISSING, deny: MISSING, mode: MISSING, manifest: MISSING, hooks: MISSING };
+  assert.deepEqual(ownSettingsFor(base, OWN_PARAMS), { params: { ignore_user_config: true, model: "m1", provider: "anthropic" } });
+  assert.deepEqual(ownSettingsFor({ ...base, deny: V([]), mode: V("standard"), manifest: V(""), baseUrl: V("") }, OWN_PARAMS).params?.model, "m1");
+  const refused = (over, describe = OWN_PARAMS) => assert.equal(ownSettingsFor({ ...base, ...over }, describe).refused, true, JSON.stringify(over));
+  refused({ provider: V("auto") });
+  refused({ provider: V("Custom") });
+  refused({ provider: MISSING });
+  refused({ model: MISSING });
+  refused({ model: V("  ") });
+  // The model's address goes along when Hermes takes it, and is never dropped silently.
+  refused({ baseUrl: V("https://api.example.com") });
+  const withAddress = [...OWN_PARAMS, "base_url"];
+  assert.deepEqual(ownSettingsFor({ ...base, baseUrl: V("https://api.example.com") }, withAddress).params, {
+    ignore_user_config: true, model: "m1", provider: "anthropic", base_url: "https://api.example.com"
+  });
+  assert.equal(ownSettingsFor(base, withAddress).params.base_url, undefined);
+  for (const odd of ["https://me:pw@api.example.com", "https://api.example.com/?key=1", "file:///x", "nonsense"]) {
+    assert.deepEqual(ownSettingsFor({ ...base, baseUrl: V(odd) }, withAddress), { refused: true });
+  }
+  refused({ hooks: V({ pre_tool_call: [{ command: "check" }] }) });
+  refused({ deny: V(["rm *"]) });
+  refused({ mode: V("bounded") });
+  refused({ manifest: V({ allow: ["x"] }) });
+  for (const key of ["baseUrl", "deny", "mode", "manifest", "hooks", "model", "provider"]) refused({ [key]: { state: "unreadable" } });
+  for (const gone of ["ignore_user_config", "model", "provider"]) refused({}, OWN_PARAMS.filter((name) => name !== gone));
+  refused({}, null);
+});
+
+test("always allow: readHermesConfig reads the plain value, and tells missing from unreadable", async () => {
+  const fake = (error, stdout, stderr = "") => (file, args, options, callback) => {
+    fake.seen = { file, args, options };
+    callback(error, stdout, stderr);
+  };
+  assert.deepEqual(await readHermesConfig({ hermesPath: "/h", env: {}, key: "k", run: fake(null, '["a"]\n') }), V(["a"]));
+  assert.deepEqual(fake.seen.args, ["config", "get", "k", "--json"]);
+  assert.equal(fake.seen.options.timeout, 10000);
+  assert.equal(fake.seen.options.shell, undefined);
+  assert.deepEqual(await readHermesConfig({ hermesPath: "/h", env: {}, key: "k", run: fake(null, "") }), MISSING);
+  assert.deepEqual(await readHermesConfig({ hermesPath: "/h", env: {}, key: "k", run: fake(null, "null") }), MISSING);
+  assert.deepEqual(await readHermesConfig({ hermesPath: "/h", env: {}, key: "k", run: fake(Object.assign(new Error("x"), { code: 1 }), "", "Config key not set: k") }), MISSING);
+  // Any other failure is not "missing": a stricter setting could be behind it.
+  assert.deepEqual(await readHermesConfig({ hermesPath: "/h", env: {}, key: "k", run: fake(Object.assign(new Error("x"), { code: 1 }), "", "broken file") }), { state: "unreadable" });
+  assert.deepEqual(await readHermesConfig({ hermesPath: "/h", env: {}, key: "k", run: fake(Object.assign(new Error("x"), { code: "ENOENT" }), "") }), { state: "unreadable" });
+  assert.deepEqual(await readHermesConfig({ hermesPath: "/h", env: {}, key: "k", run: fake(null, "not json") }), { state: "unreadable" });
+});
+
+test("always allow: no entry that can cover a computer step -> the session is created as before", async () => {
+  for (const table of [{}, { "command_allowlist": V(["git status", "podman *"]) }, { "command_allowlist": { state: "unreadable" } }, { "command_allowlist": V("cua:click:background") }]) {
+    const calls = [];
+    const r = await launch({ ...COMPUTER, script: { describeParams: OWN_PARAMS, onSubmit: ({ emit }) => complete(emit) }, deps: { readConfig: fakeConfig(table, calls) } });
+    try {
+      assert.equal(await r.exited, 0);
+      const params = r.gateway.callsOf("session.create")[0].params;
+      assert.equal(params.ignore_user_config, undefined);
+      assert.equal(params.model, undefined);
+      assert.equal(params.provider, undefined);
+      assert.deepEqual(calls, ["command_allowlist"], "nothing else is read");
+    } finally {
+      await r.cleanup();
+    }
+  }
+});
+
+test("always allow: a saved entry -> the session gets the person's own model and provider, and nothing private is shown", async () => {
+  for (const entry of ["cua:click:background", "cua:*:*", "*", "cu*"]) {
+    const r = await launch({
+      ...COMPUTER,
+      script: { describeParams: OWN_PARAMS, onSubmit: ({ emit }) => complete(emit) },
+      deps: { readConfig: fakeConfig({ ...GOOD_TABLE, "command_allowlist": V([entry]) }) }
+    });
+    try {
+      assert.equal(await r.exited, 0, entry);
+      const params = r.gateway.callsOf("session.create")[0].params;
+      assert.equal(params.ignore_user_config, true);
+      assert.equal(params.model, SECRET_MODEL);
+      assert.equal(params.provider, "anthropic");
+      assert.equal(params.toolsets[0], "computer_use");
+      const seen = JSON.stringify(r.out);
+      assert.ok(!seen.includes(entry === "*" ? "\"*\"" : entry) && !seen.includes(SECRET_ENTRY), "no entry text in any event");
+      assert.ok(!seen.includes(FAKE_SECRET), "no secret");
+    } finally {
+      await r.cleanup();
+    }
+  }
+});
+
+test("always allow: web and talk tasks never read the config", async () => {
+  for (const access of ["web", "talk"]) {
+    const calls = [];
+    const r = await launch({ access, script: { describeParams: OWN_PARAMS, onSubmit: ({ emit }) => complete(emit) }, deps: { readConfig: fakeConfig(GOOD_TABLE, calls) } });
+    try {
+      assert.equal(await r.exited, 0, access);
+      assert.deepEqual(calls, []);
+      assert.equal(r.gateway.callsOf("session.create")[0].params.ignore_user_config, undefined);
+    } finally {
+      await r.cleanup();
+    }
+  }
+});
+
+test("always allow: when its own settings would lose something, one sentence and no session at all", async () => {
+  const cases = [
+    ["provider auto", { ...GOOD_TABLE, "model.provider": V("auto") }, OWN_PARAMS],
+    ["provider custom", { ...GOOD_TABLE, "model.provider": V("custom") }, OWN_PARAMS],
+    ["a base address", { ...GOOD_TABLE, "model.base_url": V("http://localhost:1/v1") }, OWN_PARAMS],
+    ["a deny list", { ...GOOD_TABLE, "approvals.deny": V(["rm *"]) }, OWN_PARAMS],
+    ["a bounded mode", { ...GOOD_TABLE, "computer_use.permission_mode": V("bounded") }, OWN_PARAMS],
+    ["a manifest", { ...GOOD_TABLE, "computer_use.capability_manifest": V("/x/y.json") }, OWN_PARAMS],
+    ["no model", { "command_allowlist": V([SECRET_ENTRY]) }, OWN_PARAMS],
+    ["parameter missing", GOOD_TABLE, OWN_PARAMS.filter((name) => name !== "ignore_user_config")]
+  ];
+  for (const [name, table, describeParams] of cases) {
+    const r = await launch({ ...COMPUTER, script: { describeParams }, deps: { readConfig: fakeConfig(table) } });
+    try {
+      assert.equal(await r.exited, 1, name);
+      assert.deepEqual(r.errors(), [SAYING], name);
+      assert.equal(r.gateway.callsOf("session.create").length, 0, name);
+      assert.equal(r.gateway.callsOf("prompt.submit").length, 0, name);
+      assert.ok(!JSON.stringify(r.out).includes(SECRET_ENTRY), name);
+    } finally {
+      await r.cleanup();
+    }
+  }
+});
+
+test("always allow: the retry of a slow session.create keeps the same parameters and request number", async () => {
+  let first = true;
+  const r = await launch({
+    ...COMPUTER,
+    script: { describeParams: OWN_PARAMS, createSilent: () => (first ? ((first = false), true) : false), onSubmit: ({ emit }) => complete(emit) },
+    deps: { readConfig: fakeConfig(GOOD_TABLE), createTimeoutMs: 300 }
+  });
+  try {
+    assert.equal(await r.exited, 0);
+    const creates = r.gateway.callsOf("session.create");
+    assert.equal(creates.length, 2);
+    assert.deepEqual(creates[1].params, creates[0].params);
+    assert.equal(creates[1].params.ignore_user_config, true);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("always allow: the brake still stops a step that was not asked about, even with its own settings", async () => {
+  const r = await launch({
+    ...COMPUTER,
+    script: {
+      describeParams: OWN_PARAMS,
+      onSubmit: ({ emit }) => {
+        toolStart(emit, "c1", "computer_use", { action: "click" });
+        toolDone(emit, "c1", "computer_use", JSON.stringify({ ok: true }));
+        complete(emit);
+      }
+    },
+    deps: { readConfig: fakeConfig(GOOD_TABLE) }
+  });
+  try {
+    assert.equal(await r.exited, 1);
+    assert.equal(r.errors()[0], "Hermes acted without asking first, so Agent OS stopped it.");
+    assert.equal(r.gateway.callsOf("session.create")[0].params.ignore_user_config, true);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("always allow: Stop during the reads ends the task before any session", async () => {
+  for (const slowKey of ["command_allowlist", "model.default"]) {
+    const never = new Promise(() => {});
+    const r = await launch({
+      ...COMPUTER,
+      script: { describeParams: OWN_PARAMS },
+      deps: { readConfig: async (key) => (key === slowKey ? never : GOOD_TABLE[key] ?? MISSING) }
+    });
+    try {
+      await sleep(150);
+      r.controller.requestStop();
+      assert.equal(await r.exited, 130, slowKey);
+      assert.equal(r.gateway.callsOf("session.create").length, 0, slowKey);
+      assert.equal(r.gateway.callsOf("prompt.submit").length, 0, slowKey);
+    } finally {
+      await r.cleanup();
+    }
+  }
+});
+
+test("always allow: with the fake hermes program, the default reader finds nothing readable and the task goes on as before", async () => {
+  const r = await launch({ ...COMPUTER, script: { describeParams: OWN_PARAMS, onSubmit: ({ emit }) => complete(emit) } });
+  try {
+    assert.equal(await r.exited, 0);
+    assert.equal(r.gateway.callsOf("session.create")[0].params.ignore_user_config, undefined);
+  } finally {
+    await r.cleanup();
+  }
 });

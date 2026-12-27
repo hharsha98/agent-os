@@ -119,3 +119,9 @@ A key is like a password. Claude Code and Cursor keep it readable in their setti
 - Hermes is the only helper that works this way today. OpenClaw is refused, because Agent OS cannot yet limit it to one app or to reading.
 
 More on the limits: [SECURITY.md](../SECURITY.md#connected-apps-mcp).
+
+## When "always allow" is saved for mouse and keyboard
+
+Hermes can remember an "always allow" answer for mouse and keyboard steps (in its `command_allowlist` setting). With that saved, Hermes stops asking, and Agent OS can no longer check each step. For an app task, Agent OS then starts the session with its own settings (`ignore_user_config`), using your own model, provider and model address; nothing in your Hermes settings is changed, and every step is still asked about.
+
+If that would lose a stricter setting of yours (a deny list, a limited mouse-and-keyboard mode, a capability file, your own hooks, or an "auto" or "custom" provider), Agent OS starts nothing and tells you so. Remove the saved mouse and keyboard entries in Hermes and try again.

@@ -1,0 +1,767 @@
+// The small program a handed-over Hermes task runs as. Agent OS starts it as `node hermes-task-runner.mjs`, writes one
+// line of JSON on its standard input (the job), and keeps that pipe open.
+//
+// Why it exists: Hermes does its work inside its own background gateway, and `hermes chat` is only a window onto it.
+// Killing the window leaves the work running. So this program talks to the gateway itself (see hermes-gateway.js),
+// which gives us things a plain chat run cannot have:
+//   1. a Stop that really stops the work and checks that it ended,
+//   2. only the tool group the person approved, checked against Hermes's own list BEFORE the task text is sent
+//      (Hermes's settings are not touched),
+//   3. an answer to each of Hermes's questions ("may I click this?") that follows fixed rules, including that only the
+//      approved apps may be looked at or acted in.
+//
+// The pipe is also the dead-man's switch: when Agent OS stops this program, quits or crashes, the pipe closes, and
+// the work is interrupted. It prints one JSON object per line and nothing else. No secret is ever printed.
+import { execFile } from "node:child_process";
+import crypto from "node:crypto";
+import { realpathSync } from "node:fs";
+import { realpath } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { connectGateway, interruptHermesSession, interruptSession } from "./hermes-gateway.js";
+
+const CLARIFY_ANSWER = "Nobody can answer here. Do what you can without it, and say in your answer what was missing.";
+const OPEN_APP_SETTLE_MS = 1200;
+const STOP_WAIT_MS = 4000;
+const META_TOOLS = ["tool_search", "tool_describe", "tool_call"];
+
+// The tools Hermes may report as switched on (session.create's info.tools), per kind of task. Web gets exactly the two
+// web tools and computer exactly computer_use: a browser tool or anything else means Hermes switched on more than the
+// person approved.
+const SWITCHED_ON = {
+  talk: ["todo", ...META_TOOLS],
+  web: ["web_search", "web_extract"],
+  computer: ["computer_use"]
+};
+// The second net (what a tool.start event may name while the task works) is exactly as tight as the first.
+const TOOLS_BY_ACCESS = SWITCHED_ON;
+
+export function allowedToolNames(access) {
+  return TOOLS_BY_ACCESS[access] ? [...TOOLS_BY_ACCESS[access]] : [];
+}
+
+export function toolIsAllowed(access, rawName) {
+  const name = String(rawName ?? "").replace(/^mcp__/, "");
+  return allowedToolNames(access).includes(name);
+}
+
+// What Hermes says it switched on -> { names } or { problem }. `info` is session.create's info object.
+export function checkSwitchedOn(access, info) {
+  const allowed = SWITCHED_ON[access];
+  if (!allowed) return { problem: "unknown access" };
+  const tools = info?.tools;
+  if (!tools || typeof tools !== "object" || Array.isArray(tools)) return { problem: "unreadable" };
+  const names = [];
+  for (const list of Object.values(tools)) {
+    if (!Array.isArray(list) || !list.every((n) => typeof n === "string")) return { problem: "unreadable" };
+    for (const n of list) names.push(n.replace(/^mcp__/, ""));
+  }
+  const unique = [...new Set(names)].sort();
+  if ((access === "web" || access === "computer") && !unique.length) return { problem: "empty", names: unique };
+  const extra = unique.filter((n) => !allowed.includes(n));
+  const servers = Array.isArray(info?.mcp_servers) ? info.mcp_servers : info?.mcp_servers == null ? [] : null;
+  if (servers === null) return { problem: "unreadable", names: unique };
+  if (extra.length || servers.length) {
+    const named = [...extra, ...servers.map((s) => `mcp server ${typeof s === "string" ? s : (s?.name ?? "")}`.trim())];
+    return { problem: "extra", names: unique, extra: named };
+  }
+  if (access === "computer" && (info?.yolo === true || info?.approval_mode === "off")) return { problem: "yolo", names: unique };
+  return { names: unique };
+}
+
+function appKey(value) {
+  return String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/\.app$/, "");
+}
+
+function appName(app) {
+  return typeof app === "string" ? app : String(app?.name ?? "");
+}
+
+function appMatches(app, wanted) {
+  const key = appKey(wanted);
+  if (!key) return false;
+  const base = typeof app?.path === "string" ? path.basename(app.path) : "";
+  return appKey(appName(app)) === key || (base && appKey(base) === key);
+}
+
+export function appNameApproved(apps, name) {
+  return (Array.isArray(apps) ? apps : []).some((app) => appMatches(app, name));
+}
+
+// ---- reading what a computer_use result says it acted on --------------------------------------------------------
+
+function targetFrom(object) {
+  if (!object || typeof object !== "object") return null;
+  const pick = (source) => {
+    if (!source || typeof source !== "object" || typeof source.app !== "string" || !source.app) return null;
+    const pid = Number(source.pid);
+    return {
+      pid: Number.isInteger(pid) && pid > 0 ? pid : null,
+      windowId: source.window_id ?? source.windowId ?? null,
+      app: source.app
+    };
+  };
+  // The "target" object wins: the long "windows" list next to it names every window, not the one acted on.
+  return pick(object.target) || (typeof object.app === "string" ? pick(object) : null);
+}
+
+// Walks a computer_use result layer by layer. A result string may hold JSON, JSON in JSON (escaped quotes, up to three
+// levels) or several JSON blocks one after the other. Yields { text } for a string and { object } for an object.
+function* layers(result, depth = 0) {
+  if (depth > 14 || result == null) return;
+  if (typeof result === "string") {
+    const text = result.trim();
+    if (!text) return;
+    yield { text };
+    if (text[0] !== "{" && text[0] !== "[" && text[0] !== '"') return;
+    for (const piece of [text, ...text.split(/\n\s*\n/).map((part) => part.trim())]) {
+      let value;
+      try {
+        value = JSON.parse(piece);
+      } catch {
+        continue;
+      }
+      yield* layers(value, depth + 1);
+    }
+    return;
+  }
+  if (Array.isArray(result)) {
+    for (const item of result) yield* layers(item, depth + 1);
+    return;
+  }
+  if (typeof result !== "object") return;
+  yield { object: result };
+  for (const key of ["output", "result", "text", "content"]) {
+    if (result[key] !== undefined) yield* layers(result[key], depth + 1);
+  }
+}
+
+// Which window did this result act on? -> { pid, windowId, app } or null (also for a capture that found nothing, whose
+// app is empty). Two shapes name it: a "target" object (or top-level app) in JSON, and the first line of a plain
+// capture text, "capture mode=som 396x700 app=Calculator window='...'". The first line only: the lines after it hold
+// the text of the window, which anybody may have written. Never throws.
+export function readTarget(result) {
+  for (const layer of layers(result)) {
+    if (layer.object) {
+      const found = targetFrom(layer.object);
+      if (found) return found;
+    } else {
+      const match = /^capture mode=\w+ \d+x\d+ app=(.+?) window='/.exec(layer.text);
+      if (match && match[1].trim()) return { pid: null, windowId: null, app: match[1].trim() };
+    }
+  }
+  return null;
+}
+
+// The list of windows a result carries (names and process numbers only): [{ pid, app }].
+export function readWindows(result) {
+  const list = [];
+  for (const layer of layers(result)) {
+    if (!layer.object || !Array.isArray(layer.object.windows)) continue;
+    for (const entry of layer.object.windows) {
+      const pid = Number(entry?.pid);
+      if (typeof entry?.app === "string" && entry.app && Number.isInteger(pid) && pid > 1) list.push({ pid, app: entry.app });
+    }
+    if (list.length) return list;
+  }
+  return list;
+}
+
+function defaultPsComm(pid) {
+  return new Promise((resolve) => {
+    execFile("/bin/ps", ["-o", "comm=", "-p", String(pid)], { windowsHide: true }, (error, stdout) => {
+      resolve(error ? "" : String(stdout).trim());
+    });
+  });
+}
+
+// Is this window one of the approved apps'? macOS shows an app under a translated name ("Rechner" for Calculator), so
+// the running program decides, not the name:
+//   - a process number known (on macOS): only the path counts. The program behind it must live inside an approved
+//     app's folder.
+//   - only a name known: it is approved when it equals an approved app's name, or when the latest list of windows maps
+//     that name only to processes that pass the path check. A name the list maps to a process that does NOT pass is
+//     refused, even when it equals an approved name.
+// Unknown means no. The answer for a process number is remembered. `getWindows()` gives the latest list.
+export function createAppChecker({ apps, psComm = defaultPsComm, real = realpath, platform = process.platform, getWindows = () => [] } = {}) {
+  const cache = new Map();
+  const list = Array.isArray(apps) ? apps : [];
+  const rootsOf = async (app) => {
+    const raw = typeof app?.path === "string" ? app.path.replace(/\/+$/, "") : "";
+    if (!raw) return [];
+    const roots = [raw];
+    try {
+      const resolved = String(await real(raw)).replace(/\/+$/, "");
+      if (resolved && !roots.includes(resolved)) roots.push(resolved);
+    } catch {
+      // the folder cannot be resolved: only the path as given counts
+    }
+    return roots;
+  };
+  async function pidInsideApproved(pid) {
+    const number = Number(pid);
+    if (!Number.isInteger(number) || number <= 1) return false;
+    if (!cache.has(number)) cache.set(number, Promise.resolve(psComm(number)).catch(() => ""));
+    const comm = await cache.get(number);
+    if (!comm) return false;
+    for (const candidate of list) {
+      for (const root of await rootsOf(candidate)) {
+        if (comm.startsWith(`${root}/`)) return true;
+      }
+    }
+    return false;
+  }
+  return async function appAllowed({ pid = null, app = null } = {}) {
+    const hasName = typeof app === "string" && app.trim() !== "";
+    const hasPid = pid !== null && pid !== undefined && pid !== "";
+    if (!hasName && !hasPid) return false;
+    if (hasPid && platform === "darwin") return pidInsideApproved(pid);
+    if (!hasName) return false;
+    const key = app.trim().toLowerCase();
+    const seen = (getWindows() || []).filter((entry) => String(entry.app).trim().toLowerCase() === key);
+    if (platform === "darwin" && seen.length) {
+      const passes = await Promise.all(seen.map((entry) => pidInsideApproved(entry.pid)));
+      if (!passes.every(Boolean)) return false;
+      return true;
+    }
+    return list.some((candidate) => appMatches(candidate, app));
+  };
+}
+
+// ---- the questions Hermes asks ---------------------------------------------------------------------------------
+
+const INPUT_COMMAND =
+  /^computer_use: (?:click named control\b|click\b|double_click\b|right_click\b|middle_click\b|drag\b|scroll\b|type\b|key\b|set_value\b|move\b|run_steps\b)/;
+
+function stepsOf(args) {
+  return Array.isArray(args?.steps) ? args.steps.filter((step) => step && typeof step === "object") : [];
+}
+
+// Should Hermes's question "may I do this?" be answered Yes? Yes only for a computer task, only while not stopping, only
+// when exactly one computer_use call is open, and only for an approved app:
+//   - bringing an app to the front by name: the name must be approved;
+//   - every input: the window the last result named (`target`) must be approved, and so must any app, process number
+//     or window the call itself names;
+//   - bring_to_front right after an approved focus in the same call goes to that focused app.
+// Anything unknown is No. Async only because the check of a process number looks at the running program.
+// -> { allow, why, focused? }
+export async function decideApproval({
+  access,
+  apps = [],
+  stopping = false,
+  command = "",
+  openCount = 1,
+  openArgs = {},
+  target = null,
+  focusedApp = null,
+  appAllowed = async () => false
+} = {}) {
+  const text = String(command ?? "");
+  if (access !== "computer") return { allow: false, why: "this task has no computer access" };
+  if (stopping) return { allow: false, why: "the task is being stopped" };
+  if (!text.startsWith("computer_use:")) return { allow: false, why: "not a computer action" };
+  if (openCount !== 1) return { allow: false, why: "no single computer action is open" };
+
+  if (/^computer_use:\s+focus\b/.test(text)) {
+    const match = /^computer_use: focus (['"])(.+?)\1(?:\s|$)/.exec(text);
+    if (!match) return { allow: false, why: "the app to bring to the front is unknown" };
+    if (!(await appAllowed({ app: match[2] }))) return { allow: false, why: "not one of the approved apps" };
+    return { allow: true, why: "an approved app", focused: match[2] };
+  }
+
+  const bring = /^computer_use: bring_to_front\b/.test(text);
+  if (!bring && !INPUT_COMMAND.test(text)) return { allow: false, why: "an action Agent OS does not know" };
+  if (bring && focusedApp && (await appAllowed({ app: focusedApp }))) return { allow: true, why: "the app that was just brought forward" };
+
+  if (!target || !(await appAllowed({ pid: target.pid, app: target.app }))) {
+    return { allow: false, why: "the window is not one of the approved apps" };
+  }
+  const named = [openArgs, ...stepsOf(openArgs)];
+  for (const source of named) {
+    if (source.app !== undefined && source.app !== null && source.app !== "") {
+      if (typeof source.app !== "string" || !(await appAllowed({ app: source.app }))) return { allow: false, why: "not one of the approved apps" };
+    }
+    if (source.pid !== undefined && source.pid !== null && source.pid !== "") {
+      if (!(await appAllowed({ pid: source.pid }))) return { allow: false, why: "not one of the approved apps" };
+    }
+    if (source.window_id !== undefined && source.window_id !== null && source.window_id !== "") {
+      if (target.windowId == null || String(source.window_id) !== String(target.windowId)) {
+        return { allow: false, why: "a different window than the one that was looked at" };
+      }
+    }
+  }
+  return { allow: true, why: "an approved computer action" };
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const hex32 = () => crypto.randomBytes(16).toString("hex");
+
+function preview(args) {
+  try {
+    return JSON.stringify(args ?? {}).slice(0, 160);
+  } catch {
+    return "";
+  }
+}
+
+function toObject(value) {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch {
+      // not JSON
+    }
+  }
+  return {};
+}
+
+function openCommand() {
+  if (process.env.NODE_ENV === "test" && process.env.AGENT_OS_OPEN_COMMAND) return process.env.AGENT_OS_OPEN_COMMAND;
+  return "/usr/bin/open";
+}
+
+function defaultOpenApp(appPath) {
+  return new Promise((resolve) => {
+    execFile(openCommand(), ["-a", appPath], { windowsHide: true }, () => resolve());
+  });
+}
+
+function lastAssistantText(messages) {
+  if (!Array.isArray(messages)) return null;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message?.role === "assistant" && typeof message.content === "string" && message.content.trim()) return message.content;
+  }
+  return null;
+}
+
+const SCREEN_WORDS = new Set(["screen", "desktop", "display", "all"]);
+
+// Starts the task. Returns { requestStop, done }. `io` is { out(object), exit(code) }; `deps` is for tests.
+export function startTask(job, io, deps = {}) {
+  const { out, exit } = io;
+  const env = deps.env || process.env;
+  const openApp = deps.openApp || defaultOpenApp;
+  const settleMs = deps.settleMs ?? OPEN_APP_SETTLE_MS;
+  const access = job.access;
+  const apps = Array.isArray(job.apps) ? job.apps : [];
+  const state = { target: null, calls: new Map(), anonymous: 0, windows: [] };
+  const appAllowed = createAppChecker({ apps, psComm: deps.psComm, real: deps.realpath, platform: deps.platform, getWindows: () => state.windows });
+  const approvedNames = apps.map(appName).filter(Boolean).join(", ") || "none";
+
+  let stopping = false;
+  let wakeStop = () => {};
+  const stopSignal = new Promise((resolve) => {
+    wakeStop = resolve;
+  });
+  let gateway = null;
+  let sessionId = null;
+  let generation = null;
+  let reconnects = 0;
+  let needRecovery = false;
+  let finalResult = null;
+  let violation = null;
+  let failure = null;
+  let finished = false;
+  let wake = () => {};
+  let wakePromise = new Promise((resolve) => {
+    wake = resolve;
+  });
+  const poke = () => {
+    const old = wake;
+    wakePromise = new Promise((resolve) => {
+      wake = resolve;
+    });
+    old();
+  };
+  const requestStop = () => {
+    if (stopping) return;
+    stopping = true;
+    wakeStop();
+    poke();
+  };
+
+  // Per-session picture of the screen work: the window the last result named, the calls that started and have not
+  // finished, and which app was just brought forward by an approved focus.
+
+  function stop(message) {
+    if (violation) return;
+    violation = message;
+    out({ type: "error", message });
+    poke();
+  }
+
+  const lookedAtOther = (name) =>
+    `The helper looked at another app (${name}). Agent OS stopped it. The person only approved ${approvedNames}.`;
+
+  function openComputerCalls() {
+    return [...state.calls.values()].filter((call) => call.name === "computer_use");
+  }
+
+  async function onToolStart(payload) {
+    const rawName = payload.tool_name ?? payload.name ?? "";
+    const name = String(rawName).replace(/^mcp__/, "");
+    if (!toolIsAllowed(access, rawName)) {
+      stop(`Hermes used a tool that was not allowed (${name || "unknown"}). Agent OS stopped it.`);
+      return;
+    }
+    const args = toObject(payload.args);
+    const id = payload.tool_call_id ?? `anon-${(state.anonymous += 1)}`;
+    const call = { id, name, args, action: String(args.action ?? ""), approvals: 0, focused: null };
+    state.calls.set(id, call);
+    out({ type: "tool", name, preview: preview(payload.args) });
+    if (name !== "computer_use") return;
+    if (call.action === "capture") {
+      const words = [args.app, args.target, args.scope, args.display].filter((v) => typeof v === "string");
+      const hasAnchor = ["app", "pid", "window_id"].some((key) => args[key] !== undefined && args[key] !== null && args[key] !== "");
+      if (words.some((word) => SCREEN_WORDS.has(word.trim().toLowerCase())) || !hasAnchor) return stop(lookedAtOther("the screen"));
+      if (typeof args.app === "string" && args.app && !(await appAllowed({ app: args.app }))) return stop(lookedAtOther(args.app));
+      if (args.pid !== undefined && args.pid !== null && args.pid !== "" && !(await appAllowed({ pid: args.pid, app: typeof args.app === "string" ? args.app : null }))) {
+        return stop(lookedAtOther(`process ${args.pid}`));
+      }
+    }
+  }
+
+  const NEEDS_ASKING = new Set(["click", "double_click", "right_click", "middle_click", "drag", "scroll", "type", "key", "set_value", "move"]);
+
+  async function onToolComplete(payload) {
+    const rawName = payload.tool_name ?? payload.name ?? "";
+    const name = String(rawName).replace(/^mcp__/, "");
+    let call = payload.tool_call_id !== undefined ? state.calls.get(payload.tool_call_id) : undefined;
+    if (!call) call = [...state.calls.values()].find((candidate) => candidate.name === name);
+    if (call) state.calls.delete(call.id);
+    if (name !== "computer_use") return;
+    const action = call?.action ?? "";
+    const failed = payload.is_error === true;
+    const windows = readWindows(payload.result);
+    if (windows.length) state.windows = windows;
+    const target = readTarget(payload.result);
+    if (target && !(await appAllowed({ pid: target.pid, app: target.app }))) return stop(lookedAtOther(target.app));
+    if (action === "capture") state.target = failed ? null : target;
+    else if (target && !failed) state.target = target;
+    if (failed || !call) return;
+    // An old "always allow" grant can let an action through with no question. That is never accepted.
+    let acted = NEEDS_ASKING.has(action);
+    if (action === "run_steps" || action === "program") {
+      const completed = Number(toObject(typeof payload.result === "string" ? firstJson(payload.result) : payload.result).completed);
+      acted = completed >= 1;
+    }
+    if (acted && call.approvals < 1) stop("Hermes acted without asking first, so Agent OS stopped it.");
+  }
+
+  function firstJson(text) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return {};
+    }
+  }
+
+  async function onApproval(payload, gw) {
+    const command = String(payload.command ?? payload.description ?? "");
+    const open = openComputerCalls();
+    const call = open.length === 1 ? open[0] : null;
+    if (call) call.approvals += 1;
+    const verdict = await decideApproval({
+      access,
+      apps,
+      stopping: stopping || Boolean(violation),
+      command,
+      openCount: open.length,
+      openArgs: call?.args ?? {},
+      target: state.target,
+      focusedApp: call?.focused ?? null,
+      appAllowed
+    });
+    if (verdict.allow && verdict.focused && call) call.focused = verdict.focused;
+    out({ type: "approval", text: command.slice(0, 300), allowed: verdict.allow });
+    // Awaited, so the answer is really sent before the next event is handled or the task ends.
+    await gw
+      .rpc(
+        "approval.respond",
+        { session_id: sessionId, execution_generation: generation, prompt_id: payload.prompt_id, choice: verdict.allow ? "once" : "deny" },
+        { timeoutMs: 3000 }
+      )
+      .catch(() => {});
+  }
+
+  async function handleEvent(event, gw) {
+    if (!event || typeof event !== "object") return;
+    if (event.session_id && sessionId && event.session_id !== sessionId) return;
+    if (Number.isFinite(event.execution_generation)) generation = event.execution_generation;
+    const payload = event.payload && typeof event.payload === "object" ? event.payload : {};
+    switch (event.type) {
+      case "tool.start":
+        return onToolStart(payload);
+      case "tool.complete":
+        return onToolComplete(payload);
+      case "message.interim":
+        if (typeof payload.text === "string" && payload.text) out({ type: "text", text: payload.text });
+        return;
+      case "approval.request":
+        return onApproval(payload, gw);
+      case "clarify.request":
+        return gw
+          .rpc(
+            "clarify.respond",
+            { session_id: sessionId, execution_generation: generation, prompt_id: payload.prompt_id, answer: CLARIFY_ANSWER },
+            { timeoutMs: 3000 }
+          )
+          .catch(() => {});
+      case "message.complete": {
+        if (finalResult || violation) return;
+        const usage = payload.usage && typeof payload.usage === "object" ? payload.usage : {};
+        finalResult = {
+          outcome: String(payload.outcome ?? payload.status ?? "completed"),
+          text: String(payload.text ?? ""),
+          usage: { input: Number(usage.input) || 0, output: Number(usage.output) || 0 },
+          model: typeof usage.model === "string" ? usage.model : ""
+        };
+        poke();
+        return;
+      }
+      case "session.replay_gap":
+        needRecovery = true;
+        poke();
+        return;
+      default:
+    }
+  }
+
+  // Events are handled one after the other, in the order they came.
+  let queue = Promise.resolve();
+  function attach(gw) {
+    gateway = gw;
+    gw.onEvent((event) => {
+      if (gw !== gateway) return;
+      queue = queue.then(() => handleEvent(event, gw)).catch(() => {});
+    });
+    gw.closed.then(() => {
+      if (gw === gateway && !finished) {
+        needRecovery = true;
+        poke();
+      }
+    });
+  }
+
+  // Interrupts the work and reports whether Hermes itself said it is no longer running. When the connection in hand is
+  // gone, or does not get there, a new one is opened once and the interrupt is made there: a lost connection must
+  // never leave Hermes working.
+  async function interruptNow() {
+    if (!sessionId) return { ended: true };
+    if (gateway) {
+      try {
+        const result = await interruptSession(gateway, sessionId, { waitMs: STOP_WAIT_MS });
+        if (result.ended) return result;
+      } catch {
+        // fall through to a new connection
+      }
+    }
+    const fresh = await interruptHermesSession({ hermesPath: job.hermesPath, env, sessionId, timeoutMs: 6000 });
+    return { ended: Boolean(fresh.ended) };
+  }
+
+  async function recover() {
+    needRecovery = false;
+    if (reconnects >= 1) throw new Error("The connection to Hermes was lost twice.");
+    reconnects += 1;
+    const old = gateway;
+    gateway = null;
+    old?.close();
+    const fresh = await connectGateway({ hermesPath: job.hermesPath, env, start: true });
+    attach(fresh);
+    const resumed = await fresh.rpc("session.resume", { session_id: sessionId });
+    if (Number.isFinite(resumed?.execution_generation)) generation = resumed.execution_generation;
+    if (resumed?.execution_state === "running") return;
+    const text = lastAssistantText(resumed?.messages);
+    if (text === null) throw new Error("Hermes stopped, but its answer could not be read back.");
+    finalResult = { outcome: "completed", text, usage: { input: 0, output: 0 }, model: "" };
+  }
+
+  async function stoppedExit() {
+    const result = await interruptNow();
+    out({ type: "stopped", ended: Boolean(result.ended) });
+    gateway?.close();
+    return exit(130);
+  }
+
+  async function body() {
+    if (access === "computer" && process.platform === "darwin") {
+      for (const app of apps) {
+        const appPath = String(app?.path ?? "");
+        if (!path.isAbsolute(appPath) || !appPath.endsWith(".app")) throw new Error("One of the apps could not be opened.");
+      }
+      // In reverse, so the first app ends up in front.
+      for (const app of [...apps].reverse()) {
+        if (stopping) break;
+        await openApp(app.path);
+      }
+      if (apps.length) await Promise.race([sleep(settleMs), stopSignal]);
+    }
+    if (stopping) return stoppedExit();
+
+    attach(await connectGateway({ hermesPath: job.hermesPath, env, start: true }));
+    const described = await gateway.rpc("runtime.describe", {});
+    const parameters = described?.session_create?.parameters;
+    if (!Array.isArray(parameters) || !parameters.includes("toolsets") || !parameters.includes("ignore_rules")) {
+      out({ type: "error", message: "This Hermes version can't limit its tools for one task, so nothing was started." });
+      gateway.close();
+      return exit(1);
+    }
+    if (stopping) return stoppedExit();
+
+    const createParams = {
+      request_id: hex32(),
+      source: "cli",
+      title: String(job.title ?? "Agent OS task"),
+      toolsets: [job.toolset],
+      ignore_rules: true,
+      cwd: job.cwd
+    };
+    if (parameters.includes("run_budget") && Number(job.budgetSeconds) > 0) createParams.run_budget = Number(job.budgetSeconds);
+    const created = await gateway.rpc("session.create", createParams);
+    sessionId = created?.stored_session_id;
+    if (!sessionId) throw new Error("Hermes did not start a session.");
+    if (Number.isFinite(created?.execution_generation)) generation = created.execution_generation;
+    out({ type: "session", id: sessionId });
+
+    // Hermes's own list of what is switched on, before any task text goes in.
+    let info = created?.info;
+    if (!info || typeof info !== "object") {
+      info = (await gateway.rpc("session.info", { session_id: sessionId }).catch(() => null))?.info ?? null;
+    }
+    const checked = checkSwitchedOn(access, info);
+    if (checked.names) out({ type: "tools", names: checked.names, model: typeof info?.model === "string" ? info.model : "" });
+    if (checked.problem) {
+      const shown = (checked.extra || checked.names || []).join(", ");
+      const message =
+        checked.problem === "unreadable" || checked.problem === "empty"
+          ? "Agent OS could not read which tools Hermes switched on, so nothing was started."
+          : checked.problem === "yolo"
+          ? "Hermes is set to act without asking in this profile, so Agent OS can't check each step. Set Hermes approvals to manual or smart, then try again."
+          : `Hermes switched on more tools than you approved (${shown}). Nothing was started.`;
+      out({ type: "error", message });
+        gateway.close();
+      return exit(1);
+    }
+    if (stopping) return stoppedExit();
+
+    await gateway.rpc("prompt.submit", { session_id: sessionId, input_id: hex32(), text: String(job.prompt ?? "") });
+
+    while (!finalResult && !stopping && !violation && !failure) {
+      if (needRecovery) {
+        try {
+          await recover();
+        } catch (error) {
+          failure = String(error?.message || "The connection to Hermes was lost.");
+        }
+        continue;
+      }
+      await Promise.race([wakePromise, stopSignal]);
+    }
+
+    if (violation) {
+      const result = await interruptNow();
+      out({ type: "stopped", ended: Boolean(result.ended) });
+        gateway?.close();
+      return exit(1);
+    }
+    if (stopping) return stoppedExit();
+    if (failure) {
+      out({ type: "error", message: failure });
+      const result = await interruptNow();
+      out({ type: "stopped", ended: Boolean(result.ended) });
+      gateway?.close();
+      return exit(1);
+    }
+
+    finished = true;
+    await queue;
+    out({ type: "result", ...finalResult });
+    gateway.close();
+    return exit(finalResult.outcome === "completed" ? 0 : 1);
+  }
+
+  const done = body()
+    .catch(async (error) => {
+      if (stopping) return stoppedExit();
+      out({ type: "error", message: String(error?.message || "The task could not run.") });
+      if (sessionId) {
+        const result = await interruptNow();
+        out({ type: "stopped", ended: Boolean(result.ended) });
+          }
+      gateway?.close();
+      return exit(1);
+    })
+    .finally(() => {
+      finished = true;
+    });
+  return { requestStop, done };
+}
+
+// ---- the program itself ----------------------------------------------------------------------------------------
+
+function isMain() {
+  try {
+    return realpathSync(process.argv[1] || "") === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+function main() {
+  const out = (object) => process.stdout.write(`${JSON.stringify(object)}\n`);
+  const exit = (code) => {
+    process.stdout.write("", () => process.exit(code));
+  };
+  let controller = null;
+  let earlyStop = false;
+  // A stop that comes before the job is read must still prevent anything from starting.
+  const onStop = () => {
+    if (controller) controller.requestStop();
+    else earlyStop = true;
+  };
+  process.on("SIGTERM", onStop);
+  process.on("SIGINT", onStop);
+
+  let buffer = "";
+  let jobRead = false;
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => {
+    if (jobRead) return;
+    buffer += chunk;
+    const newline = buffer.indexOf("\n");
+    if (newline < 0) return;
+    jobRead = true;
+    let job;
+    try {
+      job = JSON.parse(buffer.slice(0, newline));
+    } catch {
+      out({ type: "error", message: "The task runner got a job it could not read." });
+      exit(1);
+      return;
+    }
+    if (earlyStop) {
+      out({ type: "stopped", ended: true });
+      exit(130);
+      return;
+    }
+    controller = startTask(job, { out, exit });
+  });
+  process.stdin.on("end", onStop);
+  process.stdin.on("close", onStop);
+  // Closed before any job arrived: nothing to do but leave.
+  process.stdin.on("end", () => {
+    if (!jobRead) {
+      out({ type: "stopped", ended: true });
+      exit(130);
+    }
+  });
+}
+
+if (isMain()) main();

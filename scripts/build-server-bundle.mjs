@@ -76,6 +76,18 @@ async function main() {
     }
   });
 
+  // The program a handed-over Hermes task runs as (server/runtime/agents/hermes.js looks for it next to the bundle).
+  // Bundled on its own, with the small gateway client it imports, so it needs no node_modules.
+  await build({
+    entryPoints: [path.join(root, "server", "runtime", "agents", "hermes-task-runner.mjs")],
+    outfile: path.join(outDir, "hermes-task-runner.mjs"),
+    platform: "node",
+    format: "esm",
+    target: "node24",
+    bundle: true,
+    logLevel: "info"
+  });
+
   await cp(distDir, path.join(outDir, "web"), { recursive: true });
 
   // The small script that prints a saved OpenRouter key to Claude Code and

@@ -1,0 +1,274 @@
+// A small client for Hermes's own background gateway.
+//
+// `hermes chat` is only a window onto that gateway: the work runs inside it, so ending the window does not end the
+// work. To really stop a run, a client has to talk to the gateway itself. The documented way is
+// `hermes gateway attach --json`, which prints the address of the gateway's socket and a single-use credential
+// (valid for about 30 seconds) in the list of "protocols". We open the socket with it and speak JSON-RPC 2.0.
+//
+// This file depends on nothing else in the server, so the task runner (hermes-task-runner.mjs) can be bundled with it.
+// The credential is never printed, logged or put into an error message: every error text below is written by hand.
+import { execFile } from "node:child_process";
+
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+const DEFAULT_ATTACH_TIMEOUT_MS = 20 * 1000;
+const DEFAULT_RPC_TIMEOUT_MS = 15 * 1000;
+
+function plainError(message, extra = {}) {
+  const error = new Error(message);
+  Object.assign(error, extra);
+  return error;
+}
+
+// The arguments of the attach command. `--start` starts the gateway when none is running.
+export function attachArgs({ start = false, timeoutSeconds } = {}) {
+  const args = ["gateway", "attach", "--json"];
+  if (start) args.push("--start");
+  if (Number.isFinite(timeoutSeconds) && timeoutSeconds > 0) args.push("--timeout", String(Math.ceil(timeoutSeconds)));
+  return args;
+}
+
+// What `hermes gateway attach --json` printed -> { url, protocols }. Older versions named the fields ws_url and
+// subprotocols, so both spellings count. Only a socket on this computer is accepted: the credential must never be
+// sent to another machine. Throws an error whose text holds none of the output.
+export function parseAttach(stdout) {
+  const text = String(stdout ?? "");
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    // Other lines may come before or after the object; take the last line that is one.
+    const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.startsWith("{"));
+    for (const line of lines.reverse()) {
+      try {
+        data = JSON.parse(line);
+        break;
+      } catch {
+        data = null;
+      }
+    }
+  }
+  if (!data || typeof data !== "object") throw plainError("Hermes did not say where its gateway is.");
+  const url = String(data.url ?? data.ws_url ?? "");
+  const raw = data.protocols ?? data.subprotocols;
+  const protocols = (Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : []).filter((p) => typeof p === "string" && p);
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw plainError("Hermes gave a gateway address that cannot be read.");
+  }
+  if (parsed.protocol !== "ws:" || !LOCAL_HOSTS.has(parsed.hostname)) {
+    throw plainError("Hermes gave a gateway address that is not on this computer, so Agent OS did not use it.");
+  }
+  if (!protocols.length) throw plainError("Hermes gave no way to sign in to its gateway.");
+  return { url, protocols };
+}
+
+function runAttach(hermesPath, args, env, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    execFile(hermesPath, args, { env, timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout) => {
+      // The error's own text can hold the command's output, so it is never passed on.
+      if (error) reject(plainError("Hermes could not attach to its gateway."));
+      else resolve(String(stdout));
+    });
+  });
+}
+
+function openSocket(WebSocketImpl, url, protocols, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let socket;
+    try {
+      socket = new WebSocketImpl(url, protocols);
+    } catch {
+      reject(plainError("Agent OS could not open the Hermes gateway connection."));
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        socket.close();
+      } catch {
+        // already gone
+      }
+      reject(plainError("The Hermes gateway did not answer in time."));
+    }, timeoutMs);
+    socket.addEventListener("open", () => {
+      clearTimeout(timer);
+      resolve(socket);
+    });
+    socket.addEventListener("error", () => {
+      clearTimeout(timer);
+      reject(plainError("Agent OS could not open the Hermes gateway connection."));
+    });
+    socket.addEventListener("close", () => {
+      clearTimeout(timer);
+      reject(plainError("The Hermes gateway closed the connection."));
+    });
+  });
+}
+
+// Attaches, opens the socket and returns a small object to talk through:
+//   rpc(method, params, { timeoutMs })  resolves with the result; rejects with an Error that has .code and .data
+//   onEvent(fn)                         fn gets each event (the "params" of a message that has no id)
+//   closed                              a promise that resolves once the connection is gone
+//   close()
+export async function connectGateway({ hermesPath, env, start = false, timeoutMs = DEFAULT_ATTACH_TIMEOUT_MS, WebSocketImpl } = {}) {
+  const Impl = WebSocketImpl || globalThis.WebSocket;
+  if (typeof Impl !== "function") throw plainError("This needs Node 22 or newer.");
+  const stdout = await runAttach(hermesPath, attachArgs({ start, timeoutSeconds: timeoutMs / 1000 }), env, timeoutMs);
+  const { url, protocols } = parseAttach(stdout);
+  const socket = await openSocket(Impl, url, protocols, timeoutMs);
+
+  let nextId = 1;
+  const pending = new Map();
+  const listeners = new Set();
+  let closedFlag = false;
+  let markClosed;
+  const closed = new Promise((resolve) => {
+    markClosed = resolve;
+  });
+
+  function failAll(message) {
+    for (const [id, entry] of pending) {
+      clearTimeout(entry.timer);
+      entry.reject(plainError(message));
+      pending.delete(id);
+    }
+  }
+
+  socket.addEventListener("message", (message) => {
+    let data = message.data;
+    if (typeof data !== "string") data = Buffer.from(data).toString("utf8");
+    let frame;
+    try {
+      frame = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (!frame || typeof frame !== "object") return;
+    if (frame.id !== undefined && frame.id !== null && pending.has(frame.id)) {
+      const entry = pending.get(frame.id);
+      pending.delete(frame.id);
+      clearTimeout(entry.timer);
+      if (frame.error) {
+        entry.reject(
+          plainError(String(frame.error.message || "The Hermes gateway refused the request."), {
+            code: frame.error.code,
+            data: frame.error.data
+          })
+        );
+      } else {
+        entry.resolve(frame.result);
+      }
+      return;
+    }
+    if (frame.method && frame.params && typeof frame.params === "object") {
+      for (const fn of [...listeners]) {
+        try {
+          fn(frame.params);
+        } catch {
+          // a bad listener must not break the connection
+        }
+      }
+    }
+  });
+  const onGone = () => {
+    if (closedFlag) return;
+    closedFlag = true;
+    failAll("The Hermes gateway connection was lost.");
+    markClosed();
+  };
+  socket.addEventListener("close", onGone);
+  socket.addEventListener("error", onGone);
+
+  return {
+    rpc(method, params = {}, { timeoutMs: rpcTimeout = DEFAULT_RPC_TIMEOUT_MS } = {}) {
+      return new Promise((resolve, reject) => {
+        if (closedFlag) {
+          reject(plainError("The Hermes gateway connection was lost."));
+          return;
+        }
+        const id = nextId++;
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(plainError(`The Hermes gateway did not answer ${method} in time.`));
+        }, rpcTimeout);
+        pending.set(id, { resolve, reject, timer });
+        try {
+          socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+        } catch {
+          pending.delete(id);
+          clearTimeout(timer);
+          reject(plainError("The Hermes gateway connection was lost."));
+        }
+      });
+    },
+    onEvent(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    closed,
+    close() {
+      try {
+        socket.close();
+      } catch {
+        // already closed
+      }
+      onGone();
+    }
+  };
+}
+
+function isStaleGeneration(error) {
+  let text = "";
+  try {
+    text = JSON.stringify([error?.code, error?.data, error?.message]);
+  } catch {
+    text = String(error?.message || "");
+  }
+  return /stale_generation/i.test(text);
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Interrupts a session and waits for it to stop. A session.interrupt fails with "stale_generation" unless it names
+// the current generation, so session.resume always comes first and its number is the one used (up to 3 tries).
+// -> { interrupted: boolean, ended: boolean }
+export async function interruptSession(gateway, sessionId, { waitMs = 4000 } = {}) {
+  let interrupted = false;
+  let state = null;
+  // A gateway that says nothing must not hold a Stop up for long.
+  const quick = { timeoutMs: Math.max(1000, waitMs) };
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const resumed = await gateway.rpc("session.resume", { session_id: sessionId }, quick);
+    state = resumed?.execution_state ?? null;
+    if (state !== "running") return { interrupted, ended: true };
+    try {
+      await gateway.rpc("session.interrupt", { session_id: sessionId, execution_generation: resumed?.execution_generation }, quick);
+      interrupted = true;
+      break;
+    } catch (error) {
+      if (!isStaleGeneration(error) || attempt === 2) throw error;
+    }
+  }
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    await sleep(200);
+    const resumed = await gateway.rpc("session.resume", { session_id: sessionId }, quick);
+    if (resumed?.execution_state !== "running") return { interrupted, ended: true };
+  }
+  return { interrupted, ended: false };
+}
+
+// The same for callers with no connection (an ordinary run's Stop): connects, interrupts, closes. Never throws.
+export async function interruptHermesSession({ hermesPath, env, sessionId, timeoutMs = 5000 }) {
+  let gateway = null;
+  try {
+    gateway = await connectGateway({ hermesPath, env, timeoutMs });
+    const result = await interruptSession(gateway, sessionId, { waitMs: Math.max(1000, timeoutMs - 1000) });
+    return { ended: result.ended };
+  } catch (error) {
+    return { ended: false, error: String(error?.message || "Hermes could not be interrupted.") };
+  } finally {
+    gateway?.close();
+  }
+}

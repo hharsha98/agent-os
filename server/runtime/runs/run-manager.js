@@ -29,11 +29,17 @@ export const TERMINAL_RUN_STATUSES = new Set(["succeeded", "failed", "stopped", 
 // was missed (a run owned by another process never sends one to us at all).
 const WAIT_POLL_MS = 500;
 // What a plan may put on its run's metadata (plan.meta): which brain paid for
-// it, the task it was given, which run it continues, and (only the exact word "mcp") that a connected app
-// started it. Nothing else is copied.
+// it, the task it was given, which run it continues, and (only the exact words "mcp" or "mcp-task") that a connected
+// app started it. Nothing else is copied.
 const PLAN_META_KEYS = ["brain", "task", "continuedFrom", "origin"];
-// The only origin a plan may record: a run started by a connected app (server/runtime/mcp/server.js).
-const ALLOWED_ORIGINS = new Set(["mcp"]);
+// The only origins a plan may record: a run started by a connected app (server/runtime/mcp/server.js), and a task a
+// connected app handed over that the person said Yes to (server/runtime/tasks/manager.js).
+const ALLOWED_ORIGINS = new Set(["mcp", "mcp-task"]);
+// How long the "before stop" step of a plan may take, and (when everything is shutting down) how long the polite
+// wait for the program to end by itself may take. Shutting down must stay quick.
+const BEFORE_STOP_MS = 5000;
+const SHUTDOWN_BEFORE_STOP_MS = 2000;
+const SHUTDOWN_GRACE_MS = 3000;
 // What annotateRun() may change on a finished run.
 const ANNOTATE_KEYS = ["continuedBy"];
 
@@ -450,7 +456,7 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
     state.timeoutHandle = setTimeout(() => {
       state.timedOut = true;
       appendEvent(state, { stream: "system", type: "system", text: "Run timed out." }).catch(() => {});
-      killProcessTree(child.pid).catch(() => {});
+      endChild(state).catch(() => {});
     }, clampTimeoutMs(plan.timeoutMs));
 
     // Node emits "error" (not a thrown exception) for failures like a
@@ -500,7 +506,8 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
         // the child may exit before reading its input; that is not our error
       });
       child.stdin.write(plan.stdin);
-      child.stdin.end();
+      // plan.keepStdinOpen: the program reads its job from the first line and treats the pipe closing as "stop".
+      if (!plan.keepStdinOpen) child.stdin.end();
     }
 
     await startWrites.catch(() => {});
@@ -520,9 +527,53 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
     state.meta.status = "stopped";
     await appendEvent(state, { stream: "system", type: "system", text: "Stop requested." });
     await enqueue(state, () => persistMeta(state));
-    if (state.child?.pid) await killProcessTree(state.child.pid);
+    await endChild(state);
     await waitUntilDone(state);
     return { ...state.meta };
+  }
+
+  // Ends a run's program, politely first. Used by Stop, the time limit and shutting down, so all three behave alike:
+  //   1. plan.beforeStop(meta): the adapter's own way to end the work (for Hermes: ask its gateway to interrupt it,
+  //      because killing the window leaves the work running). Bounded, and never throws.
+  //   2. plan.gracefulStopMs: close the program's input and give it that long to end by itself and say so.
+  //   3. Whatever is still there is killed, with everything it started.
+  // A plan with neither field goes straight to step 3, as it always did. A second call while one is under way waits for
+  // the same round instead of starting another.
+  function endChild(state, { shutdown = false } = {}) {
+    if (state.ending) return state.ending;
+    state.ending = (async () => {
+      const plan = state.plan || {};
+      if (typeof plan.beforeStop === "function") {
+        let timer;
+        try {
+          await Promise.race([
+            Promise.resolve().then(() => plan.beforeStop({ ...state.meta })),
+            new Promise((resolve) => {
+              timer = setTimeout(resolve, shutdown ? SHUTDOWN_BEFORE_STOP_MS : BEFORE_STOP_MS);
+            })
+          ]);
+        } catch {
+          // best-effort: a failing adapter step must not keep the program running
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      const child = state.child;
+      const gone = () => !child || child.exitCode !== null || child.signalCode !== null;
+      const graceMs = Number(plan.gracefulStopMs);
+      if (graceMs > 0 && !gone()) {
+        try {
+          child.stdin?.end();
+        } catch {
+          // the pipe may already be closed
+        }
+        await waitUntilDone(state, shutdown ? Math.min(graceMs, SHUTDOWN_GRACE_MS) : graceMs);
+      }
+      // Old plans: always, as before (a grandchild can outlive its parent). New ones: only if the program is still there.
+      const polite = typeof plan.beforeStop === "function" || graceMs > 0;
+      if (child?.pid && (!polite || !gone())) await killProcessTree(child.pid);
+    })();
+    return state.ending;
   }
 
   // Bounded: a process that somehow never reports "close" must not hang stop().
@@ -691,7 +742,7 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
         state.meta.status = "stopped";
         await appendEvent(state, { stream: "system", type: "system", text: "Agent OS is shutting down." });
         await enqueue(state, () => persistMeta(state));
-        if (state.child?.pid) await killProcessTree(state.child.pid);
+        await endChild(state, { shutdown: true });
         await waitUntilDone(state);
       })
     );

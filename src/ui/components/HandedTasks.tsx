@@ -8,12 +8,13 @@
 // keeps Yes off for 700 ms after it shows, and sends the fingerprint of the text that is on screen. All rules and words are
 // in handedTasksShared.ts; this file only draws them.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, CircleHelp, Globe, MessageSquare, Monitor, Info, MousePointer2, ShieldCheck, Square, X } from "lucide-react";
+import { Check, CircleHelp, Download, Globe, MessageSquare, Monitor, Info, MousePointer2, ShieldCheck, Square, X } from "lucide-react";
 import { navigateTo } from "../../nav";
 import { answerTask, stopTask, taskProblem } from "../../tasksApi";
 import type { TaskView } from "../../tasksApi";
 import {
   CARD_REGION_LABEL,
+  CHOOSE_MODEL_LABEL,
   EMPTY_TRACK,
   NAME_NOTE,
   accessText,
@@ -22,13 +23,17 @@ import {
   cardHeading,
   cardKey,
   controllingText,
+  dataWarnings,
   dismissResult,
   guardLeftMs,
   activityView,
+  installLinesOf,
+  installTitle,
+  installingTasks,
+  installingText,
   pinResult,
   positionText,
   safetyButtonLabel,
-  taskWarnings,
   resultView,
   stopLabel,
   toolsText,
@@ -36,6 +41,7 @@ import {
   visibleResults,
   visibleText,
   waitingTasks,
+  wantsChooseModel,
   workingText,
   workingTasks,
   YES_GUARD_HINT,
@@ -139,7 +145,18 @@ function Question({
           </p>
         ))}
       </div>
-      {taskWarnings(task).map((line) => (
+      {task.install ? (
+        <div className="os-handed__use" data-handed-install={task.id}>
+          <p className="os-handed__label">{installTitle(task)}</p>
+          {installLinesOf(task).map((line) => (
+            <p key={line} className="os-handed__warn os-handed__info">
+              <Download size={14} aria-hidden="true" />
+              <span>{visibleText(line)}</span>
+            </p>
+          ))}
+        </div>
+      ) : null}
+      {dataWarnings(task).map((line) => (
         <p key={line} className="os-handed__warn os-handed__info">
           <Info size={14} aria-hidden="true" />
           <span>{visibleText(line)}</span>
@@ -165,8 +182,13 @@ function Question({
         </button>
         <button type="button" className="os-btn os-btn--secondary os-handed__btn" disabled={yes.disabled} title={yes.why === "guard" ? YES_GUARD_HINT : undefined} onClick={() => void send("yes")}>
           <Check size={16} aria-hidden="true" />
-          {yesLabel(yes)}
+          {yesLabel(yes, task)}
         </button>
+        {wantsChooseModel(task) ? (
+          <button type="button" className="os-btn os-btn--ghost" onClick={() => navigateTo("setup", { step: "brain" })}>
+            {CHOOSE_MODEL_LABEL}
+          </button>
+        ) : null}
         {yes.openSafety ? (
           <button type="button" className="os-btn os-btn--ghost" onClick={() => navigateTo("safety")}>
             {safetyButtonLabel(task)}
@@ -185,7 +207,7 @@ function WorkingRow({ task, now, onStopped }: { task: TaskView; now: number; onS
   const [problem, setProblem] = useState("");
   // "Stopping…" stays until the state changes (the row is gone, or the task ended).
   useEffect(() => {
-    if (task.state !== "working") setStopping(false);
+    if (task.state !== "working" && task.state !== "installing") setStopping(false);
   }, [task.state]);
   async function stop() {
     setStopping(true);
@@ -197,7 +219,8 @@ function WorkingRow({ task, now, onStopped }: { task: TaskView; now: number; onS
       setProblem(taskProblem(error));
     }
   }
-  const computer = task.access === "computer";
+  const installing = task.state === "installing";
+  const computer = task.access === "computer" && !installing;
   const activity = activityView(task);
   return (
     <div className={`os-handed__work${computer ? " os-handed__work--bar" : ""}`} data-handed-work={task.id}>
@@ -209,7 +232,7 @@ function WorkingRow({ task, now, onStopped }: { task: TaskView; now: number; onS
       ) : null}
       <div className="os-handed__workrow">
         <div className="os-handed__worktext">
-          <p className="os-handed__workline">{workingText(task, now)}</p>
+          <p className="os-handed__workline">{installing ? installingText(task, now) : workingText(task, now)}</p>
           <p className="os-handed__activity">{visibleText(activity.text)}</p>
           {activity.detail ? (
             <details className="os-handed__details">
@@ -269,7 +292,7 @@ const NONE: TaskView[] = [];
 export default function HandedTasks({ read, showTick }: { read: HandedTasksRead; showTick: number }) {
   const { tasks, refresh, put } = read;
   const waiting = useMemo(() => waitingTasks(tasks), [tasks]);
-  const working = useMemo(() => workingTasks(tasks), [tasks]);
+  const working = useMemo(() => [...installingTasks(tasks), ...workingTasks(tasks)], [tasks]);
   const [track, setTrack] = useState<TrackState>(EMPTY_TRACK);
   const [now, setNow] = useState(() => Date.now());
   const [collapsed, setCollapsed] = useState(false);

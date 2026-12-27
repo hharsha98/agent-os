@@ -166,7 +166,7 @@ var TASK_OUTPUT_SCHEMA = {
     taskId: { type: "string" },
     state: {
       type: "string",
-      enum: ["waiting_for_yes", "declined", "expired", "cancelled", "working", "done", "failed", "stopped", "timed_out", "interrupted"]
+      enum: ["waiting_for_yes", "declined", "expired", "cancelled", "installing", "working", "done", "failed", "stopped", "timed_out", "interrupted"]
     },
     finished: { type: "boolean", description: "True when the task has ended, however it ended." },
     agent: { type: "string" },
@@ -191,7 +191,7 @@ var TOOLS = [
   {
     name: "list_agents",
     title: "List the agents",
-    description: "List the agents Agent OS knows about and whether each is installed. Only Claude Code can be started with start_run (read-only). Agents with canTakeTasks true can be given a task with give_task, with the access levels listed in access.",
+    description: "List the agents Agent OS knows about and whether each is installed. Only Claude Code can be started with start_run (read-only). Agents with canTakeTasks true can be given a task with give_task, with the access levels listed in access. canBeInstalled true means the helper (Hermes) is not on this computer yet, but give_task will ask the person whether Agent OS should install it first.",
     inputSchema: NO_INPUT,
     annotations: READ_ONLY
   },
@@ -255,7 +255,7 @@ var TOOLS = [
   {
     name: "give_task",
     title: "Hand a task to a helper",
-    description: "Hand a task to Hermes or OpenClaw, an AI helper that runs on this computer. Use it when the person asks you to hand something to Hermes or OpenClaw, or when you are stuck because you need the web or an app on this computer and the person agreed. It asks the person in the Agent OS window and starts nothing before their Yes. After you call it, call get_task until the task is finished. Never tell the person the work is done before get_task says it is.",
+    description: "Hand a task to Hermes or OpenClaw, an AI helper that runs on this computer. Use it when the person asks you to hand something to Hermes or OpenClaw, or when you are stuck because you need the web or an app on this computer and the person agreed. It asks the person in the Agent OS window and starts nothing before their Yes. If Hermes is not installed, the same question also asks whether to install it first; you can't choose that, and while it installs, get_task says installing. After you call it, call get_task until the task is finished. Never tell the person the work is done before get_task says it is.",
     inputSchema: {
       type: "object",
       properties: {
@@ -288,7 +288,7 @@ var TOOLS = [
   {
     name: "get_task",
     title: "Get a handed task",
-    description: "Show a task made with give_task: whether the person has answered, what the helper is doing and, once it is finished, its answer. Set waitSeconds (up to 45) to wait for a change before answering. Keep calling it until finished is true.",
+    description: "Show a task made with give_task: whether the person has answered, whether Agent OS is installing Hermes first (installing), what the helper is doing and, once it is finished, its answer. Set waitSeconds (up to 45) to wait for a change before answering. Keep calling it until finished is true.",
     inputSchema: {
       type: "object",
       properties: {

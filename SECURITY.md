@@ -29,6 +29,8 @@ Out of scope:
 
 Agent OS has one narrow exception to "nothing starts a run from a request": another app on your own computer, such as Claude Code, Codex, Cursor or LoopBay, can use a small MCP server at `/mcp` (code in `server/runtime/mcp/`). It can start read-only Claude Code runs, and it can **ask** you to hand a task to Hermes. A handed task starts only after your Yes in the Agent OS window. How to connect: [docs/CONNECT-MCP.md](docs/CONNECT-MCP.md).
 
+When Hermes is missing, that same Yes can also install it. The connected app cannot choose or change that: nothing from its request (no address, version or argument) reaches the installer. Only the fixed Setup step `hermes-install` can ever start, and only after your Yes in the Agent OS window, which shows the official source and what the install changes. Agent OS never installs over any trace of an existing Hermes (its folder, or a launcher that does not run); it looks only at whether those names exist, never inside them. OpenClaw is never installed this way. Code: `server/runtime/tasks/helper-setup.js`.
+
 What keeps the connection narrow:
 
 - It answers only in local mode, on the address Agent OS listens on (`127.0.0.1` unless you set `HOST`). The Host check and the Origin check run first, so a web page from another origin is refused.

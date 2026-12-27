@@ -172,6 +172,8 @@ The Safeguards table words each row by the mode that is on, for example "OpenCla
 
 Claude Code, Codex, Cursor or any other MCP client (MCP is a common way for AI programs to use tools from other apps) can hand a task to Hermes through Agent OS. You ask in the chat you are already in. Agent OS shows a card with the exact task and what Hermes may use, and nothing starts before you press Yes. Then you see the progress and a Stop button, and the answer comes back into the same chat.
 
+If Hermes is not on this computer yet, the same card says so and asks whether Agent OS should install it first. One Yes runs the same install as the Setup page (official source, the list of what it changes and a rough size are on the card), then the task starts by itself. Hermes still needs an AI model or a sign-in, which only you can choose in Setup; the task waits until then. A computer that already has a Hermes folder, even a broken one, is never installed over: the card sends you to Setup.
+
 **How to connect, with one line to copy per program: [Connect the Agent OS MCP server](docs/CONNECT-MCP.md).**
 
 - **Two ways in.** Programs on this computer connect without a key through a small program that comes with Agent OS. Other apps use a web address on this computer and a key. Both are off until you turn them on under Safety, Connected apps (MCP).

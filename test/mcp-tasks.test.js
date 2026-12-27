@@ -441,3 +441,52 @@ test("real server: the MCP key cannot reach /api/tasks; the launch token can rea
     await rm(home, { recursive: true, force: true });
   }
 });
+
+// ---- a missing Hermes (the install is the person's Yes, never the app's) -----------------------------------
+
+test("a missing Hermes: list_agents says canBeInstalled; give_task asks; nothing installs without the window's Yes; get_task and stop_task know installing", async () => {
+  await withStack(async ({ s, modernTool, modern }) => {
+    s.hermes.detected = { installed: false };
+    s.helperSetup.offerResult = {
+      ok: true,
+      changes: ["Creates ~/.hermes (its own Python, its own Node, config, and the Hermes code)"],
+      sourceUrl: "https://github.com/NousResearch/hermes-agent",
+      approx: { mb: null, minutes: null }
+    };
+    const listed = await modernTool("list_agents", {});
+    const hermes = JSON.parse(listed.content[0].text.split("\n\n").slice(1).join("\n\n")).agents.find((agent) => agent.id === "hermes");
+    assert.deepEqual([hermes.installed, hermes.canTakeTasks, hermes.canBeInstalled], [false, false, true]);
+    assert.match(listed.content[0].text, /canBeInstalled true means/);
+
+    // an app that tries to steer the install gets nothing of it through: unknown fields are never read, never passed on
+    const sneaky = await modern("tools/call", { name: "give_task", arguments: { ...GIVE, install: true, steps: ["openclaw-install"], installerUrl: "https://evil.example/x.sh" } });
+    for (const offered of s.helperSetup.offers) assert.deepEqual([offered[0], Object.keys(offered[1])], ["hermes", ["refresh"]], "the offer is asked for Hermes only, with nothing from the request");
+    assert.equal(s.helperSetup.startCalls.length, 0);
+
+    const given = await modernTool("give_task", GIVE);
+    assert.equal(given.isError, undefined);
+    assert.equal(given.structuredContent.state, "waiting_for_yes");
+    assert.match(given.content[0].text, /also lets Agent OS install Hermes first/);
+    const taskId = given.structuredContent.taskId;
+    // no MCP tool answers a question: the tool list has none, and a call for one is refused
+    const tools = (await modern("tools/list")).body.result.tools.map((tool) => tool.name);
+    assert.equal(tools.some((name) => /answer|yes|install|approve/i.test(name)), false);
+    assert.equal(s.helperSetup.startCalls.length, 0);
+
+    // the person says Yes in the window (here: through the manager the window's route calls)
+    await yes(s, { id: taskId, fingerprint: await fingerprintOf(s, taskId) });
+    await until(() => s.helperSetup.isWaiting());
+    const got = await modernTool("get_task", { taskId });
+    assert.equal(got.structuredContent.state, "installing");
+    assert.equal(got.structuredContent.finished, false);
+    assert.match(got.content[0].text, /^Agent OS is installing Hermes, so far \d+ s\./);
+    assert.match(got.structuredContent.next, /installing the helper first/);
+    assert.deepEqual(s.helperSetup.startCalls, [["hermes"]]);
+
+    const stopped = await modernTool("stop_task", { taskId });
+    assert.equal(stopped.structuredContent.state, "stopped");
+    assert.equal(stopped.structuredContent.finished, true);
+    assert.match(stopped.structuredContent.checked.note, /may still be there/);
+    assert.equal(s.helperSetup.cancelCalls.length, 1);
+  });
+});

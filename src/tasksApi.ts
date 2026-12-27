@@ -10,6 +10,7 @@ export type TaskState =
   | "declined"
   | "expired"
   | "cancelled"
+  | "installing"
   | "working"
   | "done"
   | "failed"
@@ -25,6 +26,15 @@ export interface TaskBlock {
   message: string;
 }
 
+// Set while the Yes also installs Hermes first. `lines` are the exact sentences the card shows (they are also in
+// `warnings`, so the Yes covers them): the source, what the install does, size and time, and what is left to the person.
+export interface TaskInstall {
+  changes: string[];
+  sourceUrl: string;
+  approx: { mb: number | null; minutes: number[] | null };
+  lines: string[];
+}
+
 export interface TaskView {
   id: string;
   state: TaskState;
@@ -38,6 +48,8 @@ export interface TaskView {
   createdAt: string;
   expiresAt: string;
   startedAt: string | null;
+  installStartedAt?: string | null;
+  install?: TaskInstall | null;
   endedAt: string | null;
   elapsedSeconds: number;
   fingerprint: string;

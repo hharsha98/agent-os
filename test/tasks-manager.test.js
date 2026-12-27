@@ -626,3 +626,264 @@ test("a task Agent OS had to stop says why: the reason comes first in the note, 
   assert.match(view.note, /no answer to rely on/);
   assert.equal(view.answer, null);
 });
+
+// ---- a missing Hermes is installed after one Yes (server/runtime/tasks/helper-setup.js is a FAKE here) ----------
+
+const OFFER = {
+  ok: true,
+  changes: ["Creates ~/.hermes (its own Python, its own Node, config, and the Hermes code)"],
+  sourceUrl: "https://github.com/NousResearch/hermes-agent",
+  approx: { mb: null, minutes: null }
+};
+const INSTALLED = { installed: true, path: "/fake/hermes", version: "1", features: {} };
+
+async function missingStack(offer = OFFER, options = {}) {
+  const s = await makeTaskStack(options);
+  s.hermes.detected = { installed: false };
+  s.helperSetup.offerResult = offer;
+  return s;
+}
+
+// The fake installer ends: on success Hermes is "there" from now on.
+async function endInstall(s, result = { ok: true }) {
+  await until(() => s.helperSetup.isWaiting());
+  if (result.ok) s.hermes.detected = INSTALLED;
+  s.helperSetup.finish(result);
+}
+
+const stateOf = async (s, id) => (await s.manager.get(id)).state;
+
+test("install: the whole good path - one card, one Yes, the install, then the task starts by itself", async () => {
+  const s = await missingStack();
+  const asked = await s.manager.ask(ASK);
+  assert.equal(asked.ok, true);
+  const card = asked.task;
+  assert.equal(card.state, "waiting_for_yes");
+  assert.equal(card.blockedBy, null);
+  assert.deepEqual(card.install.changes, OFFER.changes);
+  assert.equal(card.install.sourceUrl, OFFER.sourceUrl);
+  for (const line of card.install.lines) assert.ok(card.warnings.includes(line), `the card's warnings carry: ${line}`);
+  assert.match(card.install.lines.join("\n"), /The size is not known/);
+  assert.match(card.install.lines.join("\n"), /you choose an AI model for Hermes/);
+  assert.equal(s.helperSetup.startCalls.length, 0, "asking installs nothing");
+  assert.deepEqual(s.helperSetup.offers[0], ["hermes", { refresh: true }]);
+
+  const answered = await yes(s, card);
+  assert.equal(answered.ok, true);
+  assert.equal(answered.task.state, "installing");
+  assert.equal(s.runManager.started.length, 0, "no task yet");
+  await until(() => s.helperSetup.isWaiting());
+  assert.deepEqual(s.helperSetup.startCalls, [["hermes"]], "only the agent name is ever passed");
+  assert.deepEqual((await s.manager.get(card.id)).activity, ["The official Hermes installer is running…"]);
+
+  await endInstall(s);
+  await until(async () => (await stateOf(s, card.id)) === "working");
+  assert.equal(s.runManager.started.length, 1);
+  assert.equal(s.hermes.builds.length, 1);
+  const working = await s.manager.get(card.id);
+  assert.equal(working.install, null);
+  s.runManager.finish("run_fake_1", "succeeded", [{ type: "result", text: "hi", data: { outcome: "completed" } }]);
+  await until(async () => (await stateOf(s, card.id)) === "done");
+});
+
+test("install: the fingerprint follows the install text, and an installed Hermes never gets an install step", async () => {
+  const a = await missingStack();
+  const b = await missingStack({ ...OFFER, changes: [...OFFER.changes, "Adds ~/.local/bin to PATH"] });
+  const one = (await a.manager.ask(ASK)).task;
+  const two = (await b.manager.ask(ASK)).task;
+  assert.notEqual(
+    fingerprintOf({ ...one, id: "x", appsResolved: [] }),
+    fingerprintOf({ ...two, id: "x", appsResolved: [] }),
+    "other install words, other fingerprint"
+  );
+  // a Yes sent with the old fingerprint after the words changed is refused and starts nothing
+  const stale = await a.manager.answer(one.id, { answer: "yes", fingerprint: two.fingerprint });
+  assert.equal(stale.error, "text_changed");
+  assert.equal(a.helperSetup.startCalls.length, 0);
+  // an installed Hermes: no offer is even asked, no install is started
+  const here = await makeTaskStack();
+  const card = (await here.manager.ask(ASK)).task;
+  assert.equal(card.install, null);
+  await yes(here, card);
+  await until(async () => (await stateOf(here, card.id)) === "working");
+  assert.equal(here.helperSetup.offers.length, 0);
+  assert.equal(here.helperSetup.startCalls.length, 0);
+});
+
+test("install: two tasks for Hermes share one install job", async () => {
+  const s = await missingStack();
+  const a = (await s.manager.ask(ASK)).task;
+  const b = (await s.manager.ask({ ...ASK, task: "Another" })).task;
+  await yes(s, a);
+  await until(() => s.helperSetup.isWaiting());
+  // a third question while the install runs is still offered (the folder the installer made is not a trace to refuse over)
+  s.helperSetup.offerResult = { ok: false, code: "agent_not_installed", message: "There is already a Hermes folder." };
+  const second = await yes(s, b);
+  assert.equal(second.task.state, "installing");
+  const late = await s.manager.ask({ ...ASK, task: "Third" });
+  assert.equal(late.ok, true);
+  assert.equal(late.task.state, "waiting_for_yes");
+  assert.equal(late.task.blockedBy, null);
+  assert.equal(s.helperSetup.startCalls.length, 1, "one job for both");
+  await endInstall(s);
+  await until(async () => (await stateOf(s, a.id)) === "working" && (await stateOf(s, b.id)) === "working");
+  await until(() => s.runManager.started.length === 2);
+});
+
+test("install: a failed install ends the task as failed, says why, and starts nothing", async () => {
+  const s = await missingStack();
+  const card = (await s.manager.ask(ASK)).task;
+  await yes(s, card);
+  await endInstall(s, { ok: false, reason: "could not download the official installer (check your internet connection)." });
+  await until(async () => (await stateOf(s, card.id)) === "failed");
+  const view = await s.manager.get(card.id);
+  assert.match(view.note, /^Hermes could not be installed\. could not download the official installer/);
+  assert.match(view.note, /The task was not started\. Open Setup for the details\.$/);
+  assert.equal(s.runManager.started.length, 0);
+  // a start that is refused (a trace appeared) is a failure with the reason, unless Hermes is found after all
+  const t = await missingStack();
+  t.helperSetup.startResult = { ok: false, code: "agent_not_installed", message: "There is already a Hermes folder on this computer." };
+  const two = (await t.manager.ask(ASK)).task;
+  await yes(t, two);
+  await until(async () => (await stateOf(t, two.id)) === "failed");
+  assert.match((await t.manager.get(two.id)).note, /already a Hermes folder/);
+  const found = await missingStack();
+  found.helperSetup.startResult = { ok: false, code: "agent_not_installed", message: "x" };
+  found.helperSetup.onStart = async () => (found.hermes.detected = INSTALLED);
+  const three = (await found.manager.ask(ASK)).task;
+  await yes(found, three);
+  await until(async () => (await stateOf(found, three.id)) === "working");
+});
+
+test("install: Stop while installing cancels the job; a person's Stop is named; the app's stop_task is not", async () => {
+  const s = await missingStack();
+  const card = (await s.manager.ask(ASK)).task;
+  await yes(s, card);
+  await until(() => s.helperSetup.isWaiting());
+  const stopped = await s.manager.stop(card.id, { byPerson: true });
+  assert.equal(stopped.state, "stopped");
+  assert.match(stopped.note, /^The person pressed Stop in the Agent OS window\. Hermes was being installed/);
+  assert.match(stopped.note, /may still be there/);
+  assert.equal(s.helperSetup.cancelCalls.length, 1);
+  await sleep(30);
+  assert.equal(s.runManager.started.length, 0, "the task never starts after a Stop");
+  assert.equal(await stateOf(s, card.id), "stopped");
+  const t = await missingStack();
+  const other = (await t.manager.ask(ASK)).task;
+  await yes(t, other);
+  await until(() => t.helperSetup.isWaiting());
+  assert.doesNotMatch((await t.manager.stop(other.id)).note, /pressed Stop/);
+  // with two tasks on one job, stopping one leaves the job running
+  const u = await missingStack();
+  const a = (await u.manager.ask(ASK)).task;
+  const b = (await u.manager.ask({ ...ASK, task: "Another" })).task;
+  await yes(u, a);
+  await yes(u, b);
+  await until(() => u.helperSetup.isWaiting());
+  await u.manager.stop(a.id, { byPerson: true });
+  assert.equal(u.helperSetup.cancelCalls.length, 0);
+  assert.equal(await stateOf(u, b.id), "installing");
+});
+
+test("install: Agent OS restarted while installing -> interrupted, with an honest note", async () => {
+  const s = await missingStack();
+  const card = (await s.manager.ask(ASK)).task;
+  await yes(s, card);
+  await until(() => s.helperSetup.isWaiting());
+  assert.equal(await s.manager.recover(), 1);
+  const view = await s.manager.get(card.id);
+  assert.equal(view.state, "interrupted");
+  assert.match(view.note, /closed while Hermes was being installed.*not started.*Setup/);
+});
+
+test("install: Hermes is installed but has no model -> the question comes back, then one more Yes starts it without installing again", async () => {
+  const s = await missingStack();
+  s.helperSetup.hasModelResult = false;
+  const card = (await s.manager.ask(ASK)).task;
+  await yes(s, card);
+  await endInstall(s);
+  await until(async () => (await stateOf(s, card.id)) === "waiting_for_yes");
+  const back = await s.manager.get(card.id);
+  assert.equal(back.install, null);
+  assert.deepEqual(back.blockedBy, { code: "agent_needs_model", message: "Hermes is installed but has no AI model yet. Choose one in Setup, then answer Yes." });
+  assert.notEqual(back.fingerprint, card.fingerprint);
+  assert.equal(back.warnings.some((line) => line.startsWith("Hermes comes from")), false);
+  assert.equal(Date.parse(back.expiresAt) - s.env.clock, 10 * 60 * 1000, "a fresh 10 minutes");
+  assert.equal(s.runManager.started.length, 0);
+  // a Yes while it has no model is refused with the same sentence
+  assert.equal((await yes(s, back)).error, "agent_needs_model");
+  // the person chose a model in Setup (the answer is remembered for a few seconds)
+  s.helperSetup.hasModelResult = true;
+  s.env.clock += 6000;
+  assert.equal((await s.manager.get(card.id)).blockedBy, null);
+  assert.equal((await yes(s, back)).ok, true);
+  await until(async () => (await stateOf(s, card.id)) === "working");
+  assert.equal(s.helperSetup.startCalls.length, 1, "Hermes was installed once");
+});
+
+test("install: an installed Hermes without a model is refused at the Yes, and the answer is asked only once in a few seconds", async () => {
+  const s = await makeTaskStack();
+  let asked = 0;
+  s.helperSetup.hasModel = async () => {
+    asked += 1;
+    return false;
+  };
+  const card = (await s.manager.ask(ASK)).task;
+  for (let i = 0; i < 5; i += 1) assert.equal((await s.manager.get(card.id)).blockedBy.code, "agent_needs_model");
+  assert.equal(asked, 1, "the 2-second poll does not start a process each time");
+});
+
+test("install: the safety level dropped to 0 during the install -> the task is not started", async () => {
+  const s = await missingStack();
+  const card = (await s.manager.ask(ASK)).task;
+  await yes(s, card);
+  await until(() => s.helperSetup.isWaiting());
+  s.env.level = 0;
+  await endInstall(s);
+  await until(async () => (await stateOf(s, card.id)) === "waiting_for_yes");
+  assert.equal((await s.manager.get(card.id)).blockedBy.code, "execution_gate_off");
+  assert.equal(s.runManager.started.length, 0);
+});
+
+test("install: no offer -> agent_not_installed with the reason; the folder appearing between card and Yes refuses the Yes", async () => {
+  const offline = await missingStack({ ok: false, code: "agent_not_installed", message: "Could not reach hermes-agent.nousresearch.com; check your internet connection and try again." });
+  const refused = await offline.manager.ask(ASK);
+  assert.equal(refused.error, "agent_not_installed");
+  assert.match(refused.message, /^Hermes is not installed on this computer, so nothing was started\. Could not reach hermes-agent\.nousresearch\.com/);
+  assert.deepEqual(await offline.manager.list(), []);
+  const s = await missingStack();
+  const card = (await s.manager.ask(ASK)).task;
+  s.helperSetup.offerResult = { ok: false, code: "agent_not_installed", message: "There is already a Hermes folder on this computer, but Agent OS can't find a working Hermes in it. Agent OS won't install over it. Open Setup to look at it." };
+  const no = await yes(s, card);
+  assert.equal(no.error, "agent_not_installed");
+  assert.match(no.message, /won't install over it/);
+  assert.equal(s.helperSetup.startCalls.length, 0);
+  assert.equal(await stateOf(s, card.id), "waiting_for_yes");
+  // a Hermes that appeared in the meantime is used as it is: no install
+  s.hermes.detected = INSTALLED;
+  assert.equal((await yes(s, card)).ok, true);
+  await until(async () => (await stateOf(s, card.id)) === "working");
+  assert.equal(s.helperSetup.startCalls.length, 0);
+});
+
+test("install: OpenClaw keeps its refusal and is never offered an install", async () => {
+  const s = await makeTaskStack();
+  s.openclaw.detected = { installed: false };
+  s.helperSetup.offerResult = OFFER;
+  const res = await s.manager.ask({ ...ASK, agent: "openclaw" });
+  assert.equal(res.error, "agent_not_installed");
+  assert.match(res.message, /Setup page, but it can't be limited to one task yet/);
+  assert.equal(s.helperSetup.offers.length, 0);
+  assert.equal(s.helperSetup.startCalls.length, 0);
+});
+
+test("install: canBeInstalled is true only for a missing Hermes with an offer", async () => {
+  const s = await missingStack();
+  assert.equal(await s.manager.canBeInstalled("hermes"), true);
+  assert.equal(await s.manager.canBeInstalled("openclaw"), false);
+  s.hermes.detected = INSTALLED;
+  assert.equal(await s.manager.canBeInstalled("hermes"), false);
+  const none = await makeTaskStack();
+  none.hermes.detected = { installed: false };
+  assert.equal(await none.manager.canBeInstalled("hermes"), false);
+});

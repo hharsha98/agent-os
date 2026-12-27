@@ -7,7 +7,7 @@ import { ensurePrivateDir, readJson, runtimePaths, writeJson } from "../store.js
 
 export const TASK_ID_PATTERN = /^task_[a-z0-9_]{10,60}$/;
 export const KEEP_FINISHED = 200;
-const OPEN_STATES = new Set(["waiting_for_yes", "working"]);
+const OPEN_STATES = new Set(["waiting_for_yes", "installing", "working"]);
 
 export function isOpenState(state) {
   return OPEN_STATES.has(state);
@@ -48,7 +48,7 @@ export function createTaskStore({ dir } = {}) {
     return tasks;
   }
 
-  // Keeps the newest 200 finished tasks. Waiting and working ones are never removed.
+  // Keeps the newest 200 finished tasks. Open ones (waiting, installing, working) are never removed.
   async function prune() {
     const finished = (await list()).filter((task) => !isOpenState(task.state));
     if (finished.length <= KEEP_FINISHED) return;
@@ -57,8 +57,8 @@ export function createTaskStore({ dir } = {}) {
     for (const old of finished.slice(KEEP_FINISHED)) await fs.rm(fileFor(old.id), { force: true }).catch(() => {});
   }
 
-  // Run once when Agent OS starts. A task that was working lost its helper's watcher; a waiting one lost its timer.
-  // Only those two states change, so running this twice changes nothing the second time.
+  // Run once when Agent OS starts. A task that was working (or installing) lost its watcher; a waiting one lost its timer.
+  // Only those three states change, so running this twice changes nothing the second time.
   async function recover(at = new Date().toISOString()) {
     const changed = [];
     for (const task of await list()) {
@@ -67,6 +67,12 @@ export function createTaskStore({ dir } = {}) {
           state: "interrupted",
           endedAt: task.endedAt || at,
           note: "Agent OS was closed while the helper worked. The work may be unfinished, so check it yourself before relying on it."
+        });
+      } else if (task.state === "installing") {
+        Object.assign(task, {
+          state: "interrupted",
+          endedAt: task.endedAt || at,
+          note: "Agent OS was closed while Hermes was being installed, so the task was not started. Part of Hermes may be on this computer: open Setup to see what is there."
         });
       } else if (task.state === "waiting_for_yes") {
         Object.assign(task, { state: "expired", endedAt: task.endedAt || at, note: "Agent OS was closed before anyone answered." });

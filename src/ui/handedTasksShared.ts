@@ -20,6 +20,9 @@ export function isWaiting(task: TaskView): boolean {
 export function isWorking(task: TaskView): boolean {
   return task.state === "working";
 }
+export function isInstalling(task: TaskView): boolean {
+  return task.state === "installing";
+}
 export function isEnded(task: TaskView): boolean {
   return (ENDED_STATES as readonly string[]).includes(task.state);
 }
@@ -43,6 +46,13 @@ export function workingTasks(tasks: readonly TaskView[]): TaskView[] {
     .sort((a, b) => time(a.startedAt ?? a.createdAt) - time(b.startedAt ?? b.createdAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
+// The tasks that wait for Hermes to be installed, the one that began first on top.
+export function installingTasks(tasks: readonly TaskView[]): TaskView[] {
+  return tasks
+    .filter(isInstalling)
+    .sort((a, b) => time(a.installStartedAt ?? a.createdAt) - time(b.installStartedAt ?? b.createdAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
 // "1 of 3" while more than one question waits; nothing while there is one.
 export function positionText(index: number, total: number): string {
   return total > 1 ? `${index + 1} of ${total}` : "";
@@ -63,9 +73,21 @@ export function askerName(task: Pick<TaskView, "askedBy">): string {
   return visibleText(task.askedBy.replace(/\s+/g, " ")).trim();
 }
 
-export function cardHeading(task: Pick<TaskView, "askedBy" | "agentLabel">): string {
+export function cardHeading(task: Pick<TaskView, "askedBy" | "agentLabel"> & { install?: TaskView["install"] }): string {
+  if (task.install) return `${askerName(task)} wants to hand a task to ${shortAgentName(task.agentLabel)}. It is not on this computer yet.`;
   return `${askerName(task)} wants to hand a task to ${task.agentLabel}`;
 }
+
+// The block "Yes will first install Hermes": the server's own sentences, word for word (they are part of what the Yes covers).
+export function installTitle(task: Pick<TaskView, "agentLabel">): string {
+  return `Yes will first install ${shortAgentName(task.agentLabel)}`;
+}
+export function installLinesOf(task: Pick<TaskView, "install">): string[] {
+  const lines = (task.install as { lines?: unknown } | null | undefined)?.lines;
+  return Array.isArray(lines) ? lines.filter((x): x is string => typeof x === "string" && x.trim() !== "") : [];
+}
+// An install card with no sentences to show is never answerable: the person would say Yes to words they cannot read.
+export const NO_INSTALL_LINES_MESSAGE = "Agent OS could not say what the install does, so this can't be started.";
 
 // What the live region says once when a card first shows. It names the app and the agent; the words of the task are
 // left to the card itself.
@@ -159,6 +181,12 @@ export function guardLeftMs(shownAt: number, now: number): number {
   return Math.max(0, YES_GUARD_MS - (now - shownAt));
 }
 
+// "Hermes is installed but has no AI model yet": the button opens the Setup page where one is chosen.
+export function wantsChooseModel(task: Pick<TaskView, "blockedBy">): boolean {
+  return task.blockedBy?.code === "agent_needs_model";
+}
+export const CHOOSE_MODEL_LABEL = "Choose an AI model";
+
 export const OPEN_SAFETY_CODES = ["execution_gate_off", "machine_control_off"] as const;
 
 export function wantsOpenSafety(task: Pick<TaskView, "blockedBy">): boolean {
@@ -179,6 +207,12 @@ export function taskWarnings(task: Pick<TaskView, "warnings">): string[] {
   return Array.isArray(w) ? w.filter((x): x is string => typeof x === "string" && x.trim() !== "") : [];
 }
 
+// The warnings that are not part of the install block (those are drawn there, so they show once).
+export function dataWarnings(task: Pick<TaskView, "warnings" | "install">): string[] {
+  const inInstall = new Set(installLinesOf(task));
+  return taskWarnings(task).filter((line) => !inInstall.has(line));
+}
+
 export const NO_WARNINGS_MESSAGE = "Agent OS could not say where your data goes, so this can't be started.";
 
 // The words on the button that takes the person to the Safety page.
@@ -193,6 +227,9 @@ export function yesState(task: TaskView, shownAt: number, now: number, busy: boo
   // A web or computer task must come with the sentences that say where its data goes; without them Yes is not offered.
   if ((task.access === "computer" || task.access === "web") && taskWarnings(task).length === 0) {
     return { disabled: true, why: "blocked", message: NO_WARNINGS_MESSAGE, openSafety: false };
+  }
+  if (task.install && installLinesOf(task).length === 0) {
+    return { disabled: true, why: "blocked", message: NO_INSTALL_LINES_MESSAGE, openSafety: false };
   }
   if (busy) return { disabled: true, why: "busy", message: "", openSafety: false };
   if (guardLeftMs(shownAt, now) > 0) return { disabled: true, why: "guard", message: "", openSafety: false };
@@ -212,7 +249,8 @@ export function elapsedText(seconds: number): string {
 }
 
 // A working task counts up from its start, so the clock moves between two reads; any other task shows what the server said.
-export function liveSeconds(task: Pick<TaskView, "state" | "startedAt" | "elapsedSeconds">, now: number): number {
+export function liveSeconds(task: Pick<TaskView, "state" | "startedAt" | "elapsedSeconds"> & { installStartedAt?: string | null }, now: number): number {
+  if (task.state === "installing" && task.installStartedAt) return Math.max(task.elapsedSeconds, Math.floor((now - time(task.installStartedAt)) / 1000));
   if (task.state === "working" && task.startedAt) return Math.max(task.elapsedSeconds, Math.floor((now - time(task.startedAt)) / 1000));
   return task.elapsedSeconds;
 }
@@ -223,6 +261,10 @@ export function shortAgentName(label: string): string {
 
 export function workingText(task: TaskView, now: number): string {
   return `${task.agentLabel} is working for ${askerName(task)} · ${elapsedText(liveSeconds(task, now))}`;
+}
+
+export function installingText(task: TaskView, now: number): string {
+  return `Installing ${shortAgentName(task.agentLabel)} for ${askerName(task)} · ${elapsedText(liveSeconds(task, now))}`;
 }
 
 export function controllingText(task: TaskView): string {
@@ -283,8 +325,11 @@ export const YES_LABEL = "Yes, start it";
 export const YES_GUARD_LABEL = "Read first…";
 export const YES_GUARD_HINT = "Yes works in a moment, so that a stray click can't start a task.";
 
-export function yesLabel(state: Pick<YesState, "why">): string {
-  return state.why === "guard" ? YES_GUARD_LABEL : YES_LABEL;
+export const YES_INSTALL_LABEL = "Yes, install and start";
+
+export function yesLabel(state: Pick<YesState, "why">, task?: Pick<TaskView, "install">): string {
+  if (state.why === "guard") return YES_GUARD_LABEL;
+  return task?.install ? YES_INSTALL_LABEL : YES_LABEL;
 }
 
 export function stopLabel(stopping: boolean): string {
@@ -309,7 +354,7 @@ export function trackTasks(state: TrackState, tasks: readonly TaskView[], now: n
   const results = state.results.filter((r) => r.until > now);
   let changed = results.length !== state.results.length;
   for (const task of tasks) {
-    if (isWaiting(task) || isWorking(task)) {
+    if (isWaiting(task) || isWorking(task) || isInstalling(task)) {
       if (!seen.has(task.id)) {
         seen.add(task.id);
         changed = true;

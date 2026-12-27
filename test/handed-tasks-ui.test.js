@@ -165,3 +165,62 @@ test("Yes: for the first moment the button says why it does nothing", () => {
   assert.equal(h.yesLabel(h.yesState(web, 1000, 1100, false)), "Read first…");
   assert.equal(h.yesLabel(h.yesState(web, 1000, 9000, false)), "Yes, start it");
 });
+
+// ---- the card that also installs Hermes ------------------------------------------------------------------------
+
+const INSTALL_LINES = [
+  "Hermes comes from its official source: https://github.com/NousResearch/hermes-agent",
+  "Creates ~/.hermes (its own Python, its own Node, config, and the Hermes code)",
+  "The size is not known. It can take several minutes.",
+  "Then you choose an AI model for Hermes in Setup, or sign in. The task waits until you have."
+];
+const installCard = (over = {}) =>
+  task({
+    install: { changes: ["Creates ~/.hermes (its own Python, its own Node, config, and the Hermes code)"], sourceUrl: "https://github.com/NousResearch/hermes-agent", approx: { mb: null, minutes: null }, lines: INSTALL_LINES },
+    warnings: [...INSTALL_LINES, "Your task goes to the model your Hermes uses."],
+    ...over
+  });
+
+test("an install card: its own heading, the block of sentences shown once, and the button that says what Yes does", () => {
+  const card = installCard();
+  assert.equal(h.cardHeading(card), "Claude Code wants to hand a task to Hermes. It is not on this computer yet.");
+  assert.equal(h.installTitle(card), "Yes will first install Hermes");
+  assert.deepEqual(h.installLinesOf(card), INSTALL_LINES);
+  assert.deepEqual(h.dataWarnings(card), ["Your task goes to the model your Hermes uses."], "the install sentences are not drawn twice");
+  const ready = h.yesState(card, NOW - 5000, NOW, false);
+  assert.equal(h.yesLabel(ready, card), "Yes, install and start");
+  assert.equal(h.yesLabel(ready, task()), "Yes, start it");
+  assert.equal(h.yesLabel(h.yesState(card, NOW - 10, NOW, false), card), "Read first…");
+  assert.equal(h.yesState(card, NOW - 5000, NOW, false).disabled, false);
+  // an install card whose sentences are missing can never be answered with Yes
+  const bare = installCard({ install: { changes: [], sourceUrl: "", approx: { mb: null, minutes: null } } });
+  assert.equal(h.yesState(bare, NOW - 5000, NOW, false).disabled, true);
+});
+
+test("an installing task: its row, its clock, and 'seen' so a result shows afterwards", () => {
+  const t = task({ state: "installing", installStartedAt: iso(80_000), elapsedSeconds: 0 });
+  assert.deepEqual(h.installingTasks([t, task({ id: "w", state: "working" })]).map((x) => x.id), ["task_1"]);
+  assert.equal(h.installingText(t, NOW), "Installing Hermes for Claude Code · 1:20");
+  assert.equal(h.waitingTasks([t]).length, 0);
+  assert.equal(h.workingTasks([t]).length, 0);
+  const seen = h.trackTasks(h.EMPTY_TRACK, [t], NOW);
+  assert.deepEqual(seen.seen, ["task_1"]);
+  const later = h.trackTasks(seen, [{ ...t, state: "failed", note: "Hermes could not be installed. The task was not started. Open Setup for the details.", endedAt: iso(0) }], NOW);
+  assert.equal(h.visibleResults(later, NOW).length, 1);
+});
+
+test("a Hermes with no AI model: the message under the card and a button to Setup", () => {
+  const needs = task({ blockedBy: { code: "agent_needs_model", message: "Hermes is installed but has no AI model yet. Choose one in Setup, then answer Yes." } });
+  assert.equal(h.wantsChooseModel(needs), true);
+  assert.equal(h.CHOOSE_MODEL_LABEL, "Choose an AI model");
+  assert.equal(h.yesState(needs, NOW - 5000, NOW, false).disabled, true);
+  assert.equal(h.wantsChooseModel(task()), false);
+});
+
+test("the component draws the install block and the Choose-an-AI-model button with existing classes and no tiny text", () => {
+  const source = readFileSync(new URL("../src/ui/components/HandedTasks.tsx", import.meta.url), "utf8");
+  assert.match(source, /data-handed-install/);
+  assert.match(source, /CHOOSE_MODEL_LABEL/);
+  assert.match(source, /navigateTo\("setup", \{ step: "brain" \}\)/);
+  assert.match(source, /yesLabel\(yes, task\)/);
+});

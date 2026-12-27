@@ -79,6 +79,51 @@ export function fakeRunManager() {
   return api;
 }
 
+// A helper-setup that installs nothing. By default it offers nothing (so a missing Hermes is refused as before); a test
+// sets `offerResult` to an ok offer. `startCalls` records every call to start(): the only thing it can ever be given is
+// the agent name. `finish(result)` ends the fake job, `hasModelResult` says whether Hermes has a model.
+export function fakeHelperSetup() {
+  let release = null;
+  const api = {
+    offerResult: { ok: false, code: "agent_not_installed", message: "Hermes can't be installed here." },
+    offers: [],
+    startCalls: [],
+    cancelCalls: [],
+    hasModelResult: true,
+    startResult: null,
+    onStart: null,
+    async offer(agent, options) {
+      api.offers.push([agent, options]);
+      return api.offerResult;
+    },
+    async start(...args) {
+      api.startCalls.push(args);
+      if (api.onStart) await api.onStart();
+      return api.startResult || { ok: true, jobId: `job_fake_${api.startCalls.length}` };
+    },
+    wait(jobId, onProgress) {
+      onProgress?.("The official Hermes installer is running…");
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    },
+    async cancel(jobId) {
+      api.cancelCalls.push(jobId);
+      api.finish({ ok: false, cancelled: true, reason: "The install was cancelled." });
+    },
+    async hasModel() {
+      return api.hasModelResult;
+    },
+    isWaiting: () => release !== null,
+    finish(result) {
+      const done = release;
+      release = null;
+      done?.(result);
+    }
+  };
+  return api;
+}
+
 export function fakeAdapter(id, label, { installed = true, support = () => ({ ok: true }), withTask = true } = {}) {
   const adapter = {
     id,
@@ -117,7 +162,9 @@ export async function makeTaskStack(overrides = {}) {
     terminal: { name: "Terminal", path: "/System/Applications/Utilities/Terminal.app", realName: "Terminal" },
     sneaky: { name: "Sneaky", path: "/Applications/Sneaky.app", realName: "Terminal" }
   };
+  const helperSetup = fakeHelperSetup();
   const manager = createTaskManager({
+    helperSetup,
     runManager,
     adapters: { hermes, openclaw },
     store: createTaskStore({ dir: path.join(dir, "tasks") }),
@@ -134,7 +181,7 @@ export async function makeTaskStack(overrides = {}) {
     stopWaitMs: 500,
     ...overrides
   });
-  return { dir, env, runManager, hermes, openclaw, apps, manager };
+  return { dir, env, runManager, hermes, openclaw, apps, manager, helperSetup };
 }
 
 export const ASK = { agent: "hermes", task: "Say hi", access: "talk", askedBy: "Claude Code" };

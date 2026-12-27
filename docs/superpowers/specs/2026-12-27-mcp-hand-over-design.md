@@ -83,6 +83,26 @@ did not check, and one fixed sentence: Agent OS did not check the answer itself.
 
 Both speak the current MCP version (2026-07-28, stateless) and the older ones with `initialize`.
 
+## A missing Hermes (install after one Yes)
+
+`give_task` for a Hermes that is not installed no longer ends in `agent_not_installed`. If Setup could install it
+(`server/runtime/tasks/helper-setup.js`: a fresh system check and the Setup plan have the step `hermes-install`), the
+question is a normal `waiting_for_yes` record with an `install` block. Its sentences (official source, what changes,
+size and time or "not known", and that an AI model or sign-in is the person's to choose) are part of `warnings`, so
+part of the fingerprint: the Yes covers exactly those words. The card says "Yes, install and start".
+
+- New open state `installing`, between Yes and `working`. The install runs outside the answer queue; the start after it
+  goes back through it. Only one install runs at a time: a second task waits on the same job. Stop cancels the job
+  (when no other task waits on it).
+- Only the fixed step is ever started. The functions take no request data. A Yes in the window is the only trigger.
+- Any trace of an existing Hermes (its folder, `HERMES_HOME`, a launcher or a broken link) means no offer and no
+  install, checked at ask time, at the Yes and again just before the job starts. Only names are looked at.
+- After the install: detect again and run every Yes check again. All fine -> the task starts by itself. Otherwise it
+  goes back to `waiting_for_yes` with a fresh 10 minutes and a new fingerprint, and the card says why. A Hermes with no
+  AI model gives `agent_needs_model` ("Choose an AI model" opens Setup).
+- A failed install ends the task as `failed`; a restart while installing gives `interrupted`.
+- `list_agents` shows `canBeInstalled`. OpenClaw is never installed this way (it cannot be limited to one task).
+
 ## Approaches looked at
 
 - **Run `hermes -z` for computer tasks.** Simple, but switches Hermes's own questions off and shows no progress. No.

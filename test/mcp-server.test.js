@@ -23,6 +23,8 @@ import { setKeystoreForTest, storeOpenRouterKey } from "../server/runtime/secret
 import { hostAllowlistMiddleware, originCheckMiddleware } from "../server/runtime/local-session.js";
 import { createMcpAccessRouter } from "../server/runtime/mcp/routes.js";
 import { createMcpRouter, lastOutputLines } from "../server/runtime/mcp/server.js";
+import { createTaskManager } from "../server/runtime/tasks/manager.js";
+import { fakeHelperSetup } from "./helpers/fake-tasks.js";
 import { createRunsRouter } from "../server/runtime/runs/routes.js";
 import { getRunManager } from "../server/runtime/runs/run-manager.js";
 import { RUNTIME_VERSION } from "../server/runtime/store.js";
@@ -236,7 +238,8 @@ async function withStack(fn, { gate = true, others = false, without = null } = {
         const app = express();
         app.use(hostAllowlistMiddleware());
         app.use(originCheckMiddleware());
-        app.use("/mcp", createMcpRouter());
+        // A task manager whose helper-setup is a fake: list_agents must never run the real Setup check here.
+        app.use("/mcp", createMcpRouter({ tasks: createTaskManager({ helperSetup: fakeHelperSetup() }) }));
         app.use(express.json());
         app.use("/api/agents", createAgentsRouter());
         app.use("/api/runs", createRunsRouter());
@@ -470,7 +473,7 @@ test("list_agents says what is installed and what can be started, with no paths 
     const { agents } = toolData(result);
     assert.deepEqual(agents.map((a) => a.id).sort(), ["claude", "codex", "cursor", "hermes", "openclaw"]);
     const by = Object.fromEntries(agents.map((a) => [a.id, a]));
-    assert.deepEqual(by.claude, { id: "claude", name: "Claude Code", installed: true, version: by.claude.version, ready: true, canStartFromHere: true, canTakeTasks: false, access: [] });
+    assert.deepEqual(by.claude, { id: "claude", name: "Claude Code", installed: true, version: by.claude.version, ready: true, canStartFromHere: true, canTakeTasks: false, canBeInstalled: false, access: [] });
     assert.match(by.claude.version, /^2\.1\.281/);
     assert.equal(by.codex.installed, false);
     assert.equal(by.codex.version, null);
@@ -478,7 +481,7 @@ test("list_agents says what is installed and what can be started, with no paths 
     assert.equal(by.cursor.canStartFromHere, false);
     assert.equal(by.hermes.canStartFromHere, false);
     assert.equal(by.openclaw.canStartFromHere, false);
-    for (const agent of agents) assert.deepEqual(Object.keys(agent).sort(), ["access", "canStartFromHere", "canTakeTasks", "id", "installed", "name", "ready", "version"]);
+    for (const agent of agents) assert.deepEqual(Object.keys(agent).sort(), ["access", "canBeInstalled", "canStartFromHere", "canTakeTasks", "id", "installed", "name", "ready", "version"]);
     for (const agent of agents) assert.equal(agent.canTakeTasks, false, "none of them is installed with task support here");
     const text = result.content[0].text;
     assert.equal(text.includes(s.home), false, "no path from this computer");

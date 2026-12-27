@@ -5,6 +5,7 @@
 //   answer() -> No: "declined". Yes: every check is made AGAIN (things change in the minutes between), then the run
 //               starts and the task is "working". Answers are handled one after another, so two quick clicks on Yes
 //               can never start two runs.
+//   a missing Hermes: the same Yes first installs it (state "installing", see helper-setup.js), then the run starts by itself.
 //   one watcher per working task follows its run, keeps the last few progress lines, and at the end turns the run's
 //               stored events into the answer, the tools it really used and an honest note.
 //   stop()   -> withdraws a question, or stops the work.
@@ -25,6 +26,7 @@ import { getRunManager } from "../runs/run-manager.js";
 import { withTaskLine } from "../runs/task-line.js";
 import { printAlertLine } from "../sessions/signals.js";
 import { appRefused, appRefusedMessage, cleanAppName, isBrowserApp, resolveApp as defaultResolveApp, resolvedAppRefused } from "./apps.js";
+import { getHelperSetup, installLines } from "./helper-setup.js";
 import { COMPUTER_TASK_LOCK_MESSAGE, setComputerTaskWorking } from "./lock.js";
 import { createTaskStore, isOpenState, TASK_ID_PATTERN } from "./store.js";
 
@@ -57,6 +59,9 @@ export const NOTES = {
   noScreen: "The helper did not use the screen, so nothing was read from an app.",
   unconfirmed: "Hermes did not confirm that the work ended.",
   controlLost: "Machine control was switched off or ran out, so Agent OS stopped the helper.",
+  installStopped:
+    "Hermes was being installed when this was stopped, and the task was not started. Whatever the installer already put on the computer may still be there: open Setup to see what is there.",
+  noModel: "Hermes is installed but has no AI model yet. Choose one in Setup, then answer Yes.",
   cut: `\n\n[Agent OS cut this answer at ${MAX_ANSWER_CHARS} characters.]`
 };
 
@@ -179,12 +184,20 @@ export function createTaskManager(deps = {}) {
   const expiryMs = deps.expiryMs ?? EXPIRY_MS;
   const controlCheckMs = deps.controlCheckMs ?? 2000;
   const stopWaitMs = deps.stopWaitMs ?? STOP_WAIT_MS;
+  // Everything about installing a missing helper lives in helper-setup.js; a test gives a fake one.
+  const helperSetup = deps.helperSetup || getHelperSetup();
+  const offerTtlMs = deps.offerTtlMs ?? 30000;
+  const modelTtlMs = deps.modelTtlMs ?? 5000;
 
   const records = new Map(); // id -> plain record (what the store keeps)
   const lives = new Map(); // id -> things that must not be saved: timers, flags, the "ended" promise
   const listeners = new Set();
   let loaded = null;
   let answerQueue = Promise.resolve();
+  // The one install that may run at a time: { jobId, ids: Set of task ids waiting on it, cancelled, install }.
+  let installRun = null;
+  const offerCache = new Map(); // agent -> { at, value }
+  const modelCache = new Map(); // agent -> { at, value }
 
   const iso = (ms = now()) => new Date(ms).toISOString();
 
@@ -252,10 +265,37 @@ export function createTaskManager(deps = {}) {
     }
   }
 
+  function armExpiry(record) {
+    const live = liveOf(record.id);
+    if (live.expiryTimer) clearTimeout(live.expiryTimer);
+    live.expiryTimer = setTimeout(() => expireIfDue(record), Math.max(0, expiryMs) + 5);
+    live.expiryTimer.unref?.();
+  }
+
+  // Can a missing helper be installed? Remembered for a short while (the list is polled every 2 s and the check looks at the
+  // network); `fresh` asks again. Only Hermes is ever offered.
+  async function currentOffer(agent, { fresh = false } = {}) {
+    if (agent !== "hermes") return { ok: false, code: "agent_not_installed", message: "Only Hermes can be installed for a task." };
+    const cached = offerCache.get(agent);
+    if (!fresh && cached && now() - cached.at < offerTtlMs) return cached.value;
+    const value = await helperSetup.offer(agent, { refresh: fresh });
+    offerCache.set(agent, { at: now(), value });
+    return value;
+  }
+
+  // Hermes needs an AI model (or sign-in) before it can do anything. Remembered for a few seconds: the check starts a process.
+  async function modelReady(agent, detected) {
+    const cached = modelCache.get(agent);
+    if (cached && now() - cached.at < modelTtlMs) return cached.value;
+    const value = (await helperSetup.hasModel(agent, detected)) !== false;
+    modelCache.set(agent, { at: now(), value });
+    return value;
+  }
+
   // ---- what a Yes needs --------------------------------------------------------------------
 
   // Everything that can have changed since the question was asked. -> { blocked: null | {code, message}, detected }.
-  async function checkYes(record) {
+  async function checkYes(record, { fresh = false } = {}) {
     const name = agentName(record.agent);
     const gate = await getGate();
     if (!gate || gate.level < 1) {
@@ -281,11 +321,24 @@ export function createTaskManager(deps = {}) {
     }
     const adapter = adapters[record.agent];
     const detected = adapter ? await adapter.detect() : null;
+    let needsInstall = false;
     if (!detected?.installed) {
-      return { blocked: { code: "agent_not_installed", message: `${name} is not installed on this computer, so nothing can be started.` } };
+      if (!record.install) {
+        return { blocked: { code: "agent_not_installed", message: `${name} is not installed on this computer, so nothing can be started.` } };
+      }
+      // While an install runs, its folder is a trace Agent OS itself made: a second task just joins it.
+      if (!installRun) {
+        const offer = await currentOffer(record.agent, { fresh });
+        if (!offer.ok) return { blocked: { code: "agent_not_installed", message: offer.message } };
+      }
+      needsInstall = true;
+    } else {
+      const support = limitSupport(adapter, detected, record.access);
+      if (!support.ok) return { blocked: { code: "agent_cannot_limit", message: support.message } };
+      if (record.agent === "hermes" && !(await modelReady(record.agent, detected))) {
+        return { blocked: { code: "agent_needs_model", message: NOTES.noModel } };
+      }
     }
-    const support = limitSupport(adapter, detected, record.access);
-    if (!support.ok) return { blocked: { code: "agent_cannot_limit", message: support.message } };
     for (const app of record.appsResolved || []) {
       const again = await resolveApp(app.name);
       if (!again || again.path !== app.path) {
@@ -294,7 +347,7 @@ export function createTaskManager(deps = {}) {
       // A link may have been changed to point at a program that was refused.
       if (resolvedAppRefused(again)) return { blocked: { code: "app_not_found", message: appRefusedMessage(app.name) } };
     }
-    return { blocked: null, detected };
+    return { blocked: null, detected, needsInstall };
   }
 
   function limitSupport(adapter, detected, access) {
@@ -309,7 +362,7 @@ export function createTaskManager(deps = {}) {
   // ---- views --------------------------------------------------------------------------------
 
   function toView(record, blockedBy = null) {
-    const startedAt = record.startedAt ? Date.parse(record.startedAt) : NaN;
+    const startedAt = Date.parse((record.state === "installing" ? record.installStartedAt : record.startedAt) || "");
     const endedAt = record.endedAt ? Date.parse(record.endedAt) : now();
     return {
       id: record.id,
@@ -324,6 +377,8 @@ export function createTaskManager(deps = {}) {
       createdAt: record.createdAt,
       expiresAt: record.expiresAt,
       startedAt: record.startedAt || null,
+      installStartedAt: record.installStartedAt || null,
+      install: record.install || null,
       endedAt: record.endedAt || null,
       elapsedSeconds: Number.isNaN(startedAt) ? 0 : Math.max(0, Math.floor((endedAt - startedAt) / 1000)),
       fingerprint: record.fingerprint,
@@ -358,6 +413,18 @@ export function createTaskManager(deps = {}) {
     return Promise.all([...open, ...done].slice(0, LIST_LIMIT).map(view));
   }
 
+  // The refusal for a helper that is not installed: why it can't be offered, and who else could take the task.
+  async function notInstalledMessage(agent, reason) {
+    let other = null;
+    for (const id of TASK_AGENTS) {
+      if (id !== agent && adapters[id] && (await adapters[id].detect())?.installed) other = id;
+    }
+    return (
+      `${agentName(agent)} is not installed on this computer, so nothing was started. ${reason} ` +
+      (other ? `${agentName(other)} is installed: you could ask the person if it should get the task instead.` : "")
+    ).trim();
+  }
+
   // ---- asking -------------------------------------------------------------------------------
 
   async function ask({ agent, task, access, apps, reason, askedBy } = {}) {
@@ -375,16 +442,10 @@ export function createTaskManager(deps = {}) {
     const adapter = adapters[agent];
     const name = agentName(agent);
     const detected = adapter ? await adapter.detect() : null;
-    if (!detected?.installed) {
-      let other = null;
-      for (const id of TASK_AGENTS) {
-        if (id !== agent && adapters[id] && (await adapters[id].detect())?.installed) other = id;
-      }
-      return refuse(
-        "agent_not_installed",
-        `${name} is not installed on this computer, so nothing was started. ` +
-          (other ? `${agentName(other)} is installed: you could ask the person if it should get the task instead.` : "Tell the person to install it in Agent OS first.")
-      );
+    // A missing Hermes can still be asked for: the card then offers to install it first (checked below, after the cheap checks).
+    const missing = !detected?.installed;
+    if (missing && agent !== "hermes") {
+      return refuse("agent_not_installed", await notInstalledMessage(agent, `${name} can be installed on Agent OS's Setup page, but it can't be limited to one task yet, so Agent OS won't hand tasks to it.`));
     }
     if (typeof access !== "string" || !TASK_ACCESS.includes(access)) {
       return refuse("invalid_access", "The access must be talk, web or computer.");
@@ -392,8 +453,11 @@ export function createTaskManager(deps = {}) {
     if (access === "computer" && platform !== "darwin") {
       return refuse("mac_only", "Controlling an app works only on a Mac for now. Use talk or web instead.");
     }
-    const support = limitSupport(adapter, detected, access);
-    if (!support.ok) return refuse("agent_cannot_limit", support.message);
+    // A Hermes that is not there yet cannot say what it can limit; that is checked after the install, before the task starts.
+    if (!missing) {
+      const support = limitSupport(adapter, detected, access);
+      if (!support.ok) return refuse("agent_cannot_limit", support.message);
+    }
     if (typeof task !== "string" || !task.trim() || task.trim().length > MAX_TASK_CHARS || task.length > MAX_TASK_CHARS * 2 || task.includes("\0")) {
       return refuse("invalid_task", `The task must be 1 to ${MAX_TASK_CHARS} characters of plain text.`);
     }
@@ -420,6 +484,14 @@ export function createTaskManager(deps = {}) {
       if (resolvedAppRefused(found)) return refuse("invalid_apps", appRefusedMessage(found.name));
       if (!resolved.some((app) => app.path === found.path)) resolved.push(found);
     }
+    let install = null;
+    if (missing) {
+      // Asked again from scratch (not from the saved answer), or taken from the install that already runs.
+      const offer = installRun ? { ok: true, ...installRun.install } : await currentOffer(agent, { fresh: true });
+      if (!offer.ok) return refuse("agent_not_installed", await notInstalledMessage(agent, offer.message));
+      install = { changes: offer.changes, sourceUrl: offer.sourceUrl, approx: offer.approx };
+      install.lines = installLines(install);
+    }
     // From here to the end there is no await: the count of waiting questions and the new one can never race.
     await ensureLoaded();
     const askedByText = typeof askedBy === "string" && askedBy.trim() ? askedBy.trim() : NO_NAME_CLIENT;
@@ -431,6 +503,7 @@ export function createTaskManager(deps = {}) {
         record.task === task &&
         record.access === access &&
         record.askedBy === askedByText &&
+        Boolean(record.install) === Boolean(install) &&
         record.appsResolved.map((app) => app.path).join("\n") === resolved.map((app) => app.path).join("\n")
     );
     if (same) {
@@ -457,7 +530,8 @@ export function createTaskManager(deps = {}) {
       expiresAt: iso(createdMs + expiryMs),
       startedAt: null,
       endedAt: null,
-      warnings: warningsFor({ agent, access, apps: resolved }),
+      warnings: [...(install ? install.lines : []), ...warningsFor({ agent, access, apps: resolved })],
+      ...(install ? { install } : {}),
       activity: [],
       runId: null,
       answer: null,
@@ -466,9 +540,7 @@ export function createTaskManager(deps = {}) {
     };
     record.fingerprint = fingerprintOf(record);
     records.set(record.id, record);
-    const live = liveOf(record.id);
-    live.expiryTimer = setTimeout(() => expireIfDue(record), Math.max(0, expiryMs) + 5);
-    live.expiryTimer.unref?.();
+    armExpiry(record);
     await store.save(record).catch(() => {});
     if (packaged()) {
       printAlert({ sessionId: `task:${record.id}`, agent: record.agentLabel, kind: "approval", text: `${askedByText} asks: ${oneLine(task, 120)}` });
@@ -497,13 +569,27 @@ export function createTaskManager(deps = {}) {
       await update(record, { state: "declined", endedAt: iso(), note: NOTES.declined });
       return { ok: true, task: toView(record) };
     }
-    const { blocked, detected } = await checkYes(record);
+    const { blocked, detected, needsInstall } = await checkYes(record, { fresh: true });
     if (blocked) return refuse(blocked.code, blocked.message);
     // From here to the state change there is no await.
     expireIfDue(record);
     if (record.state !== "waiting_for_yes") return refuse("not_waiting", "This question has expired. Nothing was started.");
+    if (needsInstall) {
+      // The install takes minutes, so it runs outside this queue; only its start and its end come back through it.
+      // The state changes at once (update mutates before it saves) and the task joins the install before any await,
+      // so a Stop that comes in during the save can still find it.
+      const saving = update(record, { state: "installing", installStartedAt: iso(), startedAt: null, note: "", activity: ["Getting ready to install Hermes…"] });
+      joinInstall(record);
+      await saving;
+      return { ok: true, task: toView(record) };
+    }
+    return launch(record, detected);
+  }
+
+  // The run itself: the task goes from "waiting" or "installing" to "working".
+  async function launch(record, detected) {
     const adapter = adapters[record.agent];
-    await update(record, { state: "working", startedAt: iso(), note: "" });
+    await update(record, { state: "working", startedAt: iso(), installStartedAt: null, activity: [], note: "", ...(record.install ? { install: null } : {}) });
     let runDir = null;
     let run;
     try {
@@ -531,6 +617,106 @@ export function createTaskManager(deps = {}) {
     follow(record, run.id);
     if (liveOf(record.id).stopRequested) await runs().stopRun(run.id).catch(() => {});
     return { ok: true, task: toView(record) };
+  }
+
+  // ---- installing a missing helper ----------------------------------------------------------
+
+  // Puts a task on the one running install, starting it when none runs. No await before the claim, so two tasks that
+  // are answered together can never start two jobs.
+  function joinInstall(record) {
+    if (!installRun) {
+      installRun = { jobId: null, ids: new Set(), cancelled: false, install: record.install };
+      void runInstall(installRun);
+    }
+    installRun.ids.add(record.id);
+  }
+
+  function saySoon(run, line) {
+    for (const id of run.ids) {
+      const record = records.get(id);
+      if (record?.state === "installing") record.activity = [line];
+    }
+  }
+
+  async function runInstall(run) {
+    let result;
+    try {
+      const started = await helperSetup.start("hermes");
+      if (started.ok) {
+        run.jobId = started.jobId;
+        if (run.cancelled) await helperSetup.cancel(run.jobId).catch(() => {});
+        result = await helperSetup.wait(run.jobId, (line) => saySoon(run, line));
+      } else {
+        // A Hermes that turned up in the meantime is simply used; anything else stops here with the reason.
+        const found = await adapters.hermes?.detect({ refresh: true }).catch(() => null);
+        result = found?.installed ? { ok: true } : { ok: false, reason: started.message };
+      }
+    } catch {
+      result = { ok: false, reason: "Agent OS lost track of the installer." };
+    }
+    if (installRun === run) installRun = null;
+    offerCache.delete("hermes");
+    for (const id of [...run.ids]) {
+      const record = records.get(id);
+      if (!record || record.state !== "installing") continue;
+      const turn = answerQueue.then(() => afterInstall(record, result));
+      answerQueue = turn.catch(() => {});
+      await turn.catch(() => {});
+    }
+  }
+
+  // Back through the queue: every check a Yes needs is made again, and only then does the task start by itself.
+  async function afterInstall(record, result) {
+    if (record.state !== "installing") return;
+    if (!result.ok) {
+      const why = result.reason ? ` ${result.reason.replace(/\s+/g, " ").trim()}` : "";
+      await update(record, {
+        state: "failed",
+        endedAt: iso(),
+        note: `Hermes could not be installed.${why} The task was not started. Open Setup for the details.`
+      });
+      return;
+    }
+    const adapter = adapters[record.agent];
+    const detected = await adapter.detect({ refresh: true }).catch(() => null);
+    if (!detected?.installed) {
+      await update(record, {
+        state: "failed",
+        endedAt: iso(),
+        note: "The Hermes install finished, but Agent OS can't find a working Hermes. The task was not started. Open Setup for the details."
+      });
+      return;
+    }
+    modelCache.delete(record.agent);
+    const again = await checkYes(record, { fresh: true });
+    if (record.state !== "installing") return;
+    if (again.blocked) {
+      // Not started. The question comes back with a fresh 10 minutes, without the install text, so it needs a new Yes.
+      const createdMs = now();
+      Object.assign(record, { install: null, installStartedAt: null, activity: [], note: "" });
+      const patch = {
+        state: "waiting_for_yes",
+        expiresAt: iso(createdMs + expiryMs),
+        warnings: warningsFor({ agent: record.agent, access: record.access, apps: record.appsResolved }),
+        install: null,
+        installStartedAt: null
+      };
+      patch.fingerprint = fingerprintOf({ ...record, warnings: patch.warnings });
+      await update(record, patch);
+      armExpiry(record);
+      return;
+    }
+    await launch(record, again.detected);
+  }
+
+  // The one task leaves the install. The job itself is stopped only when no other task waits on it.
+  async function leaveInstall(record) {
+    const run = installRun;
+    if (!run || !run.ids.has(record.id)) return;
+    run.ids.delete(record.id);
+    if (run.ids.size > 0) return;
+    run.cancelled = true;
+    if (run.jobId) await helperSetup.cancel(run.jobId).catch(() => {});
   }
 
   // ---- following one run --------------------------------------------------------------------
@@ -615,6 +801,15 @@ export function createTaskManager(deps = {}) {
     expireIfDue(record);
     if (record.state === "waiting_for_yes") {
       await update(record, { state: "cancelled", endedAt: iso(), note: NOTES.cancelled });
+    } else if (record.state === "installing") {
+      await leaveInstall(record);
+      if (record.state === "installing") {
+        await update(record, {
+          state: "stopped",
+          endedAt: iso(),
+          note: `${byPerson ? `${NOTES.personStopped} ` : ""}${NOTES.installStopped}`
+        });
+      }
     } else if (record.state === "working") {
       const live = liveOf(record.id);
       live.stoppedByPerson = byPerson;
@@ -665,7 +860,23 @@ export function createTaskManager(deps = {}) {
     return changed.length;
   }
 
-  return { ask, answer, get, list, stop, waitForChange, recover, COMPUTER_TASK_LOCK_MESSAGE };
+  // For list_agents: could a helper that is not on this computer be installed after the person's Yes? Remembered for a
+  // short while; a slow check says no rather than making the list wait.
+  async function canBeInstalled(agent) {
+    if (agent !== "hermes" || !adapters[agent]) return false;
+    try {
+      const detected = await adapters[agent].detect();
+      if (detected?.installed) return false;
+      let timer;
+      const offer = await Promise.race([currentOffer(agent), new Promise((resolve) => (timer = setTimeout(() => resolve(null), 4000)))]);
+      clearTimeout(timer);
+      return offer?.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
+  return { ask, answer, get, list, stop, waitForChange, recover, canBeInstalled, COMPUTER_TASK_LOCK_MESSAGE };
 }
 
 let defaultManager = null;

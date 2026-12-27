@@ -94,9 +94,10 @@ Both speak the current MCP version (2026-07-28, stateless) and the older ones wi
 
 1. Handing over uses the Hermes profile Agent OS already uses.
 2. Two clicks for a first computer task (machine control on, then Yes) are acceptable: the level already exists.
-3. Any program of the same user can read the private file. It still cannot give the Yes.
-4. OpenClaw cannot limit its tools for one task. It is offered only for `computer`, where the card says it may use
-   everything it is set up to use. It is not installed here, so this part is untested.
+3. Any program of the same user can read the private file. The MCP key still cannot give the Yes. A program that may run
+   any command as the user could act as the window, but it could also start Hermes directly (see `SECURITY.md`).
+4. OpenClaw cannot limit its tools for one task and cannot be held to the named apps, so every handed task for it is
+   refused for now (`agent_cannot_limit`). It is not installed here, so nothing about it is tested with the real program.
 
 ## Not in this version
 

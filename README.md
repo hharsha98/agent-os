@@ -168,23 +168,19 @@ Three levels. A fresh install starts at level 0. [More on this below](#safety-by
 
 The Safeguards table words each row by the mode that is on, for example "OpenClaw asks before risky commands" when OpenClaw is on `auto`. When a session would use another Hermes or OpenClaw profile than the one the Agents page reads, that page says so and the Safety row shows its status as unknown instead of repeating a setting the session does not use.
 
-### Connect from LoopBay (MCP)
+### Connect your AI program (MCP)
 
-Another app on your computer can look at your agents and start small, read-only Claude Code runs through Agent OS. LoopBay is the first one tried, but any MCP client (a standard way for apps to talk to AI tools) that can send one header will work.
+Claude Code, Codex, Cursor or any other MCP client (MCP is a common way for AI programs to use tools from other apps) can hand a task to Hermes through Agent OS. You ask in the chat you are already in. Agent OS shows a card with the exact task and what Hermes may use, and nothing starts before you press Yes. Then you see the progress and a Stop button, and the answer comes back into the same chat.
 
-For now this runs only from source on this branch: start Agent OS with `npm start`, and its address is `http://127.0.0.1:8090/mcp`.
+**How to connect, with one line to copy per program: [Connect the Agent OS MCP server](docs/CONNECT-MCP.md).**
 
-1. In Agent OS, open Safety, then Connected apps (MCP), and press Create key. Copy the header value (it starts with `Bearer`). It is shown only once.
-2. In LoopBay, open Plugins, then Custom MCP server. Set Address to that URL, Header name to `Authorization`, and Header value to the `Bearer ...` text you copied. Untick "Read tools only" if LoopBay should be able to start runs.
-3. To let it start runs, turn on "Let connected apps start runs" in Agent OS. It is off by default, and starting also needs level 1 (Run agents). At level 0 every start is refused.
+- **Two ways in.** Programs on this computer connect without a key through a small program that comes with Agent OS. Other apps use a web address on this computer and a key. Both are off until you turn them on under Safety, Connected apps (MCP).
+- **What a task may use** is one of three: only think, only search and read the web, or control 1 to 3 apps that the card names. The last one needs level 2 (Machine control). Terminals, code editors, System Settings, password managers and other AI apps are always refused.
+- **Hermes only, for now.** Agent OS cannot yet limit OpenClaw to one app or to reading, so it refuses those tasks.
+- **Read-only Claude Code runs** can be started too: at most 2 at once, only Claude Code's reading tools, in a folder inside the Workspace. A run can read the files in that folder, and other files only if your own Claude Code settings allow it.
+- A connected app can never press Yes, change the safety level, open a terminal, or see your other runs.
 
-The desktop app picks a new port each time it starts, so for now use `npm start` (port 8090), where the address stays the same.
-
-It can list your agents, show the safety level, and start, read and stop runs started from a connected app. Only Claude Code can be started this way (Codex and Cursor can't yet be locked down as tightly), and at most 2 such runs go at once. A run starts in the folder you name inside the Workspace, and get_run gives the agent's answer once it is finished (and how long it has run while it works). A run is limited to Claude Code's reading tools (Read, Glob, Grep), with editing, shell and web tools also denied, your own MCP servers not loaded, and a folder's own Claude settings and hooks never loaded; a Claude Code too old for any of that is refused. It cannot start Hermes or OpenClaw, see your other runs, change the safety level, or open terminals. Replacing or revoking the key stops the other app at once.
-
-Reading, honestly: a run can read the files in its Workspace folder, and other files only if your own Claude Code settings allow it. What it prints goes back to the other app, so connect only apps you trust.
-
-Money: it never uses an OpenRouter brain. Runs on your plan count against your plan's limits.
+What a helper reads and writes goes to the AI model it uses and back to the app that asked, so connect only programs you trust. The limits in detail are in [SECURITY.md](SECURITY.md#connected-apps-mcp).
 
 ### What each agent runs with
 

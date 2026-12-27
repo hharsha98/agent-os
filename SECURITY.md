@@ -27,16 +27,37 @@ Out of scope:
 
 ## Connected apps (MCP)
 
-Agent OS has one narrow exception to "nothing starts a run from a request": another app on your own computer, such as LoopBay, can start read-only Claude Code runs through a small MCP server at `/mcp` (code in `server/runtime/mcp/`). What keeps it narrow:
+Agent OS has one narrow exception to "nothing starts a run from a request": another app on your own computer, such as Claude Code, Codex, Cursor or LoopBay, can use a small MCP server at `/mcp` (code in `server/runtime/mcp/`). It can start read-only Claude Code runs, and it can **ask** you to hand a task to Hermes. A handed task starts only after your Yes in the Agent OS window. How to connect: [docs/CONNECT-MCP.md](docs/CONNECT-MCP.md).
+
+What keeps the connection narrow:
 
 - It answers only in local mode, on the address Agent OS listens on (`127.0.0.1` unless you set `HOST`). The Host check and the Origin check run first, so a web page from another origin is refused.
-- Every request, whatever its method, needs a key you made on the Safety page, sent as `Authorization: Bearer <key>`. Only the key's SHA-256 is stored. The key is shown once, never logged, and replacing or revoking it stops the old one at once.
-- The switch "Let connected apps start runs" is off by default. At level 0 (Look only) every start is refused.
-- Only Claude Code can be started from a connected app. Codex and Cursor can't yet be locked to read-only as tightly (Cursor still obeys its own and the project's allow-lists, and Codex's read-only sandbox can read and print any file you can). The run is locked to Claude Code's reading tools with `--tools Read,Glob,Grep`, editing, shell and web tools are also denied with `--disallowedTools Bash,Edit,Write,MultiEdit,NotebookEdit,Monitor,EnterWorktree,ExitWorktree,PowerShell,WebFetch,WebSearch` (deny rules win over your own allow rules), and your own MCP servers are not loaded (`--strict-mcp-config`). The run starts in the Workspace folder it named, so only your own Claude settings load (`--setting-sources user`): a folder's own Claude settings, hooks and `.mcp.json` are never loaded. A Claude Code too old for any of these is refused.
+- Every request, whatever its method, needs a key, sent as `Authorization: Bearer <key>`. There are two kinds, and both are off until you turn them on:
+  - **A key you make on the Safety page.** Only its SHA-256 is stored. It is shown once, never logged, and replacing or revoking it stops the old one at once. While such a key exists, the same `/mcp` (and nothing else of Agent OS) also answers on the fixed port 47329 of `127.0.0.1`, behind the same Host, Origin and key checks. `AGENT_OS_MCP_PORT` changes the port or turns it `off`.
+  - **"Let programs on this Mac connect".** Agent OS writes a new key at every start into `mcp-connection.json` in its data folder, readable only by your account (mode 0600 on macOS and Linux), and deletes the file when it closes or when you turn the switch off. If the folder or file can be read by other accounts, no key is left there. The small program your AI program starts reads this file; it refuses a file that is a link, belongs to someone else, or names another address.
+- The switch "Let connected apps start runs and ask for tasks" is off by default. At level 0 (Look only) every start and every question is refused.
+- Only Claude Code can be started as a run from a connected app. Codex and Cursor can't yet be locked to read-only as tightly (Cursor still obeys its own and the project's allow-lists, and Codex's read-only sandbox can read and print any file you can). The run is locked to Claude Code's reading tools with `--tools Read,Glob,Grep`, editing, shell and web tools are also denied with `--disallowedTools Bash,Edit,Write,MultiEdit,NotebookEdit,Monitor,EnterWorktree,ExitWorktree,PowerShell,WebFetch,WebSearch` (deny rules win over your own allow rules), and your own MCP servers are not loaded (`--strict-mcp-config`). The run starts in the Workspace folder it named, so only your own Claude settings load (`--setting-sources user`): a folder's own Claude settings, hooks and `.mcp.json` are never loaded. A Claude Code too old for any of these is refused.
 - Reading: a run can read the files in its Workspace folder, and other files only if your own Claude Code settings allow it. What it prints goes back to the other app, so connect only apps you trust.
 - Money: a run whose saved brain is OpenRouter is refused, so it never spends OpenRouter money. Runs on your plan count against your plan's limits. They never continue on their own after a plan limit.
 - Runs started from a connected app are marked in the run record; only those can be listed, read or stopped from a connected app. A connected app can have 2 runs going at once, and at most 4 run in all, the same cap as everywhere else.
-- No tool changes the safety level, arms machine control, opens a terminal, touches Hermes or OpenClaw, installs anything, or returns a key or a file outside the run records.
+- No tool changes the safety level, arms machine control, opens a terminal, installs anything, answers a question for you, or returns a key or a file outside the run records.
+
+### Tasks handed to Hermes
+
+- **The Yes is given only in the Agent OS window.** No MCP tool and no MCP key can press it. The card shows the exact task (hidden characters are made visible), what the helper may use, and where the data goes. The task is locked once asked: what runs is what the card showed. A question ends after 10 minutes. At most 5 questions wait, and at most 2 tasks work at once.
+- **The name of the asking program is its own claim.** Agent OS cannot check it, and the card says so.
+- **What Hermes gets.** `talk`: no tools that reach anything. `web`: search and read web pages, no files, no apps. `computer`: screen, mouse and keyboard, only at level 2. Agent OS checks the tools that Hermes really switched on before it sends the task, and stops if there is one too many.
+- **Computer tasks name 1 to 3 apps**, and Agent OS opens them. Every click and key press that Hermes asks about is answered by Agent OS: allowed only if the app in front is one of the named ones, by the path of the program and not only by its name. If the app is another one, is unknown or cannot be read, the action is refused or the task is stopped. Terminals, code editors, System Settings, password managers, Agent OS itself and other AI apps can never be named.
+- **While a computer task works, nothing can be widened:** raising the level, the start switch, connecting programs, making a key and pressing Yes on another question are all refused. Stop, No and lowering the level always work.
+- **Stop ends the work itself**, not only the window: Agent OS tells Hermes to interrupt and waits for its confirmation. If Hermes does not confirm, Agent OS says so.
+- **OpenClaw is refused**, because Agent OS cannot limit it to one app or to reading.
+
+Limits you should know:
+
+- **Looking is checked after the fact.** Hermes asks before it clicks or types, but not before it takes a picture of a window. If it takes a picture of an app that was not named, Agent OS stops the task, but that picture has already gone to the AI model.
+- **The names of all your open windows go to the AI model** in a computer task, because Hermes's screen tool sends that list with its pictures.
+- **A web page or a window can try to talk the helper into something else.** The limits above hold anyway, but the answer can be wrong. It is given back as information, and Agent OS says that it did not check it.
+- **A program that already runs any command as you is not kept out by this.** On macOS and Linux, programs of the same account can read each other's start settings and files, so such a program could read the key file, or take the login token Agent OS was started with and act as the window, Yes included. It could also start Hermes by itself, without Agent OS. This connection is made to hold back an AI program that uses the MCP tools, not malware under your own account.
 
 ## The builds are unsigned: check your download
 

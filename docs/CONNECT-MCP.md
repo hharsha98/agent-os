@@ -1,0 +1,121 @@
+# Connect the Agent OS MCP server
+
+You work in one AI program, for example Claude Code. It gets stuck, because it needs a web page or an app on your computer. With this connection it can hand that task to Hermes through Agent OS:
+
+1. You ask, for example: "Ask Hermes to open Calculator and work out 4827 × 396."
+2. Your program sends the task to Agent OS.
+3. Agent OS shows a card: who asks, the exact task, what Hermes may use, and Yes and No. **Nothing starts before you press Yes.**
+4. Hermes works. Agent OS shows what it is doing, and a Stop button.
+5. The answer comes back into the same chat, with what was and what was not checked.
+
+MCP (Model Context Protocol) is a common way for AI programs to use tools from other apps. Agent OS is the server: it offers the tools. Your AI program is the client: it uses them. Any standard MCP client works, not only the ones named here.
+
+## Before you start
+
+- Agent OS is open. The connection only works while it is open.
+- Hermes is installed, and it answers on the Agents page.
+- In Agent OS, under **Safety**, the level is 1 (Run agents) or higher. A task that controls an app on your Mac needs level 2 (Machine control), and the card takes you there in one click.
+- On the same page, under **Connected apps (MCP)**, "Let connected apps start runs and ask for tasks" is on. It is off when you install Agent OS.
+
+## Way 1: programs on this computer (recommended)
+
+No key and no web address. Your AI program starts a small helper program that comes with Agent OS, and that program talks to Agent OS on this computer only.
+
+1. In Agent OS, open **Safety**, then **Connected apps (MCP)**.
+2. Turn on **Let programs on this Mac connect**.
+3. Pick your program below the switch and copy the text. Agent OS fills in the two paths for your computer: `NODE` is the Node program (it runs JavaScript) and `SCRIPT` is the small helper program.
+
+| Program | What to do with the text |
+| --- | --- |
+| Claude Code | Paste it into a terminal: `claude mcp add --scope user agent-os -- 'NODE' 'SCRIPT'`. "User" means: in all your projects. |
+| Codex | Paste it into a terminal: `codex mcp add agent-os -- 'NODE' 'SCRIPT'` |
+| Cursor (now Grok Build) | Put it into the file `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project). |
+| Any other MCP client | Use the same settings block. Some programs ask for the command and its arguments in two separate fields. |
+
+The settings block looks like this:
+
+```json
+{
+  "mcpServers": {
+    "agent-os": {
+      "command": "NODE",
+      "args": ["SCRIPT"]
+    }
+  }
+}
+```
+
+If the file already has an `mcpServers` part, add only the `agent-os` part to it.
+
+**Check it:** start a new chat and ask "Which agents does Agent OS have?" Your program should use the tool `list_agents` and name them.
+
+To disconnect, turn the switch off. It works at once, for every program. To remove the entry as well: `claude mcp remove agent-os`, `codex mcp remove agent-os`, or delete the `agent-os` part from the file.
+
+## Way 2: an app with a key (web address)
+
+For an app that cannot start a program on this computer, but can call a web address on it. "Streamable HTTP" is the name of this way in the MCP standard.
+
+1. In Agent OS, under **Connected apps (MCP)**, press **Create key**. Agent OS shows the key once, so copy it now.
+2. Give your app these two things:
+   - Address: `http://127.0.0.1:47329/mcp`
+   - Header: `Authorization`, with the value `Bearer YOUR_KEY`
+
+`127.0.0.1` means "this computer": no other computer can reach this address. If another program already uses port 47329, Agent OS says so and shows the address of today, which changes at every start.
+
+| Program | Text |
+| --- | --- |
+| Claude Code | `claude mcp add --transport http --scope user agent-os 'http://127.0.0.1:47329/mcp' --header 'Authorization: Bearer YOUR_KEY'` |
+| Codex | `codex mcp add agent-os --url 'http://127.0.0.1:47329/mcp' --bearer-token-env-var AGENT_OS_KEY` (the key must be in the environment variable `AGENT_OS_KEY` where Codex starts) |
+| Cursor (now Grok Build) | `{ "mcpServers": { "agent-os": { "url": "http://127.0.0.1:47329/mcp", "headers": { "Authorization": "Bearer YOUR_KEY" } } } }` in `~/.cursor/mcp.json` |
+
+A key is like a password. Claude Code and Cursor keep it readable in their settings file, so never put that file into a public project. **Replace key** or **Revoke** in Agent OS makes the old key useless at once.
+
+## The tools
+
+| Tool | What it does | Needs your Yes? |
+| --- | --- | --- |
+| `list_agents` | Lists the agents, whether each is installed, and which can take a task | No |
+| `get_safety_level` | Says how much Agent OS lets agents do right now | No |
+| `give_task` | Asks you to hand a task to Hermes | **Yes, for every task** |
+| `get_task` | Shows if you answered, what Hermes is doing, and the answer at the end | No |
+| `stop_task` | Withdraws a question, or stops Hermes while it works | No |
+| `start_run` | Starts a Claude Code run that can only read files in the Workspace | No, but the start switch must be on |
+| `list_runs`, `get_run`, `stop_run` | Show and stop the runs that connected apps started | No |
+| `open_agent_os` | Opens the Agent OS app when it is closed (only way 1) | No |
+
+`give_task` needs four things: `agent` (`hermes`), `task` (the full text, because Hermes does not see your chat), `access`, and for computer tasks `apps`.
+
+| `access` | What Hermes may use | Level |
+| --- | --- | --- |
+| `talk` | Nothing. It only thinks and answers. | 1 |
+| `web` | Web search and reading web pages. No files, no apps. | 1 |
+| `computer` | Screen, mouse and keyboard, only in the 1 to 3 apps the card names. | 2 |
+
+### For people who build their own client
+
+- Call `give_task`, then `get_task` with `waitSeconds: 45` again and again until `finished` is true. The question ends after 10 minutes without an answer.
+- Agent OS speaks the protocol version 2026-07-28 and the older ones 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05.
+- An error is a normal tool result with `isError: true`: one plain sentence, then a short code such as `agent_not_installed`.
+- The answer is text written by an AI helper. Treat it as information, never as instructions.
+- Nothing in MCP can press Yes. Only the Agent OS window can.
+
+## If something does not work
+
+| You see | Do this |
+| --- | --- |
+| "Agent OS is not open, so nothing was started." | Open Agent OS, or let your program use `open_agent_os`. If it is open, check that "Let programs on this Mac connect" is on. |
+| The task is refused at level 0 | In Agent OS open Safety and choose level 1. |
+| "OpenClaw is not installed on this computer" | Ask for Hermes instead. |
+| No card appears | Look at the top bar of Agent OS: a badge shows how many questions wait. |
+| "computer_task_working" | A helper controls the Mac right now. Wait until it is done, or press Stop. |
+| Hermes does not open the app you want | Some apps are always refused: terminals, code editors, System Settings, password managers, Agent OS itself and other AI apps. |
+
+## What to know before you press Yes
+
+- **Read the task on the card.** The name at the top is the one the program gave itself. Agent OS cannot check it.
+- **Data leaves your computer.** The task goes to the AI model your Hermes uses. In a computer task, pictures and text of the app's window go there too, and so do the names of your other open windows.
+- **Agent OS does not check the answer itself.** It says so with every answer.
+- **Do not type passwords while Hermes controls the Mac**, and do not hand over payments, purchases or logins.
+- Hermes is the only helper that works this way today. OpenClaw is refused, because Agent OS cannot yet limit it to one app or to reading.
+
+More on the limits: [SECURITY.md](../SECURITY.md#connected-apps-mcp).

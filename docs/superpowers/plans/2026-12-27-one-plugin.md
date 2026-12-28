@@ -17,7 +17,8 @@ stay untouched: tests use a throwaway home folder. Nothing is called done from u
 | 4 | Pop-up "Hand over to Agent OS" when the AI is stuck | MCP session | one click in the real Claude Code, no second Yes; Codex and Cursor bring the page to the front |
 | 5 | Full test (below) | both, crosswise: nobody signs off their own part | every row passed or named as not tested |
 | 6 | Final version: diff summary, scan, the owner's yes | desktop session | published only after that yes |
-| 7 | Access level `full` (files and commands in a fenced copy) | desktop session | later, own design; not part of the first final version |
+| 7 | Access level `full`: web, files, commands and screen in one task, one Yes per task, Mac only | desktop session | being built (owner asked for it on 2026-12-28) |
+| 8 | OpenClaw takes handed tasks (talk, web, full without the screen), and one hand-on: when one helper gets stuck, the other goes on with its notes, under the same Yes, access and time limit. No hand-on after Stop, after a refused step, or before the first helper has really ended | desktop session | being built |
 
 ## Points step 3 must solve
 
@@ -36,6 +37,10 @@ Every row is done with the real program and a throwaway Agent OS folder. Record 
 | Claude Code, terminal | plug-in | all of the list below |
 | Claude Code, a second session at the same time | plug-in | uses the same server, no second one |
 | Claude Code desktop app | plug-in | pop-up, one task, answer |
+| First Yes in a real set-up | passed 2026-12-28 at af6993b: Yes on the page, Hermes answered in about 5 s, the answer came back to the chat |
+| The question left open in the Claude desktop app | bug: after it expired the pop-up stayed open and give_task kept waiting. Fix written, real 10-minute check still open |
+| OpenClaw 2026.12.22 installed through Setup | installed; the model step failed twice: Setup changes a setting while OpenClaw's service is still restarting. Finished by hand with the same two commands, then it answered in about 5 s. Fix being built |
+| OpenClaw limited per task (`agent exec`, tested by hand) | talk: no tools; web: a page yes, a file no; full: files and commands work. SIGTERM ends the running command within about 1 s, SIGKILL leaves it running. No screen control without its Mac app |
 | LoopBay | fixed address and key | connect, one task with Yes, one with No, answer |
 | Codex | plug-in | one task, answer (sparingly: small quota) |
 | Cursor | plug-in | one task, answer |

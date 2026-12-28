@@ -6,6 +6,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { cliCwd } from "../cli-cwd.js";
 import { runCommand } from "../safety.js";
+import { buildTaskRun as buildOpenclawTaskRun, taskSupport as openclawTaskSupport } from "./openclaw-task.js";
 import {
   cachedFeatures,
   openclawFallbackPaths,
@@ -46,6 +47,9 @@ async function detectFeatures(binPath) {
     messageFile: /--message-file\b/.test(text),
     cwd: /--cwd\b/.test(text),
     json: /--json\b/.test(text),
+    // What a handed task needs (see openclaw-task.js).
+    configOverride: /--config-override\b/.test(text),
+    timeout: /--timeout\b/.test(text),
     ...gatewayFeaturesFromHelp(agentHelp.text)
   };
   if (!execHelp.text.trim() && !agentHelp.text.trim()) features.helpFailed = true;
@@ -414,7 +418,7 @@ async function buildRun({ prompt, cwd, detected, runDir, options = {}, checkServ
 // stdout (and drops each line from the log), onOutputEnd parses the whole
 // document once the run's output has ended. stderr (the ExperimentalWarning
 // and "Retrying with ..." noise) is left alone and stays ordinary stderr lines.
-function wholeDocumentParser() {
+function wholeDocumentParser(toEvents = eventsFromDocument) {
   const lines = [];
   let bytes = 0;
   let overflow = false;
@@ -442,7 +446,7 @@ function wholeDocumentParser() {
         if (overflow) events.push({ type: "system", text: "OpenClaw printed more output than Agent OS keeps, so the reply was not read." });
         return events;
       }
-      return eventsFromDocument(doc);
+      return toEvents(doc);
     }
   };
 }
@@ -574,6 +578,10 @@ function safetyAction(actionId, detected) {
   };
 }
 
+// A task handed over by a connected app (logic in openclaw-task.js).
+const taskSupport = (detected, access) => openclawTaskSupport(detected, access);
+const buildTaskRun = async (args) => buildOpenclawTaskRun(args, wholeDocumentParser);
+
 export default {
   id: "openclaw",
   label: "OpenClaw",
@@ -584,6 +592,8 @@ export default {
   configStatus,
   safetyStatus,
   buildRun,
+  taskSupport,
+  buildTaskRun,
   parseLine,
   service,
   safetyAction

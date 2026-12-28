@@ -394,3 +394,24 @@ test("FF: readFocused takes the last pid of the whole sentence, whatever the app
   assert.equal(readFocused(JSON.stringify({ ok: true, action: "click", message: "Targeted Notes (pid 12, window 9) without raising window." })), null);
   assert.equal(readFocused(focusAnswer("Notes", 12).slice(0, 60)), null);
 });
+
+test("GG: an answer that names another process without its app makes the app unknown; the same process changes nothing", async () => {
+  for (const [pid, expected] of [[SETTINGS_PID, "deny"], [SAFARI_PID, "once"]]) {
+    const r = await launch({ script: { onSubmit: ({ emit }) => {
+      toolStart(emit, "c0", "computer_use", { action: "capture", app: "Safari" });
+      toolDone(emit, "c0", "computer_use", seen("Safari", SAFARI_PID));
+      toolStart(emit, "c1", "computer_use", { action: "wait" });
+      toolDone(emit, "c1", "computer_use", JSON.stringify({ ok: true, action: "program", target: { pid, window_id: 9 } }));
+      toolStart(emit, "c2", "computer_use", { action: "key", keys: "return" });
+      emit("approval.request", { prompt_id: "p1", command: "computer_use: key 'return'" });
+      toolDone(emit, "c2", "computer_use", JSON.stringify({ error: "BLOCKED: User denied this" }), true);
+      complete(emit);
+    } } });
+    try {
+      await r.exited;
+      assert.deepEqual(r.responses(), [expected], String(pid));
+    } finally {
+      await r.cleanup();
+    }
+  }
+});

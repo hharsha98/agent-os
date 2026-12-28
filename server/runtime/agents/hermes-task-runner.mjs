@@ -948,11 +948,13 @@ export function startTask(job, io, deps = {}) {
     if (switched && !elements?.size) state.elements = new Map(); // the numbers of the controls belong to the window before
     const before = state.unsure ? null : state.target; // not trusted after a focus_app or a look that named no window
     const wasUnsure = state.unsure;
+    // An answer that names another process but no app: where the input goes now is not known. (The same process as before changes nothing.)
+    const elsewhere = !target && readFacts(payload.result).objects.some((object) => Number(object.target?.pid) > 1 && Number(object.target.pid) !== state.target?.pid);
     if (action === "capture") state.target = failed ? null : target;
     else if (target && !failed) state.target = target;
     // After focus_app, or a look that named no window, the last window seen is no longer known to be the one in front.
     if (!failed && target) state.unsure = false;
-    else if (switched || (action === "capture" && !target)) state.unsure = true;
+    else if (switched || elsewhere || (action === "capture" && !target)) state.unsure = true;
     if (isMac && target && !failed) state.places = await approvedPlaces();
     if (full) {
       // An ordinary app may be used without a question. In an app that needs the person's Yes (or one that can't be told), a step

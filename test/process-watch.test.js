@@ -150,6 +150,18 @@ test("the real start-up programs of OpenClaw are explained, so a question can be
   assert.equal(watch.check(later).ok, true);
 });
 
+test("OpenClaw starts the gate twice (a short trial first) and its claude program in between: the question can still be asked", () => {
+  const trial = [ROOT, row(180, 100, RELAY), row(181, 180, ANCHOR), row(182, 181, "/n/bin/node /p/openclaw-screen-gate.mjs /drv"), row(183, 182, "(cua-driver)")];
+  const first = () => {
+    const watch = createChildrenWatch({ rootPid: 100 });
+    assert.equal(watch.baseline(trial, { pid: 182 }).ok, true);
+    return watch;
+  };
+  assert.deepEqual(first().open(REAL, { pid: 200, start: S }), { ok: true });
+  for (const more of [[row(150, 100, RELAY)], [row(150, 100, RELAY), row(151, 150, ANCHOR), row(152, 151, "sleep 99")], [row(153, 121, "sleep 99")]])
+    assert.equal(first().open([...REAL, ...more], { pid: 200, start: S }).ok, false, more.at(-1).command);
+});
+
 test("a command OpenClaw runs is still a command: before the hello, at the question, and below any of its own programs", () => {
   const command = [row(150, 100, RELAY), row(151, 150, ANCHOR), row(152, 151, "sleep 99")];
   assert.equal(real([...REAL, ...command]).open([...REAL, ...command], { pid: 200, start: S }).ok, false, "before the hello");

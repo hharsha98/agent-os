@@ -112,7 +112,8 @@ export function isShell(command) {
 
 // OpenClaw's own programs below it (seen live with 2026.12.22), told by the file of OpenClaw's installation they run, never by a name alone:
 //   - its database and file-watch workers (dist/.../*.worker.js): they come and go during a task
-//   - the two programs that start something for it (relay, group anchor): explained only when they were there at the hello; a new pair is a command that begins
+//   - the two programs that start something for it (relay, group anchor): a pair that is new since the hello is a command that begins,
+//     unless it leads to the gate or to the claude program (OpenClaw starts the gate twice, a short trial first, and claude in between)
 //   - the claude program it thinks with, started below an anchor with OpenClaw's own MCP file; `claude auth status --json`
 //   - pgrep below an anchor (the anchor looks after its own group)
 // What runs BELOW one of them is not explained by it. The paths have no spaces, or they are not recognised (then the answer is No, not Yes).
@@ -126,7 +127,7 @@ function openclawProgram(row, parent, rootPid) {
   }
   const belowAnchor = Boolean(parent) && /\/service-child-group-anchor\.js$/.test(normal(parent.command)) && openclawProgram(parent, null, rootPid) === "starter";
   if (belowAnchor && /^(?:\(pgrep\)|(?:\/\S*\/)?pgrep(?: .*)?)$/.test(command)) return "worker";
-  if (belowAnchor && /^(?:\/\S*\/)?claude --mcp-config \/\S*\/openclaw-cli-mcp-\w+\/mcp\.json /.test(command) && / --strict-mcp-config(?: |$)/.test(command)) return "starter";
+  if (belowAnchor && /^(?:\/\S*\/)?claude --mcp-config \/\S*\/openclaw-cli-mcp-\w+\/mcp\.json /.test(command) && / --strict-mcp-config(?: |$)/.test(command)) return "claude";
   if (row.ppid === rootPid && /^(?:\/\S*\/)?claude auth status --json$/.test(command)) return "worker";
   return "";
 }
@@ -156,9 +157,14 @@ export function createChildrenWatch({ rootPid, ownHelpers = [] }) {
     return descendantsOf(rows, rootPid).filter((row) => !excluded.has(row.pid) && normal(row.command) !== "<defunct>");
   };
   const kindOf = (rows, row) => openclawProgram(row, rows.find((one) => one.pid === row.ppid), rootPid);
+  const leadsToOwn = (rows, row) => descendantsOf(rows, row.pid).some((one) => gates.some((gate) => gate.pid === one.pid && gate.start === one.start) || kindOf(rows, one) === "claude");
+  const own = (rows, row) => {
+    const kind = kindOf(rows, row);
+    return kind === "worker" || kind === "claude" || (kind === "starter" && leadsToOwn(rows, row));
+  };
   // The commands of the helper in this look. A program that can't be read yet counts from the second look on (`again`: look once more).
   const judge = (rows, why) => {
-    const strangers = counted(rows).filter((row) => !baseKeys.has(keyOf(row)) && kindOf(rows, row) !== "worker");
+    const strangers = counted(rows).filter((row) => !baseKeys.has(keyOf(row)) && !own(rows, row));
     const before = unclear;
     unclear = new Set(strangers.filter(unreadable).map(keyOf));
     if (strangers.some((row) => !unreadable(row) || before.has(keyOf(row)))) return { ok: false, why };

@@ -51,6 +51,11 @@ export function isFullTaskHolding() {
   return workingTaskId !== null && workingAccess === "full";
 }
 
+// The full task is over, only its end is not confirmed. Then the person needs the page to say "It has stopped".
+export function isFullTaskOverUnconfirmed() {
+  return isFullTaskHolding() && endIsUnconfirmed;
+}
+
 // Which task holds the full lock (null when none does). The one route that stays open for a full task's own risky-step
 // question (full-lock-guard.js) is open for this task only.
 export function fullTaskHolderId() {

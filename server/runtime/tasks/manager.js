@@ -735,6 +735,7 @@ export function createTaskManager(deps = {}) {
     if (by === "other_step") return `${who} went on with another step, so this question ended and the step was not done.`;
     if (by === "stopped") return "The task was stopped, so this step was not done.";
     // These two come from the runner WITHOUT an ask event before them: the step is counted and this is the last one shown.
+    if (by === "no_time") return `${who} waits too short for an answer (approvals.timeout in its settings), so Agent OS could not ask you: this step was not done.`;
     if (by === "too_long") return "The command was too long to show you completely, so this step was not done.";
     if (by === "limit") return `${who} asked about more than 10 steps in this task, so this step was not done.`;
     return null;

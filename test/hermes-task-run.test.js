@@ -1704,7 +1704,7 @@ test("full: a command that is still running when the task ends is reported, not 
   const unknown = await launch({ ...FULL, script: { processList: "missing", onSubmit: ({ emit }) => complete(emit) } });
   try {
     assert.equal(await unknown.exited, 0, "the answer is still delivered");
-    assert.deepEqual(unknown.out.find((o) => o.type === "programs"), { type: "programs", checked: false });
+    assert.deepEqual(unknown.out.find((o) => o.type === "programs"), { type: "programs", checked: false, why: "code -32601" });
   } finally {
     await unknown.cleanup();
   }

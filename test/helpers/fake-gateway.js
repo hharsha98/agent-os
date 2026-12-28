@@ -90,6 +90,7 @@ export const FULL_TOOLS = {
 //   processes             background commands the session owns: [{ session_id, command, status }]; process.list shows them,
 //                         process.stop ends them (unless processStop is "fails" = they stay, or "missing" = Hermes lacks the call)
 //   processList           "missing" -> process.list answers "method not found"
+//   processListFails      how many times process.list fails first (with Hermes's code 5010), then it answers
 //   staleOnce             the first session.interrupt fails with stale_generation and the generation moves on
 export async function startFakeGateway(script = {}) {
   const calls = [];
@@ -170,6 +171,7 @@ export async function startFakeGateway(script = {}) {
           return reply({ ok: true });
         case "process.list":
           if (script.processList === "missing") return fail(-32601, "Method not found");
+          if (script.processListFails > 0) return (script.processListFails -= 1), fail(5010, "private detail /Users/someone");
           return reply({ processes: state.processes });
         case "process.stop":
           if (script.processStop === "missing") return fail(-32601, "Method not found");

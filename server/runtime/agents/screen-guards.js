@@ -110,3 +110,10 @@ export function ancestorsOf(rows, pid) {
   }
   return chain;
 }
+
+// The kind of a control in a plain word ("AXCheckBox" -> "checkbox"), for the questions to the person (both helpers).
+const PLAIN_ROLES = { StaticText: "text", CheckBox: "checkbox", TextField: "text field", PopUpButton: "menu", MenuBarItem: "menu", RadioButton: "option" };
+export function plainRole(role) {
+  const bare = String(role ?? "").replace(/^AX/, "").slice(0, 40);
+  return PLAIN_ROLES[bare] || bare.toLowerCase() || "control";
+}

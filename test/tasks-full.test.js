@@ -395,6 +395,21 @@ test("while a full task holds the lock: Stop, No, switching things off and the p
   }
 });
 
+// Found live (2026-12-28): the server was started anew while the end of a full task was not confirmed. The page was locked, and
+// opening it was refused as well, so nobody could say "It has stopped".
+test("a full task that is over but not confirmed: the plug-in's program may open the page; everything else stays refused", async () => {
+  setComputerTaskWorking("task_x", { access: "full", unconfirmed: true });
+  const server = await guarded();
+  try {
+    const mcp = (rest) => call(server, "POST", "/mcp", { jsonrpc: "2.0", id: 1, ...rest });
+    assert.equal((await mcp({ method: "agent-os/open-page" })).status, 200);
+    assert.equal((await mcp({ method: "tools/call", params: { name: "give_task", arguments: {} } })).status, 409);
+    assert.equal((await call(server, "POST", `/api/tasks/${TASK}/answer`, { answer: "yes" })).status, 409);
+  } finally {
+    server.close();
+  }
+});
+
 test("when the task is over, or for a computer task, nothing is refused by this guard", async () => {
   const server = await guarded();
   try {

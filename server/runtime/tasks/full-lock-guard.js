@@ -14,7 +14,7 @@
 // It is a server-side rule, not a lock on the disk: a helper with full access could still edit Agent OS's files directly
 // (see SECURITY.md).
 import express from "express";
-import { computerTaskLockBody, fullTaskHolderId, isFullTaskHolding } from "./lock.js";
+import { computerTaskLockBody, fullTaskHolderId, isFullTaskHolding, isFullTaskOverUnconfirmed } from "./lock.js";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const ID = "[A-Za-z0-9_-]{1,100}";
@@ -24,7 +24,8 @@ const path = (pattern) => new RegExp(`^${pattern}/?$`, "i");
 const isNo = (body) => body && typeof body === "object" && body.answer === "no";
 const isOff = (field) => (body) => body && typeof body === "object" && [false, "false", 0, "0"].includes(body[field]);
 
-// What the /mcp tools may do while it holds: look, and stop. give_task, start_run and open_agent_os are refused.
+// What the /mcp tools may do while it holds: look, and stop. give_task, start_run and open_agent_os are refused. One exception:
+// when the task is over and only its end is not confirmed, the page may be opened, or nobody could say "It has stopped".
 export const MCP_METHODS_ALLOWED = new Set(["initialize", "ping", "tools/list"]);
 export const MCP_TOOLS_ALLOWED = new Set(["get_task", "stop_task", "stop_run", "list_agents", "get_safety_level", "list_runs", "get_run"]);
 
@@ -34,6 +35,7 @@ function mcpAllowed(body) {
   if (typeof method !== "string") return false; // a reply from the client: nothing to do with it either
   if (method.startsWith("notifications/")) return true;
   if (MCP_METHODS_ALLOWED.has(method)) return true;
+  if (method === "agent-os/open-page") return isFullTaskOverUnconfirmed();
   return method === "tools/call" && typeof body.params?.name === "string" && MCP_TOOLS_ALLOWED.has(body.params.name);
 }
 

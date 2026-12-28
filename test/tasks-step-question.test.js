@@ -412,6 +412,7 @@ test("how a question ended is said plainly: too late, nobody there, another step
     nobody_there: "Nobody answered the last two questions, so Agent OS did not wait for more: this step was not done.",
     other_step: "Hermes went on with another step, so this question ended and the step was not done.",
     too_long: "The command was too long to show you completely, so this step was not done.",
+    no_time: "Hermes waits too short for an answer (approvals.timeout in its settings), so Agent OS could not ask you: this step was not done.",
     limit: "Hermes asked about more than 10 steps in this task, so this step was not done.",
     stopped: "The task was stopped, so this step was not done."
   };

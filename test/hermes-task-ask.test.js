@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import test from "node:test";
 import hermes, { taskPrompt } from "../server/runtime/agents/hermes.js";
-import { startTask, terminalOpenedBy, TOOL_GROUPS } from "../server/runtime/agents/hermes-task-runner.mjs";
+import { readElements, startTask, terminalOpenedBy, TOOL_GROUPS } from "../server/runtime/agents/hermes-task-runner.mjs";
 import { makeFakeHermes, newTempDir, removeDir, sleep, startFakeGateway, waitFor } from "./helpers/fake-gateway.js";
 
 const RUNNER = path.resolve("server/runtime/agents/hermes-task-runner.mjs");
@@ -182,17 +182,41 @@ test("a question that is shown is one at a time; an unknown or second answer cha
   }
 });
 
-test("the answer time follows Hermes's own limit: unreadable = 300 s -> 270 s; under 60 s left = No at once", async () => {
+test("the answer time follows Hermes's own limit: unreadable = 300 s -> 270 s; a short one still asks; under 20 s left = No with the real reason", async () => {
   const seenTimeouts = [];
   const read = (seconds) => async (key) => (key === "approvals.timeout" ? (seconds === undefined ? { state: "unreadable" } : { state: "value", value: seconds }) : { state: "missing" });
-  const short = await launch({ script: dangerous(), deps: { readConfig: read(70) } });
+  const short = await launch({ script: dangerous(), deps: { readConfig: read(35) } });
   try {
     assert.equal(await short.exited, 0);
-    assert.equal(short.asks().length, 0, "70 s - 20 s is less than 60 s");
-    assert.deepEqual(short.asked(), [{ type: "asked", id: "q1", allowed: false, by: "timeout" }]);
+    assert.equal(short.asks().length, 0, "35 s - 20 s is less than 20 s");
+    assert.deepEqual(short.asked(), [{ type: "asked", id: "q1", allowed: false, by: "no_time" }]);
     assert.deepEqual(short.responses(), ["deny"]);
   } finally {
     await short.cleanup();
+  }
+  // Found live: Hermes was set to 60 s, and Agent OS did not ask at all.
+  const minute = await launch({ script: dangerous(), deps: { readConfig: read(60) } });
+  try {
+    await waitFor(() => minute.asks().length === 1);
+    const left = Date.parse(minute.asks()[0].expiresAt) - Date.now();
+    assert.ok(left > 30000 && left <= 40000, `40 s expected, got ${left}`);
+    minute.controller.requestStop();
+    await minute.exited;
+  } finally {
+    await minute.cleanup();
+  }
+  // With its own settings for the session (always allow is saved) Hermes waits its standard 300 s, whatever the person's settings say.
+  const own = await launch({
+    script: { ...dangerous(), describeParams: ["toolsets", "ignore_rules", "cwd", "title", "run_budget", "ignore_user_config", "model", "provider"] },
+    deps: { readConfig: async (key) => ({ "approvals.timeout": { state: "value", value: 60 }, command_allowlist: { state: "value", value: ["cua:*"] }, "model.default": { state: "value", value: "m1" }, "model.provider": { state: "value", value: "anthropic" } })[key] || { state: "missing" } }
+  });
+  try {
+    await waitFor(() => own.asks().length === 1);
+    assert.ok(Date.parse(own.asks()[0].expiresAt) - Date.now() > 260000);
+    own.controller.requestStop();
+    await own.exited;
+  } finally {
+    await own.cleanup();
   }
   const normal = await launch({ script: dangerous(), deps: { readConfig: read(100) } });
   try {
@@ -300,7 +324,7 @@ test("System Settings: looking after one Yes, but every input is its own questio
     script: {
       onSubmit: ({ emit }) => {
         toolStart(emit, "c0", "computer_use", { action: "capture", app: "System Settings" });
-        toolDone(emit, "c0", "computer_use", seen("System Settings", SETTINGS_PID));
+        toolDone(emit, "c0", "computer_use", JSON.stringify({ ...JSON.parse(seen("System Settings", SETTINGS_PID)), elements: [{ index: 1, role: "AXCheckBox", label: "Screen Recording" }] }));
         for (const n of [1, 2]) {
           toolStart(emit, `c${n}`, "computer_use", { action: "click" });
           emit("approval.request", { prompt_id: `p${n}`, command: `computer_use: click element #${n}` });
@@ -315,8 +339,9 @@ test("System Settings: looking after one Yes, but every input is its own questio
     await r.answer(true, 1); // click 1
     await r.answer(false, 2); // click 2
     assert.equal(await r.exited, 0);
-    assert.deepEqual(r.asks().map((a) => a.group), ["settings", "settings", "settings"]);
-    assert.match(r.asks()[1].text, /click element #1/);
+    assert.deepEqual(r.asks().map((a) => a.group), ["other", "settings", "settings"]);
+    assert.match(r.asks()[1].text, /click element #1 \(checkbox "Screen Recording"\)/);
+    assert.match(r.asks()[2].text, /click element #2 \(name unknown\)/);
     assert.deepEqual(r.responses(), ["once", "deny"]);
   } finally {
     await r.cleanup();
@@ -550,3 +575,81 @@ for (const [label, command] of [["48 KB of plain text", "x".repeat(48 * 1024)], 
     }
   });
 }
+
+test("readElements: the names of the controls from Hermes's result, as JSON or as its lines of text", () => {
+  assert.deepEqual([...readElements(JSON.stringify({ elements: [{ index: 3, role: "AXStaticText", label: "General" }, { index: 4, role: "AXRow", label: "" }] }))], [[3, 'text "General"'], [4, "row without a name"]]);
+  assert.deepEqual([...readElements("Window: x\n  #23 AXStaticText 'General' @ (1,2)\n  #24 AXButton (disabled) \"It's here\" @ (3,4)")], [[23, 'text "General"'], [24, 'button "It\'s here"']]);
+  assert.deepEqual([...readElements(null)], []);
+});
+
+// Found live (2026-12-28): with "always allow" saved for the mouse, Hermes asked nothing, so System Settings was clicked without
+// the person's Yes. Two layers now: the session starts with its own settings, and an unasked step in such an app ends the task.
+const unasked = (app, pid) => ({
+  onSubmit: ({ emit }) => {
+    toolStart(emit, "c0", "computer_use", { action: "capture", app });
+    toolDone(emit, "c0", "computer_use", seen(app, pid));
+    toolStart(emit, "c1", "computer_use", { action: "click", element: 4 });
+    toolDone(emit, "c1", "computer_use", "ok");
+    complete(emit);
+  }
+});
+
+test("full: a click in System Settings that Hermes did not ask about ends the task; in an ordinary app it does not", async () => {
+  const bad = await launch({ script: unasked("System Settings", SETTINGS_PID) });
+  try {
+    assert.notEqual(await bad.exited, 0);
+    assert.ok(bad.out.some((o) => o.type === "error" && o.message === "Hermes acted in System Settings without asking first, so Agent OS stopped it."));
+  } finally {
+    await bad.cleanup();
+  }
+  const fine = await launch({ script: unasked("Safari", SAFARI_PID) });
+  try {
+    assert.equal(await fine.exited, 0);
+  } finally {
+    await fine.cleanup();
+  }
+});
+
+test("full: with \"always allow\" saved for the mouse the session starts with its own settings, so Hermes asks again", async () => {
+  const V = (value) => ({ state: "value", value });
+  const table = { command_allowlist: V(["cua:click:background"]), "model.default": V("m1"), "model.provider": V("anthropic") };
+  const start = (extra = {}) =>
+    launch({
+      script: { describeParams: ["toolsets", "ignore_rules", "cwd", "title", "run_budget", "ignore_user_config", "model", "provider"], onSubmit: ({ emit }) => complete(emit) },
+      deps: { readConfig: async (key) => ({ ...table, ...extra })[key] || { state: "missing" } }
+    });
+  const r = await start();
+  try {
+    assert.equal(await r.exited, 0, JSON.stringify(r.out));
+    const { params } = r.gateway.callsOf("session.create")[0];
+    assert.deepEqual([params.ignore_user_config, params.model, params.provider], [true, "m1", "anthropic"]);
+  } finally {
+    await r.cleanup();
+  }
+  const strict = await start({ "approvals.deny": V(["rm *"]) }); // a stricter setting would be lost: nothing starts
+  try {
+    assert.equal(await strict.exited, 1);
+    assert.ok(strict.out.some((o) => o.code === "always_allow"));
+    assert.equal(strict.gateway.callsOf("session.create").length, 0);
+  } finally {
+    await strict.cleanup();
+  }
+});
+
+test("full: the list of running programs is asked for again when Hermes fails once; only a lasting failure is reported, with its code", async () => {
+  const once = await launch({ script: { processListFails: 1, onSubmit: ({ emit }) => complete(emit) } });
+  try {
+    assert.equal(await once.exited, 0);
+    assert.equal(once.out.some((o) => o.type === "programs"), false);
+  } finally {
+    await once.cleanup();
+  }
+  const always = await launch({ script: { processListFails: 99, onSubmit: ({ emit }) => complete(emit) } });
+  try {
+    assert.equal(await always.exited, 0);
+    assert.deepEqual(always.out.find((o) => o.type === "programs"), { type: "programs", checked: false, why: "code 5010" });
+    assert.equal(JSON.stringify(always.out).includes("private detail"), false);
+  } finally {
+    await always.cleanup();
+  }
+});

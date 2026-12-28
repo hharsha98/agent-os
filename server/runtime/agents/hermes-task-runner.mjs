@@ -20,11 +20,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 import { createAppJudge, defaultPsComm } from "./app-judge.js";
-import { connectGateway, interruptHermesSession, interruptSession, listProcesses, workState } from "./hermes-gateway.js";
+import { connectGateway, interruptHermesSession, interruptSession, listProcesses, listProcessesSurely, workState } from "./hermes-gateway.js";
 import { TOOL_GROUPS } from "./hermes-task-tools.js";
 import { secretPlace } from "./secret-places.js";
 import { ASK_TIMEOUT_MS, createQuestionDesk } from "./step-questions.js";
-import { ancestorsOf, defaultProcessList, findAiInside } from "./screen-guards.js";
+import { ancestorsOf, defaultProcessList, findAiInside, plainRole } from "./screen-guards.js";
 import { createTerminalWatch, listProcesses as listProcessesWithStart } from "./process-watch.js";
 import { fullAppGroup } from "../tasks/apps.js";
 
@@ -231,6 +231,30 @@ export function readWindows(result) {
   return list
     .map((entry) => ({ pid: Number(entry?.pid), app: entry?.app }))
     .filter((entry) => typeof entry.app === "string" && entry.app && Number.isInteger(entry.pid) && entry.pid > 1);
+}
+
+// The controls a look at the screen named -> Map(number -> `checkbox "Screen Recording"`), so that a question to the person can say
+// what "element #7" is. Read from the result's `elements`, or from its lines of text (`#23 AXStaticText 'General' ...`).
+export function readElements(result) {
+  const named = new Map();
+  const add = (index, role, label) => {
+    const name = String(label ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+    if (Number.isInteger(index)) named.set(index, name ? `${plainRole(role)} "${name}"` : `${plainRole(role)} without a name`);
+  };
+  const visit = (value, depth) => {
+    if (depth > 5 || value === null || value === undefined) return;
+    if (typeof value === "string") {
+      const object = parseObject(value.trim());
+      if (object) return visit(object, depth + 1);
+      for (const found of value.matchAll(/^\s*#(\d+) (AX\w+) (?:\(disabled\) )?(?:'([^'\n]*)'|"([^"\n]*)")/gm)) add(Number(found[1]), found[2], found[3] ?? found[4]);
+      return;
+    }
+    if (typeof value !== "object") return;
+    if (Array.isArray(value.elements)) for (const one of value.elements) add(Number(one?.index), one?.role, one?.label);
+    for (const inner of Array.isArray(value) ? value : Object.values(value)) if (inner !== value.elements) visit(inner, depth + 1);
+  };
+  visit(result, 0);
+  return named;
 }
 
 // Steps of a program that only wait or look. Every other step, also one with a name nobody knows, counts as acting.
@@ -588,7 +612,7 @@ export function startTask(job, io, deps = {}) {
   const createWait = deps.createTimeoutMs ? { timeoutMs: deps.createTimeoutMs } : {}; // tests only; otherwise the usual wait
   const access = job.access;
   const apps = Array.isArray(job.apps) ? job.apps : [];
-  const state = { target: null, calls: new Map(), anonymous: 0, windows: [], places: null };
+  const state = { target: null, calls: new Map(), anonymous: 0, windows: [], places: null, elements: new Map() };
   const full = access === "full";
   // A computer task may use only its approved apps; a full task any app except the refused ones.
   const open = full ? createOpenChecker({ psComm: deps.psComm, platform: deps.platform, getWindows: () => state.windows }) : null;
@@ -596,20 +620,22 @@ export function startTask(job, io, deps = {}) {
   const desk = createQuestionDesk({ out, timeoutMs: deps.askTimeoutMs });
   const psRows = deps.processList || defaultProcessList;
   // How long the person has: the smaller of 4.5 minutes and Hermes's own approval time minus 20 s (Hermes gives up on its own
-  // question after approvals.timeout; unreadable counts as 300 s). Less than 60 s left = no question, No at once. Read once.
+  // question after approvals.timeout; unreadable counts as 300 s, and so does a session with its own settings: that is Hermes's
+  // standard). Less than 20 s left = no question, No at once ("no_time"). Read once.
   let answerLimit = null;
+  let ownSettings = false; // the session runs with Hermes's standard settings, not the person's
   async function answerLimitMs() {
     if (Number.isFinite(deps.askTimeoutMs)) return deps.askTimeoutMs;
     if (answerLimit === null) {
-      const read = await readConfig("approvals.timeout").catch(() => null);
+      const read = ownSettings ? null : await readConfig("approvals.timeout").catch(() => null);
       const seconds = read?.state === "value" && Number(read.value) > 0 ? Number(read.value) : 300;
-      answerLimit = seconds - 20 < 60 ? 0 : Math.min(ASK_TIMEOUT_MS, (seconds - 20) * 1000);
+      answerLimit = seconds - 20 < 20 ? 0 : Math.min(ASK_TIMEOUT_MS, (seconds - 20) * 1000);
     }
     return answerLimit;
   }
   async function askPerson(question) {
     const limit = await answerLimitMs();
-    if (limit === 0) return desk.refuse("timeout"); // Hermes itself would give up before the person could answer
+    if (limit === 0) return desk.refuse("no_time"); // Hermes itself would give up before the person could answer
     return desk.ask({ ...question, timeoutMs: limit });
   }
   // Programs that were started under a terminal app during the task (a full task only): looked at once a second, reported at the end
@@ -648,7 +674,13 @@ export function startTask(job, io, deps = {}) {
     if (!appAnswers.has(key)) {
       appAnswers.set(
         key,
-        askPerson({ kind: "app", app: name, group: fullAppGroup(name) || "other", text: `The helper wants to use the app ${name} on the screen.` }).then((yes) => {
+        askPerson({
+          kind: "app",
+          app: name,
+          // Opening System Settings changes nothing yet: every input there is its own question (below).
+          group: fullAppGroup(name) === "settings" ? "other" : fullAppGroup(name) || "other",
+          text: fullAppGroup(name) === "settings" ? `The helper wants to open ${name} and look at it. Every change there needs its own Yes.` : `The helper wants to use the app ${name} on the screen.`
+        }).then((yes) => {
           if (yes) approvedApps.add(key);
           return yes;
         })
@@ -789,6 +821,8 @@ export function startTask(job, io, deps = {}) {
     const failed = payload.is_error === true;
     const windows = readWindows(payload.result);
     if (windows.length) state.windows = windows;
+    const elements = full ? readElements(payload.result) : null;
+    if (elements?.size) state.elements = elements;
     const targets = readTargets(payload.result);
     for (const seen of targets) {
       // A full task: only a window that is certainly a refused app's is a violation (a picture of the whole screen may show one).
@@ -796,10 +830,25 @@ export function startTask(job, io, deps = {}) {
       if (bad) return stop(lookedAtOther(seen.app));
     }
     const target = targets[0] ?? null;
+    const before = state.target;
     if (action === "capture") state.target = failed ? null : target;
     else if (target && !failed) state.target = target;
     if (isMac && target && !failed) state.places = await approvedPlaces();
-    if (failed || !call || full) return; // the brake below is for app control: a full task may run what Hermes's own settings allow
+    if (full) {
+      // An ordinary app may be used without a question. In an app that needs the person's Yes (or one that can't be told), a step
+      // that acted without a question ends the task. The session's own settings make Hermes ask; this is the net under it.
+      if (failed || !call) return;
+      let acted = NEEDS_ASKING.has(action) ? 1 : 0;
+      if (action === "run_steps" || action === "program") acted = readSteps(payload.result) ?? call.approvals + 1; // unreadable counts as one too many
+      if (acted <= call.approvals) return;
+      for (const place of [before, target]) {
+        if (!place) continue;
+        const found = await open.classify(place);
+        if (found.rule !== "free") return stop(`Hermes acted in ${found.name || place.app || "an app"} without asking first, so Agent OS stopped it.`);
+      }
+      return;
+    }
+    if (failed || !call) return;
     // An old "always allow" grant can let an action through with no question. That is never accepted: each step that
     // acted must have had its own question.
     let acted = NEEDS_ASKING.has(action) ? 1 : 0;
@@ -843,7 +892,9 @@ export function startTask(job, io, deps = {}) {
       const found = await open.classify(state.target);
       const group = found.rule === "ask" ? fullAppGroup(found.name) : "";
       if (group === "settings") {
-        const yes = await askPerson({ kind: "app", app: found.name, group: "settings", text: `The helper wants to change something in ${found.name}: ${command.replace(/^computer_use:\s*/, "")}` });
+        const step = command.replace(/^computer_use:\s*/, "").replace(/#(\d+)\b/g, (whole, number) => `${whole} (${state.elements.get(Number(number)) || "name unknown"})`);
+        // A step too long to read in one question is No, never cut.
+        const yes = step.length <= 1500 && (await askPerson({ kind: "app", app: found.name, group: "settings", text: `The helper wants to change something in ${found.name}: ${step}` }));
         if (!yes) verdict = { allow: false, why: "the person did not allow this step in System Settings" };
       } else if (group === "terminal") {
         const rows = await psRows().catch(() => null);
@@ -1023,9 +1074,9 @@ export function startTask(job, io, deps = {}) {
     };
     if (parameters.includes("run_budget") && Number(job.budgetSeconds) > 0) createParams.run_budget = Number(job.budgetSeconds);
 
-    // Mouse and keyboard only: "always allow" saved in Hermes means it would not ask, and the brake would stop the task. Then the
+    // Mouse and keyboard (app control and full): "always allow" saved in Hermes means it would not ask, and the brake would stop the task. Then the
     // session starts with its own settings (same model and provider); if that would lose a stricter setting, nothing starts.
-    if (access === "computer") {
+    if (access === "computer" || full) {
       const listed = await Promise.race([readConfig("command_allowlist"), stopSignal]);
       if (stopping) return stoppedExit();
       if (allowlistState(listed) === "some") {
@@ -1045,6 +1096,7 @@ export function startTask(job, io, deps = {}) {
           return exit(1);
         }
         Object.assign(createParams, own.params);
+        ownSettings = true;
       }
     }
     // Right after Hermes has started on a busy computer, the first session can take longer than one wait. It is asked for once
@@ -1114,8 +1166,8 @@ export function startTask(job, io, deps = {}) {
     await queue;
     // A full task that ended normally: say if a command it started still runs. It is not stopped (the task may have asked for it).
     if (full) {
-      const listed = await listProcesses(gateway, sessionId, { timeoutMs: 3000 });
-      if (!listed.ok) out({ type: "programs", checked: false });
+      const listed = await listProcessesSurely(gateway, sessionId);
+      if (!listed.ok) out({ type: "programs", checked: false, why: listed.why });
       else if (listed.running.length) out({ type: "programs", checked: true, command: leftoverCommand(listed.running[0].command) });
     }
     await reportTerminals();

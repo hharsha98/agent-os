@@ -2,7 +2,7 @@
 // A tiny file with no imports besides this, so the runner (which writes it) and the parser in openclaw-task.js (which reads it)
 // agree. Only the types ask, asked and system (terminalUsed) are read; everything else in the JSON is ignored.
 export const ASK_EVENT_PREFIX = "AGENT_OS_EVENT ";
-export const ASKED_BY = ["person", "timeout", "stopped", "too_late", "nobody_there", "other_step", "too_long", "limit"];
+export const ASKED_BY = ["person", "timeout", "stopped", "too_late", "nobody_there", "other_step", "too_long", "limit", "no_time"];
 
 export function askEventLine(event) {
   return `${ASK_EVENT_PREFIX}${JSON.stringify(event)}`;

@@ -7,7 +7,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { actionsInWords, ALLOWED_TOOLS, askRunner, createGate } from "../server/runtime/agents/openclaw-screen-gate.mjs";
+import { actionsInWords, ALLOWED_TOOLS, askRunner, createGate, rowsOfView } from "../server/runtime/agents/openclaw-screen-gate.mjs";
 import { createAppJudge } from "../server/runtime/agents/app-judge.js";
 import { ancestorsOf, findAiInside, programNames, windowsInFront } from "../server/runtime/agents/screen-guards.js";
 
@@ -333,8 +333,16 @@ test("System Settings: the question names the control behind a row number, and a
   t.driverReplies(2, { content: [{ type: "text", text: "Windows: {}" }, { type: "text", text: 'Current view 1 · window 5\n- [0] AXWindow "Privacy" [id=main]\n  - [7] AXCheckBox (Screen Recording) [id=X actions=[press]]' }] });
   t.call(3, "computer", { view: 1, actions: [{ click: { row: 7 } }] });
   await sleep(60);
-  assert.match(t.asked.at(-1).text, /click CheckBox "Screen Recording"/);
+  assert.match(t.asked.at(-1).text, /click checkbox "Screen Recording"/);
   t.driverReplies(3);
+  // The real shapes of System Settings (0.82.1): a text control has ` = "name"`, a row of the side bar has its name in the lines below it.
+  assert.equal(t.asked[0].group, "other", "opening it is not a change");
+  assert.equal(t.asked[0].text, "The helper wants to open System Settings and look at it. Every change there needs its own Yes.");
+  const rows = rowsOfView([{ text: 'Current view 3 · window 5\n- [0] AXWindow "Wi-Fi" [id=main]\n  - [22] AXRow\n  - [23] AXStaticText = "General" [id=com.apple.x]\n  - [24] AXRow\n  - [26] AXRow\n  - [27] AXStaticText = "Sound"\n  - [40] AXButton' }]);
+  assert.equal(rows.get(23), 'text "General"');
+  assert.equal(rows.get(22), 'row "General"');
+  assert.equal(rows.get(24), "row without a name (number 24)");
+  assert.equal(rows.get(40), "button without a name (number 40)");
   const before = t.asked.length;
   t.call(4, "computer", { view: 2, actions: [{ insert: "y".repeat(3000) }] });
   await sleep(60);

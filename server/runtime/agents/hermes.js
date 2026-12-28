@@ -615,7 +615,7 @@ function parseTaskLine(line) {
       // A command a full task started is still running when it ended (or Agent OS could not check). The manager's note reads `data`.
       return evt.checked === true
         ? [{ type: "system", text: `A program it started is still running: ${String(evt.command ?? "")}`, data: { leftover: String(evt.command ?? "") } }]
-        : [{ type: "system", text: "Agent OS could not check whether a program it started is still running.", data: { leftoverUnchecked: true } }];
+        : [{ type: "system", text: "Agent OS could not check whether a program it started is still running.", data: { leftoverUnchecked: true, ...(typeof evt.why === "string" && /^[a-z0-9 -]{1,40}$/i.test(evt.why) ? { why: evt.why } : {}) } }];
     case "ask":
     case "asked":
     case "system": {

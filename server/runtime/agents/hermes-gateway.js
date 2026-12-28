@@ -270,17 +270,28 @@ export function workState(resumed) {
 // Ending the turn does not end the commands Hermes started in the background. Hermes lists them (process.list) and can
 // stop all of a session's own (process.stop). A program that detached itself (nohup, setsid) is not in that list.
 
-// -> { ok, running: [{ command }] }. ok is false when Hermes does not know the call or does not answer in the known shape.
+// -> { ok, running: [{ command }] }. ok is false when Hermes does not know the call or does not answer in the known shape;
+// `why` then says how it failed (a code, never Hermes's own text: that may hold private details).
 export async function listProcesses(gateway, sessionId, { timeoutMs = 3000 } = {}) {
   try {
     const answer = await gateway.rpc("process.list", { session_id: sessionId }, { timeoutMs });
-    if (!Array.isArray(answer?.processes)) return { ok: false, running: [] };
+    if (!Array.isArray(answer?.processes)) return { ok: false, running: [], why: "unknown answer" };
     const running = answer.processes
       .filter((entry) => entry && typeof entry === "object" && String(entry.status ?? "").toLowerCase() === "running")
       .map((entry) => ({ command: typeof entry.command === "string" ? entry.command : "" }));
     return { ok: true, running };
-  } catch {
-    return { ok: false, running: [] };
+  } catch (error) {
+    const code = Number.isInteger(error?.code) ? `code ${error.code}` : null;
+    return { ok: false, running: [], why: error?.timedOut ? "no answer in time" : code || "connection lost" };
+  }
+}
+
+// The same, asked again when it fails: one failed look must not leave the Mac locked. Reading changes nothing in Hermes.
+export async function listProcessesSurely(gateway, sessionId, { timeoutMs = 3000, tries = 3, pauseMs = 500 } = {}) {
+  for (let left = tries; ; left -= 1) {
+    const listed = await listProcesses(gateway, sessionId, { timeoutMs });
+    if (listed.ok || left <= 1) return listed;
+    await sleep(pauseMs);
   }
 }
 

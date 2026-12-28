@@ -303,6 +303,7 @@ export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = 
   let watch = null;
   let timer = null;
   let gateIdentity = null;
+  let firstLook = null; // the look at the opening of the question: a Yes waits for it
   const stopWatching = () => {
     clearInterval(timer);
     timer = null;
@@ -326,7 +327,7 @@ export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = 
   const desk = createQuestionDesk({
     out: (event) => {
       write(event);
-      if (event.type === "ask") startWatching().catch(() => desk.settleOpen("other_step"));
+      if (event.type === "ask") firstLook = startWatching().catch(() => desk.settleOpen("other_step"));
       else if (event.type === "asked") stopWatching();
     },
     timeoutMs
@@ -382,6 +383,7 @@ export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = 
     desk,
     // The person's answer. A Yes is passed on only after one more look at what OpenClaw started.
     async answer(message) {
+      if (message?.allow === true) await firstLook;
       if (message?.allow === true && watch) {
         const mine = watch;
         if (!mine.check(await list()).ok) {

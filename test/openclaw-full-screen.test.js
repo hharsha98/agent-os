@@ -272,6 +272,20 @@ test("6: a quiet question stays open, a Yes is passed on after one more look", a
   }
 });
 
+test("6: a Yes that comes before the first look has finished waits for it, and is then passed on", async () => {
+  let looks = 0;
+  const slow = async () => { if ((looks += 1) === 1) await sleep(200); return BASE; }; // a busy computer: only the first look is slow
+  const { gate, events, opened } = await watchedChannel(slow);
+  try {
+    const pending = askFromGate(gate);
+    for (let i = 0; i < 100 && !events.length; i += 1) await sleep(5);
+    assert.equal(await opened.answer({ type: "answer", id: events[0].id, allow: true }), true);
+    assert.deepEqual(JSON.parse(await pending), { allow: true });
+  } finally {
+    opened.close();
+  }
+});
+
 test("6: a command that is already running when the question opens makes it No (other_step); so does a failed look", async () => {
   const running = await watchedChannel([...BASE, prow(400, 100, "/bin/zsh -c npm start")]);
   try {

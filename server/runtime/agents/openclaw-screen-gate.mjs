@@ -24,7 +24,7 @@ import { realpathSync } from "node:fs";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
 import { createAppJudge } from "./app-judge.js";
-import { ancestorsOf, defaultProcessList, defaultWindowList, findAiInside, windowsInFront } from "./screen-guards.js";
+import { ancestorsOf, defaultProcessList, defaultWindowList, findAiInside, plainRole, windowsInFront } from "./screen-guards.js";
 import { appRefusedMessage, fullAppGroup } from "../tasks/apps.js";
 
 // No `browser` tool: it can open and press things on any page, also Agent OS's own page on this computer, and it is not judged by
@@ -65,15 +65,29 @@ export function actionsInWords(actions, rows = new Map()) {
   return words.join(", ");
 }
 
-// The controls of a view as the driver writes them: `- [7] AXCheckBox (Screen Recording) [id=...]` or `- [0] AXWindow "Privacy"`.
-function rowsOfView(content) {
+// The controls of a view as the driver writes them: `- [7] AXCheckBox (Screen Recording) [id=...]`, `- [0] AXWindow "Privacy"`,
+// `- [23] AXStaticText = "General"`. A row of a list has no name itself: it gets the first name below it, before the next row.
+export function rowsOfView(content) {
   const body = (content || []).map((c) => (typeof c?.text === "string" ? c.text : "")).find((t) => t.startsWith("Current view "));
   if (!body) return null;
-  const rows = new Map();
+  const found = [];
   for (const line of body.split("\n")) {
-    const found = /^\s*- \[(\d+)\] (?:AX)?(\w+)(?: "([^"]*)"| \(([^)]*)\))?/.exec(line);
-    if (found) rows.set(Number(found[1]), `${found[2]} "${text(found[3] ?? found[4] ?? "no name", 200)}"`);
+    const match = /^\s*- (?:\[(\d+)\] )?(?:AX)?(\w+)(?:(?: =)? "([^"]*)"| \(([^)]*)\))?/.exec(line);
+    if (match) found.push({ row: match[1] === undefined ? null : Number(match[1]), role: match[2], name: text(match[3] ?? match[4] ?? "", 200).trim() });
   }
+  const rows = new Map();
+  found.forEach((entry, index) => {
+    if (entry.row === null) return;
+    let { name } = entry;
+    if (!name && (entry.role === "Row" || entry.role === "Cell")) {
+      for (const below of found.slice(index + 1, index + 6)) {
+        if (below.role === entry.role) break;
+        if (below.name) { name = below.name; break; }
+      }
+    }
+    const role = plainRole(entry.role);
+    rows.set(entry.row, name ? `${role} "${name}"` : `${role} without a name (number ${entry.row})`);
+  });
   return rows;
 }
 
@@ -97,13 +111,16 @@ export function createGate({
 
   async function askPerson(name, group, why) {
     const key = keyOf(name);
-    const text =
-      group === "settings"
-        ? `The helper wants to change something in ${name}: ${why}`
+    // Opening System Settings changes nothing yet: only a call with actions (`why`) is a change.
+    const changes = group === "settings" && Boolean(why);
+    const text = changes
+      ? `The helper wants to change something in ${name}: ${why}`
+      : group === "settings"
+        ? `The helper wants to open ${name} and look at it. Every change there needs its own Yes.`
         : group === "terminal"
           ? `The helper wants to use ${name}. Anything open in it can be controlled too, also Claude Code or Codex.`
           : `The helper wants to use the app ${name} on the screen.`;
-    const open = ask({ kind: "app", app: name, group: group || "other", text });
+    const open = ask({ kind: "app", app: name, group: group === "settings" && !changes ? "other" : group || "other", text });
     question = open;
     try {
       const yes = (await open.answer) === true;

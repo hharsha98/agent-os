@@ -548,6 +548,8 @@ test("rule 10: after a restart a task in a hand-on ends like any lost task and n
   const task = await begin(s);
   s.runManager.finish(firstRun(s).id, "failed", [err("x", "crashed")]);
   await handedOn(s);
+  // The hand-on is written right after the second helper has started: the restart comes after that.
+  await until(async () => (await createTaskStore({ dir }).get(task.id))?.handOn);
   const runs = fakeRunManager();
   const manager = createTaskManager({
     store: createTaskStore({ dir }),

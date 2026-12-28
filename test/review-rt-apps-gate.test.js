@@ -114,21 +114,15 @@ test("T3: a floating panel of a never app in front blocks the click", async () =
   assert.equal(dock.toDriver.filter((m) => m.id === 2).length, 1);
 });
 
-test("T5: a wildcard over a folder with more than 100 entries is 'not sure', never 'fine'", async () => {
+test("T5: a wildcard over a folder with more than 100 LINKS is 'not sure', never 'fine'; ordinary files do not count", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "wild-"));
+  const look = () => secretPlace("terminal", { command: `cat ${dir}/*.txt` }, { home: "/Users/nobody", cwd: dir, ownDir: dir });
   try {
     for (let i = 0; i < 105; i += 1) await writeFile(path.join(dir, `f${String(i).padStart(3, "0")}.txt`), "x");
-    const hit = secretPlace("terminal", { command: `cat ${dir}/*.txt` }, { home: "/Users/nobody", cwd: dir, ownDir: dir });
-    assert.ok(hit, "not sure counts as a hit");
-    const few = await mkdtemp(path.join(os.tmpdir(), "wild-few-"));
-    try {
-      await writeFile(path.join(few, "a.txt"), "x");
-      assert.equal(secretPlace("terminal", { command: `cat ${few}/*.txt` }, { home: "/Users/nobody", cwd: few, ownDir: few }), "");
-    } finally {
-      await rm(few, { recursive: true, force: true });
-    }
+    assert.equal(look(), "");
+    for (let i = 0; i < 101; i += 1) await symlink(path.join(dir, "f000.txt"), path.join(dir, `l${i}.txt`));
+    assert.ok(look(), "not sure counts as a hit");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-  void symlink;
 });

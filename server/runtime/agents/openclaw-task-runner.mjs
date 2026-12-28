@@ -139,6 +139,7 @@ function watchDescendants(rootPid, deps = {}) {
     terminals?.look(rows); // new programs under a terminal app: reported at the end, never ended
     worked += 1;
     rememberDescendants(rows, remembered, rootAlive ? rootPid : 0);
+    if (rootAlive) deps.onRows?.(rows);
   };
   const loop = () => {
     if (stopped) return;
@@ -222,8 +223,17 @@ function tokenFits(given, token) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+// The real folder of the OpenClaw that is started (.../node_modules/openclaw), or null when it does not lie in such a folder (a wrapper script).
+export function folderOfOpenclaw(openclawPath) {
+  try {
+    return /^(\/.*\/node_modules\/openclaw)\/[^/]+$/.exec(realpathSync(openclawPath))?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 // -> { desk, close() }. `desk` answers/asks; the server listens on gate.socket.
-export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = ASK_TIMEOUT_MS, rootPid = null, list = listProcesses, everyMs = 250, ownHelpers = undefined, askSteps = true } = {}) {
+export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = ASK_TIMEOUT_MS, rootPid = null, list = listProcesses, everyMs = 250, ownHelpers = undefined, askSteps = true, openclawFolder = null } = {}) {
   // The person's switch (job.askSteps === false): the gate sends a note for each step it allowed, and each becomes one line. Never otherwise.
   const quiet = askSteps === false ? createQuietLog(write) : null;
   // While a question is open what OpenClaw runs is watched: the look at the gate's FIRST hello is the baseline (OpenClaw's own helpers); at the
@@ -231,7 +241,7 @@ export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = 
   // makes the question No ("other_step"). No hello, a look that fails, or something unexplained before the hello is No too. A command that starts and
   // ends between two looks is missed, and OpenClaw's own command calls are not seen at all while it works (only the gate's screen calls are
   // questions), so this is a brake against mistakes, not a wall. No process is ever paused.
-  const children = rootPid ? createChildrenWatch({ rootPid, ...(ownHelpers ? { ownHelpers } : {}) }) : null;
+  const children = rootPid ? createChildrenWatch({ rootPid, openclawFolder, ...(ownHelpers ? { ownHelpers } : {}) }) : null;
   let baseline = null; // the look of the first hello; a question waits for it
   let helloSeen = false;
   let watching = null; // a token for the question being watched
@@ -331,6 +341,8 @@ export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = 
   });
   return {
     desk,
+    // The runner's own look, once a second: a command that is left in the background is known before its parent ends.
+    note: (rows) => children?.note(rows),
     // The person's answer. A Yes is passed on only after one more look at what OpenClaw started.
     async answer(message) {
       if (message?.allow === true) await firstLook;
@@ -390,7 +402,7 @@ function startOpenclaw(job, { exit }) {
   let channel = null;
   if (job.gate) {
     try {
-      channel = openQuestionChannel(job.gate, { rootPid: child.pid, askSteps: job.askSteps });
+      channel = openQuestionChannel(job.gate, { rootPid: child.pid, askSteps: job.askSteps, openclawFolder: folderOfOpenclaw(job.openclawPath) });
     } catch (error) {
       writeTextLine(`Could not open the question channel: ${error?.message || error}`);
     }
@@ -398,7 +410,7 @@ function startOpenclaw(job, { exit }) {
   child.stdin.end(job.prompt);
 
   // POSIX: watch what OpenClaw starts, so what it leaves running can be ended when it is gone.
-  const watcher = process.platform !== "win32" && child.pid ? watchDescendants(child.pid, { terminals: job.terminals === true }) : null;
+  const watcher = process.platform !== "win32" && child.pid ? watchDescendants(child.pid, { terminals: job.terminals === true, onRows: (rows) => channel?.note(rows) }) : null;
 
   child.once("exit", (code, signal) => {
     clearTimeout(killTimer);

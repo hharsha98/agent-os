@@ -1329,9 +1329,11 @@ export function createTaskManager(deps = {}) {
       }
       runDir = await makeRunDir(agent);
       const left = handOn ? timeLeftMs({ access: record.access, startedMs: Date.parse(record.startedAt), nowMs: now() }) : null;
+      // What the card said about the screen holds: a screen program that came after the card is not used in this task.
+      const noScreen = record.access === "full" && agent === "openclaw" && record.screens?.openclaw === false;
       // Questions are off for this helper only when the card said so AND the switch is still off now (turning them on again always wins).
       const noQuestions =
-        record.access === "full" && record.askSteps === false && (await Promise.resolve().then(readAskSteps).catch(() => true)) === false;
+        record.access === "full" && !noScreen && record.askSteps === false && (await Promise.resolve().then(readAskSteps).catch(() => true)) === false;
       const quietHere = noQuestions && (agent === "hermes" || hasScreen(agent) === true);
       if ((record.noQuestions === true) !== quietHere) await update(record, { noQuestions: quietHere });
       const plan = await adapter.buildTaskRun({
@@ -1344,6 +1346,7 @@ export function createTaskManager(deps = {}) {
         // Only the first helper may say STUCK, and only when somebody could take over.
         handOn: !handOn && Boolean(record.handOnTo),
         ...(noQuestions ? { askSteps: false } : {}),
+        ...(noScreen ? { screenDriver: null } : {}),
         ...(handOn ? { budgetSeconds: Math.max(1, Math.floor(left / 1000)) } : {}),
         detected,
         runDir

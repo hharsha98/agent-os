@@ -418,20 +418,18 @@ function wildcardLinks(word, base, ctx) {
   if (/[*?[]/.test(folderPart)) return ""; // a wildcard in the folder part itself is another matter (the text patterns look at it)
   const folder = resolvePlace(folderPart, { home: ctx.home, cwd: base });
   if (!folder) return "";
-  let names;
+  let links; // only a link can lead somewhere else, so ordinary files do not count towards the limit
   try {
-    names = look("dir", folder, readdirSync);
+    links = look("dir", folder, (abs) => readdirSync(abs, { withFileTypes: true }).filter((entry) => entry.isSymbolicLink()).map((entry) => entry.name));
   } catch {
     return "";
   }
-  for (const name of names.slice(0, 100)) {
-    const full = path.join(folder, name);
-    if (!isLink(full)) continue;
-    const hit = placeOfPath(full, ctx, base);
+  for (const name of links.slice(0, 100)) {
+    const hit = placeOfPath(path.join(folder, name), ctx, base);
     if (hit) return hit;
   }
   // Stopped at the limit without a hit: that is "not sure", the careful answer, never "fine".
-  return names.length > 100 ? UNRESOLVED : "";
+  return links.length > 100 ? UNRESOLVED : "";
 }
 
 // Walks the command in order and follows each `cd` (also pushd/popd) the way a shell does: the base for what comes after it

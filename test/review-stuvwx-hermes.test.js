@@ -275,6 +275,22 @@ test("W: an acting step whose answer is marked failed is judged like one that wo
   } finally {
     await bad.cleanup();
   }
+  // EE: words on the screen, or later in the error, are not a refusal (a button named "Blocked Contacts")
+  for (const answer of [{ error: "click failed: timed out", elements: [{ index: 9, label: "Blocked Contacts" }] }, { error: "click on 'BLOCKED: x' timed out" }]) {
+    const named = await launch({ script: failedStep(JSON.stringify(answer)) });
+    try {
+      assert.notEqual(await named.exited, 0);
+      assert.ok(named.out.some((o) => o.type === "error" && /without asking first/.test(o.message)));
+    } finally {
+      await named.cleanup();
+    }
+  }
+  const blocked = await launch({ script: failedStep(JSON.stringify({ error: "BLOCKED: User denied this potentially dangerous action (matched x)", action: "click" })) });
+  try {
+    assert.equal(await blocked.exited, 0, JSON.stringify(blocked.out));
+  } finally {
+    await blocked.cleanup();
+  }
   const refused = await launch({ script: failedStep(JSON.stringify({ error: "denied by user", action: "click" })) });
   try {
     assert.equal(await refused.exited, 0, JSON.stringify(refused.out));

@@ -11,20 +11,20 @@ import { execFile } from "node:child_process";
 import { fullAppGroup } from "../tasks/apps.js";
 
 const PS_ENV = { ...process.env, LC_ALL: "C" }; // the start time is always written the same way
-const LINE = /^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.*)$/;
+const LINE = /^\s*(\d+)\s+(\d+)\s+(?:(\d+)\s+)?(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.*)$/;
 const normal = (text) => String(text).replace(/\s+/g, " ").trim();
 const keyOf = (row) => `${row.pid}|${row.start}`;
 
-// `ps` -> [{ pid, ppid, start, command }], or null when it could not be run or read.
+// `ps` -> [{ pid, ppid, pgid, start, command }] (pgid: the process group, null when ps did not say), or null when it could not be run or read.
 export function listProcesses(run = execFile) {
   return new Promise((resolve) => {
     try {
-      run("ps", ["-axo", "pid=,ppid=,lstart=,command="], { env: PS_ENV, maxBuffer: 64 * 1024 * 1024, timeout: 5000, encoding: "utf8" }, (error, stdout) => {
+      run("ps", ["-axo", "pid=,ppid=,pgid=,lstart=,command="], { env: PS_ENV, maxBuffer: 64 * 1024 * 1024, timeout: 5000, encoding: "utf8" }, (error, stdout) => {
         if (error || typeof stdout !== "string") return resolve(null);
         const rows = [];
         for (const line of stdout.split("\n")) {
           const match = LINE.exec(line);
-          if (match) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), start: normal(match[3]), command: normal(match[4]) });
+          if (match) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), pgid: match[3] ? Number(match[3]) : null, start: normal(match[4]), command: normal(match[5]) });
         }
         resolve(rows.length ? rows : null);
       });
@@ -117,15 +117,17 @@ export function isShell(command) {
 //   - the claude program it thinks with, started below an anchor with OpenClaw's own MCP file; `claude auth status --json`
 //   - pgrep below an anchor (the anchor looks after its own group)
 // What runs BELOW one of them is not explained by it. The paths have no spaces, or they are not recognised (then the answer is No, not Yes).
+// `folder` is the real folder of the OpenClaw that was started: only files in it count (null = not known: any folder of that name).
+// The limit: a program that writes such a command line for itself (`exec -a`) is taken for OpenClaw's own. That needs intent; this is a brake, not a wall.
 const OPENCLAW_FILE = /^(?:\/\S*\/)?node (\/\S*\/node_modules\/openclaw\/dist\/(\S+\.js))(?: |$)/;
-function openclawProgram(row, parent, rootPid) {
+function openclawProgram(row, parent, rootPid, folder = null) {
   const command = normal(row.command);
   const [, whole, file] = OPENCLAW_FILE.exec(command) || [];
-  if (file && !whole.includes("/../")) {
+  if (file && !whole.includes("/../") && (!folder || whole === `${folder}/dist/${file}`)) {
     if (/^[\w-]+(?:\/[\w-]+)*\.worker\.js$/.test(file)) return "worker";
     if (/^process\/supervisor\/service-child-(?:relay|group-anchor)\.js$/.test(file)) return "starter";
   }
-  const belowAnchor = Boolean(parent) && /\/service-child-group-anchor\.js$/.test(normal(parent.command)) && openclawProgram(parent, null, rootPid) === "starter";
+  const belowAnchor = Boolean(parent) && /\/service-child-group-anchor\.js$/.test(normal(parent.command)) && openclawProgram(parent, null, rootPid, folder) === "starter";
   if (belowAnchor && /^(?:\(pgrep\)|(?:\/\S*\/)?pgrep(?: .*)?)$/.test(command)) return "worker";
   if (belowAnchor && /^(?:\/\S*\/)?claude --mcp-config \/\S*\/openclaw-cli-mcp-\w+\/mcp\.json /.test(command) && / --strict-mcp-config(?: |$)/.test(command)) return "claude";
   if (row.ppid === rootPid && /^(?:\/\S*\/)?claude auth status --json$/.test(command)) return "worker";
@@ -139,7 +141,11 @@ const unreadable = (row) => /^\([^()]*\)$/.test(normal(row.command));
 // there taints the baseline and every question is No. After that every program below OpenClaw that is not in the baseline (pid AND start) is
 // a command, whatever it is called and whoever its parent is (also a new child of a baseline program). The gate and what is below it are left out
 // by exact pid and start time.
-export function createChildrenWatch({ rootPid, ownHelpers = [] }) {
+// A program left in the background (`sleep 9 &`) loses its parent when its shell ends and is then below process 1. It still counts: when a look saw it
+// below OpenClaw before (`note`, every second), or when it is in a process group that OpenClaw or a program below it had. What came from the gate
+// does not count (its screen program may live on). Missed: a program that leaves the group and its parent between two looks.
+export function createChildrenWatch({ rootPid, ownHelpers = [], openclawFolder = null }) {
+  const seen = new Map(); // "pid|start" -> { pid, start, command, above: Set of the keys it was below, pgid, kind, kindFor }
   let baseKeys = null; // null: no first hello yet (or its look failed)
   let tainted = false;
   let gates = []; // { pid, start }: the first gate, and the gate that asks now
@@ -154,13 +160,52 @@ export function createChildrenWatch({ rootPid, ownHelpers = [] }) {
       excluded.add(gateRow.pid);
       for (const row of descendantsOf(rows, gateRow.pid)) excluded.add(row.pid);
     }
-    return descendantsOf(rows, rootPid).filter((row) => !excluded.has(row.pid) && normal(row.command) !== "<defunct>");
+    const below = descendantsOf(rows, rootPid);
+    return [...below, ...lostOnes(rows, new Set(below.map((row) => row.pid)))].filter((row) => !excluded.has(row.pid) && normal(row.command) !== "<defunct>");
   };
-  const kindOf = (rows, row) => openclawProgram(row, rows.find((one) => one.pid === row.ppid), rootPid);
+  const note = (rows) => {
+    if (!Array.isArray(rows)) return;
+    const byPid = new Map(rows.map((row) => [row.pid, row]));
+    rememberDescendants(rows, seen, rootPid);
+    for (const row of rows) {
+      const entry = seen.get(keyOf(row));
+      if (!entry) continue;
+      entry.above ??= new Set();
+      const passed = new Set([row.pid]);
+      for (let up = byPid.get(row.ppid); up && up.pid !== rootPid && !passed.has(up.pid); up = byPid.get(up.ppid)) {
+        passed.add(up.pid);
+        entry.above.add(keyOf(up));
+        for (const key of seen.get(keyOf(up))?.above || []) entry.above.add(key);
+      }
+      if (row.pgid > 1) entry.pgid = row.pgid;
+      const kind = openclawProgram(row, byPid.get(row.ppid), rootPid, openclawFolder);
+      if (kind) Object.assign(entry, { kind, kindFor: normal(row.command) });
+    }
+  };
+  const fromGate = (entry) => gates.some((gate) => entry.above?.has(`${gate.pid}|${gate.start}`) || (entry.pid === gate.pid && entry.start === gate.start));
+  // The living programs that belong to OpenClaw but are not below it any more.
+  const lostOnes = (rows, belowPids) => {
+    const root = rows.find((row) => row.pid === rootPid);
+    const groups = new Set([root?.pgid]);
+    for (const entry of seen.values()) if (!fromGate(entry)) groups.add(entry.pgid);
+    const since = Date.parse(root?.start);
+    return rows.filter((row) => {
+      if (row.pid <= 1 || row.pid === rootPid || row.pid === process.pid || belowPids.has(row.pid)) return false;
+      const entry = seen.get(keyOf(row));
+      if (entry) return !fromGate(entry);
+      return row.ppid === 1 && row.pgid > 1 && groups.has(row.pgid) && Date.parse(row.start) >= since;
+    });
+  };
+  // What a program of OpenClaw was when its parent still lived counts on, as long as its command line is the same.
+  const kindOf = (rows, row) => {
+    const kind = openclawProgram(row, rows.find((one) => one.pid === row.ppid), rootPid, openclawFolder);
+    const before = seen.get(keyOf(row));
+    return kind || (before?.kindFor === normal(row.command) ? before.kind : "");
+  };
   const leadsToOwn = (rows, row) => descendantsOf(rows, row.pid).some((one) => gates.some((gate) => gate.pid === one.pid && gate.start === one.start) || kindOf(rows, one) === "claude");
   const own = (rows, row) => {
     const kind = kindOf(rows, row);
-    return kind === "worker" || kind === "claude" || (kind === "starter" && leadsToOwn(rows, row));
+    return kind === "worker" || kind === "claude" || (kind === "starter" && (leadsToOwn(rows, row) || row.ppid === 1)); // a starter that lost its parent is only ending; what is below it is judged itself
   };
   // The commands of the helper in this look. A program that can't be read yet counts from the second look on (`again`: look once more).
   const judge = (rows, why) => {
@@ -172,8 +217,11 @@ export function createChildrenWatch({ rootPid, ownHelpers = [] }) {
   };
   const exactHelper = (row) => ownHelpers.some((known) => normal(known) === normal(row.command));
   return {
+    // Every look at the processes, also with no question open: remembers what is below OpenClaw now.
+    note,
     // -> { ok: true } or { ok: false, why }. Only the first call counts.
     baseline(rows, gateIdentity) {
+      note(rows);
       if (baseKeys !== null || tainted) return { ok: baseKeys !== null && !tainted };
       if (!Array.isArray(rows)) {
         tainted = true;
@@ -190,6 +238,7 @@ export function createChildrenWatch({ rootPid, ownHelpers = [] }) {
     },
     // The question opens: -> { ok: true } or { ok: false, why }.
     open(rows, gateIdentity) {
+      note(rows);
       if (baseKeys === null) return { ok: false, why: "the first look at what OpenClaw started was never made" };
       if (tainted) return { ok: false, why: "something other than OpenClaw's own helpers ran before the first question" };
       if (!Array.isArray(rows)) return { ok: false, why: "the processes could not be looked at" };
@@ -199,6 +248,7 @@ export function createChildrenWatch({ rootPid, ownHelpers = [] }) {
     },
     // Every 250 ms and once more right before a Yes is passed on.
     check(rows) {
+      note(rows);
       if (!opened) return { ok: false, why: "no question is open" };
       if (!Array.isArray(rows)) return { ok: false, why: "the processes could not be looked at" };
       return judge(rows, "the helper started something else");

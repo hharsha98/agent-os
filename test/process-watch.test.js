@@ -10,7 +10,7 @@ const TERM = row(10, 1, "/System/Applications/Utilities/Terminal.app/Contents/Ma
 
 test("listProcesses reads pid, ppid, start time and command, and is null when ps fails or says nothing", async () => {
   const run = (cmd, args, opts, cb) => cb(null, "  12   1 Mon Dec 28 10:00:00 2026 /bin/zsh -l\n  13  12 Mon Dec 28 10:00:01 2026 sleep 5\nbroken line\n");
-  assert.deepEqual(await listProcesses(run), [row(12, 1, "/bin/zsh -l"), { pid: 13, ppid: 12, start: "Mon Dec 28 10:00:01 2026", command: "sleep 5" }]);
+  assert.deepEqual(await listProcesses(run), [{ ...row(12, 1, "/bin/zsh -l"), pgid: null }, { pid: 13, ppid: 12, pgid: null, start: "Mon Dec 28 10:00:01 2026", command: "sleep 5" }]);
   assert.equal(await listProcesses((c, a, o, cb) => cb(new Error("x"), "")), null);
   assert.equal(await listProcesses((c, a, o, cb) => cb(null, "")), null);
 });

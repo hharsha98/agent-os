@@ -899,15 +899,19 @@ export function startTask(job, io, deps = {}) {
     }
   }
 
-  // What a failed answer says when the step was stopped before it did anything (Hermes's own denial or block).
-  const REFUSED_BEFORE_ACTING = /denied by user|blocked|requires approval|not approved|declined|refused/i;
-  const resultText = (result) => {
-    if (typeof result === "string") return result;
-    try {
-      return JSON.stringify(result ?? "");
-    } catch {
-      return "";
+  // What a failed answer's error begins with when Hermes stopped the step before it did anything (its own words, tools/computer_use/tool.py and
+  // approval/gate.py). Only the error field and only its beginning: words on the screen ("Blocked Contacts") must not count.
+  const REFUSED_BEFORE_ACTING = /^(?:BLOCKED\b|denied by user\b|blocked pattern in type text: |blocked key combo: |⚠️ This action is potentially dangerous)/;
+  const refusedBeforeActing = (result) => {
+    let answer = result;
+    if (typeof answer === "string") {
+      try {
+        answer = JSON.parse(answer);
+      } catch {
+        return false; // cut or not Hermes's own form: judged like a step that acted
+      }
     }
+    return typeof answer?.error === "string" && REFUSED_BEFORE_ACTING.test(answer.error);
   };
   const NEEDS_ASKING = new Set(["click", "double_click", "right_click", "middle_click", "drag", "scroll", "type", "key", "set_value", "move"]);
 
@@ -944,7 +948,7 @@ export function startTask(job, io, deps = {}) {
       // that acted without a question ends the task. The session's own settings make Hermes ask; this is the net under it.
       if (!call) return;
       // A step Hermes says failed may still have acted: judged like one that worked. Only one refused or blocked BEFORE acting is left out.
-      if (failed && REFUSED_BEFORE_ACTING.test(resultText(payload.result))) return;
+      if (failed && refusedBeforeActing(payload.result)) return;
       let acted = NEEDS_ASKING.has(action) ? 1 : 0;
       if (action === "run_steps" || action === "program") acted = readSteps(payload.result) ?? call.approvals + 1; // unreadable counts as one too many
       if (failed && acted === 0 && (action === "run_steps" || action === "program")) acted = call.approvals + 1; // a failed program: how far it got is unknown

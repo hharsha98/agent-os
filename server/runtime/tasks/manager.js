@@ -196,7 +196,7 @@ export function warningsFor({ agent, access, apps = [] }) {
       agent === "openclaw"
         ? "It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. It does not check commands for danger first, and Agent OS can't either."
         : "It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. If Hermes itself asks before a dangerous step, Agent OS says No.",
-      `What it reads, in files and on the screen, goes to the AI model ${name} uses.`
+      `What it reads, in files and on ${agent === "openclaw" ? "web pages" : "the screen"}, goes to the AI model ${name} uses.`
     ];
     for (const app of apps) {
       const appName = typeof app === "string" ? app : app.name;

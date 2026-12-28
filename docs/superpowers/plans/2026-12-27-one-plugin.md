@@ -43,7 +43,12 @@ Every row is done with the real program and a throwaway Agent OS folder. Record 
 | OpenClaw limited per task (`agent exec`, tested by hand) | talk: no tools; web: a page yes, a file no; full: files and commands work. SIGTERM ends the running command within about 1 s, SIGKILL leaves it running. No screen control without its Mac app |
 | Full access with the real Hermes (8a8390d): a file, a web page, Calculator and a new file in one task | passed in 65 s after one Yes on the page: 58 x 17 = 986 read from the window, result file correct. Quitting Calculator by script was refused as a risky step, and Hermes said it was still open |
 | Full access, Stop while commands run (8a8390d) | passed: a background command and one Hermes was waiting for were both gone within a second, and Hermes confirmed the end |
-| Full access, changes over HTTP while it works (8a8390d) | refused with 409: Yes to a task, machine control on, allow-start on, a second task. The message for the second task was unreadable in the chat; fix being built |
+| Full access, changes over HTTP while it works (8a8390d) | refused with 409: Yes to a task, machine control on, allow-start on, a second task. The message for the second task is readable since 2708d0f (seen live) |
+| Safety review of full access by another session | 3 serious and 2 medium holes found in 8a8390d; fixed in 405fdf6 and 011267e; its attack script and one more (Agent OS killed in the middle, keys forged before and after the restart) are all refused. Second review asked for |
+| Hand-on with the real helpers (011267e, web) | passed in 22 s with one Yes: Hermes said it was stuck, OpenClaw took over by itself, read the page and answered; the page and the chat say who did what |
+| OpenClaw alone with full access (011267e): a file, a web page, a command and a new file | passed in 19 s, result file correct |
+| Stop OpenClaw while its command runs (011267e) | passed: the command and OpenClaw were gone at once; a second task meanwhile was refused with a readable message |
+| Tests and the real data folder | a new test wrote into the real ~/.hermes-agent-os (start switch off, chat pairing gone). Fixed in dda1430: the test runner gives every run a throwaway folder; the real folder is unchanged over a full run |
 | LoopBay | fixed address and key | connect, one task with Yes, one with No, answer |
 | Codex | plug-in | one task, answer (sparingly: small quota) |
 | Cursor | plug-in | one task, answer |

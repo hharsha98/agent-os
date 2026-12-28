@@ -23,7 +23,7 @@ import {
   timeLeftMs,
   TOTAL_MINUTES
 } from "../server/runtime/tasks/hand-on.js";
-import { AGENTS_THAT_CANNOT_LIMIT, createTaskManager, fingerprintOf, NOTES } from "../server/runtime/tasks/manager.js";
+import { AGENTS_THAT_CANNOT_LIMIT, createTaskManager, fingerprintOf, NOTES, warningsFor } from "../server/runtime/tasks/manager.js";
 import { createPermissionFiles } from "../server/runtime/tasks/permission-files.js";
 import { createTaskStore } from "../server/runtime/tasks/store.js";
 import { setComputerTaskWorking } from "../server/runtime/tasks/lock.js";
@@ -642,4 +642,11 @@ test("rule 10+11: get_task / give_task carry handedOn, agentNow, earlierAnswer, 
   assert.equal(give.inputSchema.properties.whatWasWrong.maxLength, 500);
   assert.ok(give.inputSchema.properties.follows);
   assert.match(give.description, /get_task then shows handedOn/);
+});
+
+test("a full question for OpenClaw never speaks of the screen or the mouse, in the server's lines and on the page", () => {
+  const lines = warningsFor({ agent: "openclaw", access: "full", apps: [] });
+  assert.equal(lines.at(-1), "What it reads, in files and on web pages, goes to the AI model OpenClaw uses.");
+  assert.equal(lines.filter((line) => /screen|mouse/.test(line)).join(), lines.find((line) => line.includes("It can't use the screen, mouse or keyboard.")), "only the line that says it can't");
+  assert.equal(warningsFor({ agent: "hermes", access: "full", apps: [] }).at(-1), "What it reads, in files and on the screen, goes to the AI model Hermes uses.");
 });

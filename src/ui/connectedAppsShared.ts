@@ -4,13 +4,13 @@
 
 export const MCP_HEADING = "Connected apps (MCP)";
 export const MCP_INTRO =
-  "Another app can read your agents and the runs it started, start read-only Claude Code runs, and ask you to hand a task to Hermes. It can never change your safety level, and every handed task waits for your Yes in this window. There are two ways to connect an app.";
+  "Another app can read your agents and the runs it started, start read-only Claude Code runs, and ask you to hand a task to Hermes or OpenClaw. It can never change your safety level, and every handed task waits for your Yes in this window. There are two ways to connect an app.";
 export const MCP_KEY_ONCE = "Paste this as the header value in the other app. It is shown only once.";
 export const MCP_REVOKE_TITLE = "Revoke the key?";
 export const MCP_REVOKE_WORDS = "Revoke the key? The other app stops working until you create a new one.";
 export const MCP_SWITCH_LABEL = "Let connected apps start runs and ask for tasks";
 export const MCP_SWITCH_HELP =
-  "Off: other apps can only look. On: they can start read-only Claude Code runs, and ask you to hand a task to Hermes. Every handed task waits for your Yes.";
+  "Off: other apps can only look. On: they can start read-only Claude Code runs, and ask you to hand a task to Hermes or OpenClaw. Every handed task waits for your Yes.";
 export const MCP_LOCAL_HEADING = "Programs on this Mac";
 export const MCP_LOCAL_TAG = "Recommended";
 export const MCP_LOCAL_INTRO =
@@ -38,7 +38,7 @@ export const MCP_TOOL_ROWS: ReadonlyArray<{ name: string; does: string; needsYes
   { name: "get_run", does: "Shows one run and how it is going.", needsYes: false },
   { name: "start_run", does: "Starts a read-only Claude Code run. Needs the start switch above.", needsYes: false },
   { name: "stop_run", does: "Stops a run a connected app started.", needsYes: false },
-  { name: "give_task", does: "Asks you to hand a task to Hermes. Nothing starts until you press Yes.", needsYes: true },
+  { name: "give_task", does: "Asks you to hand a task to Hermes or OpenClaw. Nothing starts until you press Yes.", needsYes: true },
   { name: "get_task", does: "Shows whether you said Yes, and how the task is going.", needsYes: false },
   { name: "stop_task", does: "Withdraws a question you have not answered, or stops a helper that is working.", needsYes: false },
   { name: "open_agent_os", does: "Opens this Agent OS window. Only for programs on this Mac.", needsYes: false, onlyLocal: true }

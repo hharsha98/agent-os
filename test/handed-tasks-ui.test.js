@@ -289,6 +289,7 @@ test("hand-on: the page says in plain words who got stuck and who finished, and 
   // OpenClaw's full task never claims the screen
   assert.doesNotMatch(h.accessText(task({ agent: "openclaw", access: "full" })).text, /screen, mouse and keyboard\.$/);
   assert.match(h.accessText(task({ agent: "openclaw", access: "full" })).text, /Not the screen/);
+  assert.deepEqual(h.accessText(task({ agent: "openclaw", access: "full" })).extra, [], "no line about moving the mouse: it can't");
   const source = readFileSync(new URL("../src/ui/components/HandedTasks.tsx", import.meta.url), "utf8");
   assert.match(source, /task\.earlierAnswer/);
   assert.match(source, /handedOnText\(task\)/);

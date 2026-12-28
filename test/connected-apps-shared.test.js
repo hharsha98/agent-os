@@ -16,7 +16,7 @@ test("the card's words are the ones the owner chose", () => {
   assert.equal(shared.MCP_SWITCH_LABEL, "Let connected apps start runs and ask for tasks");
   assert.equal(
     shared.MCP_SWITCH_HELP,
-    "Off: other apps can only look. On: they can start read-only Claude Code runs, and ask you to hand a task to Hermes. Every handed task waits for your Yes."
+    "Off: other apps can only look. On: they can start read-only Claude Code runs, and ask you to hand a task to Hermes or OpenClaw. Every handed task waits for your Yes."
   );
 });
 

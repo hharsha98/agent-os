@@ -115,7 +115,7 @@ export function accessText(task: Pick<TaskView, "agent" | "access" | "apps">): A
   if (task.access === "talk") return { access: "talk", text: "Nothing. It can only think and answer.", extra: [] };
   if (task.access === "web") return { access: "web", text: "Only the web: search and read pages. No files, no apps.", extra: [] };
   if (task.access === "full" && task.agent === "openclaw") {
-    return { access: "full", text: "This whole Mac: the web, your files and commands. Not the screen, mouse or keyboard.", extra: [WHILE_WORKING_NOTE] };
+    return { access: "full", text: "This whole Mac: the web, your files and commands. Not the screen, mouse or keyboard.", extra: [] };
   }
   if (task.access === "full") {
     return { access: "full", text: "This whole Mac: the web, your files, commands, screen, mouse and keyboard.", extra: [WHILE_WORKING_NOTE] };

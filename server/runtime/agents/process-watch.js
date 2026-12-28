@@ -110,21 +110,40 @@ export function isShell(command) {
   return SHELLS.has(first.split("/").pop().replace(/^-/, ""));
 }
 
-// OpenClaw's own start-up helpers that may already run below it when the gate says hello: EXACT command lines (the program and every argument), never a
-// name. Empty: they could not be told from reading OpenClaw's code (they depend on its build and its settings), so by default only the gate and what
-// started the gate are explained. Anything else below OpenClaw at that moment makes every question No. A live test shows what to add here.
-export const OPENCLAW_OWN_HELPERS = Object.freeze([]);
+// OpenClaw's own programs below it (seen live with 2026.12.22), told by the file of OpenClaw's installation they run, never by a name alone:
+//   - its database and file-watch workers (dist/.../*.worker.js): they come and go during a task
+//   - the two programs that start something for it (relay, group anchor): explained only when they were there at the hello; a new pair is a command that begins
+//   - the claude program it thinks with, started below an anchor with OpenClaw's own MCP file; `claude auth status --json`
+//   - pgrep below an anchor (the anchor looks after its own group)
+// What runs BELOW one of them is not explained by it. The paths have no spaces, or they are not recognised (then the answer is No, not Yes).
+const OPENCLAW_FILE = /^(?:\/\S*\/)?node (\/\S*\/node_modules\/openclaw\/dist\/(\S+\.js))(?: |$)/;
+function openclawProgram(row, parent, rootPid) {
+  const command = normal(row.command);
+  const [, whole, file] = OPENCLAW_FILE.exec(command) || [];
+  if (file && !whole.includes("/../")) {
+    if (/^[\w-]+(?:\/[\w-]+)*\.worker\.js$/.test(file)) return "worker";
+    if (/^process\/supervisor\/service-child-(?:relay|group-anchor)\.js$/.test(file)) return "starter";
+  }
+  const belowAnchor = Boolean(parent) && /\/service-child-group-anchor\.js$/.test(normal(parent.command)) && openclawProgram(parent, null, rootPid) === "starter";
+  if (belowAnchor && /^(?:\(pgrep\)|(?:\/\S*\/)?pgrep(?: .*)?)$/.test(command)) return "worker";
+  if (belowAnchor && /^(?:\/\S*\/)?claude --mcp-config \/\S*\/openclaw-cli-mcp-\w+\/mcp\.json /.test(command) && / --strict-mcp-config(?: |$)/.test(command)) return "starter";
+  if (row.ppid === rootPid && /^(?:\/\S*\/)?claude auth status --json$/.test(command)) return "worker";
+  return "";
+}
+// ps shows a program that is just starting or ending as "(name)": its command line can't be read yet.
+const unreadable = (row) => /^\([^()]*\)$/.test(normal(row.command));
 
 // The commands OpenClaw runs while a question is open. `baseline(rows, gate)` at the gate's FIRST hello only: everything below OpenClaw then is
 // OpenClaw's own, if it can be explained (the gate and what is below it, what started the gate, or an exact entry of `ownHelpers`); anything else
 // there taints the baseline and every question is No. After that every program below OpenClaw that is not in the baseline (pid AND start) is
 // a command, whatever it is called and whoever its parent is (also a new child of a baseline program). The gate and what is below it are left out
 // by exact pid and start time.
-export function createChildrenWatch({ rootPid, ownHelpers = OPENCLAW_OWN_HELPERS }) {
+export function createChildrenWatch({ rootPid, ownHelpers = [] }) {
   let baseKeys = null; // null: no first hello yet (or its look failed)
   let tainted = false;
   let gates = []; // { pid, start }: the first gate, and the gate that asks now
   let opened = false;
+  let unclear = new Set(); // programs the last look could not read
   const startOf = (rows, pid) => rows.find((row) => row.pid === pid)?.start ?? null;
   const counted = (rows) => {
     const excluded = new Set();
@@ -134,7 +153,16 @@ export function createChildrenWatch({ rootPid, ownHelpers = OPENCLAW_OWN_HELPERS
       excluded.add(gateRow.pid);
       for (const row of descendantsOf(rows, gateRow.pid)) excluded.add(row.pid);
     }
-    return descendantsOf(rows, rootPid).filter((row) => !excluded.has(row.pid));
+    return descendantsOf(rows, rootPid).filter((row) => !excluded.has(row.pid) && normal(row.command) !== "<defunct>");
+  };
+  const kindOf = (rows, row) => openclawProgram(row, rows.find((one) => one.pid === row.ppid), rootPid);
+  // The commands of the helper in this look. A program that can't be read yet counts from the second look on (`again`: look once more).
+  const judge = (rows, why) => {
+    const strangers = counted(rows).filter((row) => !baseKeys.has(keyOf(row)) && kindOf(rows, row) !== "worker");
+    const before = unclear;
+    unclear = new Set(strangers.filter(unreadable).map(keyOf));
+    if (strangers.some((row) => !unreadable(row) || before.has(keyOf(row)))) return { ok: false, why };
+    return unclear.size ? { ok: true, again: true } : { ok: true };
   };
   const exactHelper = (row) => ownHelpers.some((known) => normal(known) === normal(row.command));
   return {
@@ -148,9 +176,10 @@ export function createChildrenWatch({ rootPid, ownHelpers = OPENCLAW_OWN_HELPERS
       const gate = gateIdentity && Number.isInteger(gateIdentity.pid) ? { pid: gateIdentity.pid, start: gateIdentity.start ?? startOf(rows, gateIdentity.pid) } : null;
       if (gate) gates = [gate];
       const parents = new Set(gate ? ancestorsBelow(rows, gate.pid, rootPid) : []);
-      const below = counted(rows);
+      // One that can't be read yet is neither explained nor held against OpenClaw: it is judged at the question.
+      const below = counted(rows).filter((row) => !unreadable(row));
       baseKeys = new Set(below.map(keyOf));
-      for (const row of below) if (!parents.has(row.pid) && !exactHelper(row)) tainted = true;
+      for (const row of below) if (!parents.has(row.pid) && !exactHelper(row) && !kindOf(rows, row)) tainted = true;
       return tainted ? { ok: false, why: "something other than OpenClaw's own helpers ran before the first question" } : { ok: true };
     },
     // The question opens: -> { ok: true } or { ok: false, why }.
@@ -160,13 +189,13 @@ export function createChildrenWatch({ rootPid, ownHelpers = OPENCLAW_OWN_HELPERS
       if (!Array.isArray(rows)) return { ok: false, why: "the processes could not be looked at" };
       if (gateIdentity && Number.isInteger(gateIdentity.pid)) gates = [...gates.slice(0, 1), { pid: gateIdentity.pid, start: gateIdentity.start ?? startOf(rows, gateIdentity.pid) }];
       opened = true;
-      return counted(rows).some((row) => !baseKeys.has(keyOf(row))) ? { ok: false, why: "a command of the helper is running" } : { ok: true };
+      return judge(rows, "a command of the helper is running");
     },
     // Every 250 ms and once more right before a Yes is passed on.
     check(rows) {
       if (!opened) return { ok: false, why: "no question is open" };
       if (!Array.isArray(rows)) return { ok: false, why: "the processes could not be looked at" };
-      return counted(rows).some((row) => !baseKeys.has(keyOf(row))) ? { ok: false, why: "the helper started something else" } : { ok: true };
+      return judge(rows, "the helper started something else");
     }
   };
 }

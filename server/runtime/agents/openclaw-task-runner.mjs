@@ -331,7 +331,12 @@ export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = 
       if (message?.allow === true) await firstLook;
       if (message?.allow === true && watching && children) {
         const mine = watching;
-        if (!children.check(await list()).ok && watching === mine) {
+        let last = children.check(await list());
+        if (last.again) {
+          await new Promise((resolve) => setTimeout(resolve, 150)); // something is just starting or ending: one more look decides
+          last = children.check(await list());
+        }
+        if (!last.ok && watching === mine) {
           desk.settleOpen("other_step");
           return false;
         }

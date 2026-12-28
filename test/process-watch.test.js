@@ -122,6 +122,65 @@ test("13: a process below OpenClaw before the first hello that is neither the ga
   assert.equal(bad.open([ROOT, GATE], { pid: 200, start: S }).ok, false);
 });
 
+// The real programs below OpenClaw 2026.12.22 when the gate says hello (seen live on 2026-12-28; long values shortened).
+const DIST = "/Users/x/.agent-os/node/lib/node_modules/openclaw/dist";
+const NODE = "/Users/x/.agent-os/node/bin/node";
+const RELAY = `${NODE} ${DIST}/process/supervisor/service-child-relay.js`;
+const ANCHOR = `${NODE} ${DIST}/process/supervisor/service-child-group-anchor.js`;
+const REAL = [
+  ROOT,
+  row(110, 100, `${NODE} ${DIST}/infra/directory-watch-host.worker.js 100`),
+  row(111, 100, `${NODE} ${DIST}/infra/sqlite-readonly-location.worker.js abc session def`),
+  row(120, 100, RELAY), row(121, 120, ANCHOR),
+  row(122, 121, "/Users/x/.local/bin/claude --mcp-config /var/folders/7n/q/T/openclaw-cli-mcp-XA0MPR/mcp.json --effort high --strict-mcp-config"),
+  row(130, 100, RELAY), row(131, 130, ANCHOR),
+  row(200, 131, "/n/bin/node /p/openclaw-screen-gate.mjs /drv"), DRIVER, row(202, 201, "<defunct>")
+];
+const real = (rows = REAL) => {
+  const watch = createChildrenWatch({ rootPid: 100 });
+  watch.baseline(rows, { pid: 200 });
+  return watch;
+};
+
+test("the real start-up programs of OpenClaw are explained, so a question can be asked", () => {
+  const watch = real();
+  assert.deepEqual(watch.open(REAL, { pid: 200, start: S }), { ok: true });
+  // its short-lived own programs that come and go later are no commands of the helper
+  const later = [...REAL, row(140, 100, `${NODE} ${DIST}/infra/sqlite-readonly-location.worker.js x`), row(141, 131, "(pgrep)"), row(142, 131, "/usr/bin/pgrep -g 131"), row(143, 100, "<defunct>")];
+  assert.equal(watch.check(later).ok, true);
+});
+
+test("a command OpenClaw runs is still a command: before the hello, at the question, and below any of its own programs", () => {
+  const command = [row(150, 100, RELAY), row(151, 150, ANCHOR), row(152, 151, "sleep 99")];
+  assert.equal(real([...REAL, ...command]).open([...REAL, ...command], { pid: 200, start: S }).ok, false, "before the hello");
+  assert.equal(real().open([...REAL, ...command], { pid: 200, start: S }).ok, false, "at the question");
+  assert.equal(real().open([...REAL, command[0]], { pid: 200, start: S }).ok, false, "a new starter alone is a command that begins");
+  for (const parent of [110, 111, 122, 131]) assert.equal(real().open([...REAL, row(160, parent, "python3 job.py")], { pid: 200, start: S }).ok, false, `below ${parent}`);
+});
+
+test("look-alikes of OpenClaw's programs are not explained", () => {
+  for (const command of [
+    "node /tmp/directory-watch-host.worker.js 100",
+    `${NODE} --import /tmp/evil.mjs ${DIST}/infra/directory-watch-host.worker.js 100`,
+    `/bin/sh -c ${NODE} ${DIST}/infra/directory-watch-host.worker.js`,
+    `${NODE} ${DIST}/../../evil/x.worker.js`,
+    `${NODE} ${DIST}/cli/run.js`,
+    "/Users/x/.local/bin/claude -p hello",
+    "/bin/zsh -c claude --mcp-config /q/openclaw-cli-mcp-X/mcp.json --strict-mcp-config",
+    "pgrep -f x"
+  ]) assert.equal(real([...REAL, row(170, 100, command)]).open(REAL, { pid: 200, start: S }).ok, false, command);
+});
+
+test("a program whose command line can't be read yet is a command as soon as a second look sees it again", () => {
+  const starting = [...REAL, row(180, 100, "(node)")];
+  const watch = real();
+  assert.deepEqual(watch.open(starting, { pid: 200, start: S }), { ok: true, again: true });
+  assert.equal(watch.check(starting).ok, false);
+  const brief = real();
+  brief.open(starting, { pid: 200, start: S });
+  assert.deepEqual(brief.check(REAL), { ok: true });
+});
+
 test("13: the baseline comes only from the FIRST hello; a second one (a restarted gate) never makes a new one", () => {
   const watch = started();
   const quiet = [ROOT, GATE, DRIVER, HELPER];

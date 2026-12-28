@@ -229,6 +229,15 @@ export function readTarget(result) {
   return readTargets(result)[0] ?? null;
 }
 
+// focus_app answers with a sentence only (tools/computer_use/cua_backend_capture.py): "Targeted <app> (pid N, window M) without raising window."
+// Hermes's input goes to that window from then on. The whole sentence must fit; an app's name can hold anything, so the LAST pid and window count.
+export function readFocused(result) {
+  const answer = readFacts(result).objects[0];
+  if (!answer || answer.ok === false || answer.action !== "focus_app" || typeof answer.message !== "string") return null;
+  const found = /^Targeted ([^]+) \(pid (\d+), window (\d+)\) without raising window\.$/.exec(answer.message);
+  return found && Number(found[2]) > 1 ? { pid: Number(found[2]), windowId: Number(found[3]), app: found[1] } : null;
+}
+
 // The list of windows a result carries (names and process numbers only): [{ pid, app }].
 export function readWindows(result) {
   const list = readFacts(result).objects.find((object) => Array.isArray(object.windows))?.windows ?? [];
@@ -934,14 +943,16 @@ export function startTask(job, io, deps = {}) {
       const bad = full ? await open.refused({ pid: seen.pid, app: seen.app }) : !(await appAllowed({ pid: seen.pid, app: seen.app }));
       if (bad) return stop(lookedAtOther(seen.app));
     }
-    const target = targets[0] ?? null;
+    const switched = ["focus", "focus_app"].includes(action) || Boolean(call?.focused); // (a "program" can switch to another app too)
+    const target = targets[0] ?? (switched && !failed ? readFocused(payload.result) : null);
+    if (switched && !elements?.size) state.elements = new Map(); // the numbers of the controls belong to the window before
     const before = state.unsure ? null : state.target; // not trusted after a focus_app or a look that named no window
     const wasUnsure = state.unsure;
     if (action === "capture") state.target = failed ? null : target;
     else if (target && !failed) state.target = target;
     // After focus_app, or a look that named no window, the last window seen is no longer known to be the one in front.
     if (!failed && target) state.unsure = false;
-    else if (["focus", "focus_app"].includes(action) || (action === "capture" && !target)) state.unsure = true;
+    else if (switched || (action === "capture" && !target)) state.unsure = true;
     if (isMac && target && !failed) state.places = await approvedPlaces();
     if (full) {
       // An ordinary app may be used without a question. In an app that needs the person's Yes (or one that can't be told), a step
@@ -982,6 +993,9 @@ export function startTask(job, io, deps = {}) {
     const opened = openComputerCalls();
     const call = opened.length === 1 ? opened[0] : null;
     if (call && (!full || command.startsWith("computer_use:"))) call.approvals += 1;
+    // Where Hermes's input goes now. Not known after a switch to another app whose answer named no window, and after a switch inside this very
+    // call: then every input is refused until the helper has looked again. Never the app that was looked at before.
+    const target = state.unsure || call?.focused ? null : state.target;
     let verdict = await decideApproval({
       access,
       apps,
@@ -989,10 +1003,10 @@ export function startTask(job, io, deps = {}) {
       command,
       openCount: opened.length,
       openArgs: call?.args ?? {},
-      target: state.target,
+      target,
       focusedApp: call?.focused ?? null,
       appAllowed,
-      stayed: async () => !isMac || windowsStayed(state.places, await approvedPlaces(), state.target?.windowId)
+      stayed: async () => !isMac || windowsStayed(state.places, await approvedPlaces(), target?.windowId)
     });
     // A full task: a dangerous command is no longer refused at once. The PERSON is asked; Yes is "once", anything else No.
     if (full && verdict.dangerous && !stopping && !violation) {
@@ -1026,14 +1040,14 @@ export function startTask(job, io, deps = {}) {
     // An input into a terminal or an editor (an "ask" app the person said Yes to): refused while an AI works inside it, or
     // something that can show one (tmux, screen, ssh, mosh) runs there, or the look failed. System Settings: every input is its own
     // question. Checked before EVERY input, not only the first.
-    if (full && verdict.allow && INPUT_COMMAND.test(command) && state.target) {
-      const found = await open.classify(state.target);
+    if (full && verdict.allow && INPUT_COMMAND.test(command) && target) {
+      const found = await open.classify(target);
       const group = found.rule === "ask" ? fullAppGroup(found.name) : "";
       if (group === "settings") {
         // The question is built from the call's own arguments, never from Hermes's short command (it shortens). Missing, unreadable or not
         // matching the command's action = No. Too long = No (the desk refuses it, never cuts it).
         const step = settingsStepText(call?.args, command, state.elements);
-        const windowMoved = async () => POINTER_COMMAND.test(command) && isMac && !windowsStayed(state.places, await approvedPlaces(), state.target?.windowId);
+        const windowMoved = async () => POINTER_COMMAND.test(command) && isMac && !windowsStayed(state.places, await approvedPlaces(), target?.windowId);
         let yes = false;
         if (!asking) {
           // No question to read, so the words only go into the line that is written down. A window that moved is still refused, before that line.
@@ -1046,7 +1060,7 @@ export function startTask(job, io, deps = {}) {
         if (!yes) verdict = { allow: false, why: "the person did not allow this step in System Settings" };
       } else if (group === "terminal") {
         const rows = await psRows().catch(() => null);
-        const bad = findAiInside(rows, Number(state.target.pid), ancestorsOf(rows, process.pid));
+        const bad = findAiInside(rows, Number(target.pid), ancestorsOf(rows, process.pid));
         if (bad) {
           verdict = { allow: false, why: bad.problem === "ai" ? `Claude Code or another AI works in ${found.name}, so Agent OS won't let a helper type there. Use your command tool.` : `Agent OS can't check what runs in ${found.name}, so it won't let a helper type there. Use your command tool.` };
         } else toldTerminal(found.name);

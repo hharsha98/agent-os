@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import { startTask, TOOL_GROUPS } from "../server/runtime/agents/hermes-task-runner.mjs";
+import { readFocused, startTask, TOOL_GROUPS } from "../server/runtime/agents/hermes-task-runner.mjs";
 import { makeFakeHermes, newTempDir, removeDir, startFakeGateway, waitFor } from "./helpers/fake-gateway.js";
 
 const SAFARI_PID = 300;
@@ -14,7 +14,7 @@ const COMM = {
 };
 const psComm = async (pid) => COMM[pid] || "";
 
-async function launch({ script = {}, deps = {}, access = "full" } = {}) {
+async function launch({ script = {}, deps = {}, access = "full", askSteps } = {}) {
   const dir = await newTempDir();
   const hermesPath = await makeFakeHermes(path.join(dir, "bin"));
   const gateway = await startFakeGateway(script);
@@ -22,7 +22,7 @@ async function launch({ script = {}, deps = {}, access = "full" } = {}) {
   const out = [];
   let exitCode;
   const exited = new Promise((resolve) => { exitCode = resolve; });
-  const job = { hermesPath, toolsets: TOOL_GROUPS[access], prompt: "THE-TASK-TEXT", title: "t", cwd: dir, budgetSeconds: 600, access, apps: [] };
+  const job = { hermesPath, toolsets: TOOL_GROUPS[access], prompt: "THE-TASK-TEXT", title: "t", cwd: dir, budgetSeconds: 600, access, apps: [], ...(askSteps === undefined ? {} : { askSteps }) };
   const controller = startTask(job, { out: (o) => out.push(o), exit: exitCode }, {
     env, settleMs: 0, openApp: async () => {}, psComm, platform: "darwin", home: "/Users/someone", processWithStart: async () => [],
     windowPlaces: async () => [{ id: 7, pid: SAFARI_PID, x: 10, y: 20, width: 200, height: 350 }],
@@ -323,4 +323,74 @@ test("X: after a Yes for System Settings the window places are noted again; a wi
   } finally {
     await moving.cleanup();
   }
+});
+
+// ---- FF: after a switch to another app the step is judged for THAT app -----------------------------------------------------------
+const focusAnswer = (app, pid) => JSON.stringify({ ok: true, action: "focus_app", message: `Targeted ${app} (pid ${pid}, window 9) without raising window.`, verdict: "ok" });
+// A look at Safari, a switch to `app` with `answer`, then `input`. The person says Yes to the first question and No to every later one.
+async function afterSwitch({ app = "System Settings", answer, failed = false, input = { action: "key", keys: "return" }, command = "computer_use: key 'return'", inside = false, askSteps }) {
+  const r = await launch({ ...(askSteps === undefined ? {} : { askSteps }), script: { onSubmit: ({ emit }) => {
+    toolStart(emit, "c0", "computer_use", { action: "capture", app: "Safari" });
+    toolDone(emit, "c0", "computer_use", seen("Safari", SAFARI_PID, { elements: [{ index: 4, role: "AXButton", label: "Harmless" }] }));
+    toolStart(emit, "c1", "computer_use", inside ? { action: "program" } : { action: "focus_app", app });
+    emit("approval.request", { prompt_id: "p1", command: `computer_use: focus '${app}'` });
+    if (!inside) {
+      toolDone(emit, "c1", "computer_use", answer, failed);
+      toolStart(emit, "c2", "computer_use", input);
+    }
+    emit("approval.request", { prompt_id: "p2", command });
+    toolDone(emit, inside ? "c1" : "c2", "computer_use", JSON.stringify({ error: "BLOCKED: User denied this" }), true);
+    complete(emit);
+  } } });
+  try {
+    let answered = 0;
+    let done = false;
+    r.exited.then(() => { done = true; });
+    while (!done) {
+      if (r.asks().length > answered) r.controller.answer({ type: "answer", id: r.asks()[answered].id, allow: answered++ === 0 });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return { asks: r.asks().map((o) => o.text), responses: r.responses() };
+  } finally {
+    await r.cleanup();
+  }
+}
+
+test("FF: a key press after a switch to System Settings gets its own question", async () => {
+  const { asks, responses } = await afterSwitch({ answer: focusAnswer("System Settings", SETTINGS_PID) });
+  assert.equal(asks.length, 2);
+  assert.match(asks[1], /change something in System Settings: key "return"/);
+  assert.deepEqual(responses, ["once", "deny"]);
+});
+
+test("FF: the controls of the window before do not name a control of the new one", async () => {
+  const { asks, responses } = await afterSwitch({ answer: focusAnswer("System Settings", SETTINGS_PID), input: { action: "set_value", element: 4, value: "on" }, command: "computer_use: set_value" });
+  assert.ok(asks.every((text) => !/Harmless/.test(text)), JSON.stringify(asks));
+  assert.deepEqual(responses, ["once", "deny"]);
+});
+
+test("FF: with the questions off the input is judged for the new app too (allowed there, never for an unknown one)", async () => {
+  assert.deepEqual((await afterSwitch({ askSteps: false, answer: focusAnswer("System Settings", SETTINGS_PID) })).responses, ["once", "once"]);
+  assert.deepEqual((await afterSwitch({ askSteps: false, answer: JSON.stringify({ ok: true, action: "focus_app" }) })).responses, ["once", "deny"]);
+});
+
+test("FF: a switch whose answer names no window leaves the app unknown: every input is refused until the next look", async () => {
+  for (const [what, extra] of [
+    ["raised, no window named", { answer: JSON.stringify({ ok: true, action: "focus_app", meta: { target_selected: true } }) }],
+    ["failed", { answer: JSON.stringify({ ok: false, action: "focus_app", message: "No on-screen window found for app 'x'." }), failed: true }],
+    ["not marked as failed, but it did", { answer: JSON.stringify({ ok: false, action: "focus_app", message: `Targeted Safari (pid ${SAFARI_PID}, window 7) without raising window.` }) }],
+    ["plain words", { answer: `Targeted Safari (pid ${SAFARI_PID}, window 7) without raising window.` }],
+    ["inside a program", { inside: true }]
+  ]) {
+    const { responses } = await afterSwitch(extra);
+    assert.deepEqual(responses, ["once", "deny"], what);
+  }
+});
+
+test("FF: readFocused takes the last pid of the whole sentence, whatever the app calls itself", () => {
+  assert.deepEqual(readFocused(focusAnswer("Notes", 12)), { pid: 12, windowId: 9, app: "Notes" });
+  const sly = "Notes (pid 12, window 9) without raising window.\nX";
+  assert.deepEqual(readFocused(focusAnswer(sly, 34)), { pid: 34, windowId: 9, app: sly });
+  assert.equal(readFocused(JSON.stringify({ ok: true, action: "click", message: "Targeted Notes (pid 12, window 9) without raising window." })), null);
+  assert.equal(readFocused(focusAnswer("Notes", 12).slice(0, 60)), null);
 });

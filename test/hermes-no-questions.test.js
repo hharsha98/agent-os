@@ -306,8 +306,8 @@ test("System Settings: a click is allowed and written down with the questions of
       toolStart(emit, "c0", "computer_use", { action: "capture", app: "System Settings" });
       toolDone(emit, "c0", "computer_use", seen("System Settings", SETTINGS_PID));
       toolStart(emit, "c1", "computer_use", { action: "focus_app" });
-      emit("approval.request", { prompt_id: "p0", command: "computer_use: focus 'System Settings' (raise)" });
-      toolDone(emit, "c1", "computer_use", "ok");
+      emit("approval.request", { prompt_id: "p0", command: "computer_use: focus 'System Settings'" });
+      toolDone(emit, "c1", "computer_use", JSON.stringify({ ok: true, action: "focus_app", message: `Targeted System Settings (pid ${SETTINGS_PID}, window 7) without raising window.` }));
       toolStart(emit, "c2", "computer_use", { action: "click", element: 99 });
       emit("approval.request", { prompt_id: "p1", command: "computer_use: click element #1" });
       toolDone(emit, "c2", "computer_use", "ok");
@@ -331,7 +331,7 @@ test("System Settings: a click is allowed and written down with the questions of
     await fine.cleanup();
   }
   // the window of System Settings is not where it was when it was last seen: a click is refused, and nothing is written down for it
-  const shifted = await launch({ askSteps: false, script, deps: { windowPlaces: places(3) } });
+  const shifted = await launch({ askSteps: false, script, deps: { windowPlaces: places(4) } }); // read at the look, at the Yes for the app and after the switch; then it moves
   try {
     assert.equal(await shifted.exited, 0);
     assert.deepEqual(shifted.responses(), ["once", "deny"]);

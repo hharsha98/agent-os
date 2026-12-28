@@ -542,6 +542,21 @@ test('full without apps is asked here; the question with all three warnings fits
   expect(leaveToPage({ ...view, apps: ['Notes'] })).toBeUndefined()
 })
 
+test('the hand-on sentence is shown as the server wrote it, and the question still fits; OpenClaw full never claims the screen', () => {
+  const line = "If Hermes gets stuck, OpenClaw goes on with the same task. It can't use the screen, and it does not check commands for danger first."
+  const view = { ...FULL, warnings: [...FULL_WARNINGS, line] }
+  expect(questionText(view)).toContain(line)
+  expect(questionText(view).length).toBeLessThanOrEqual(1500)
+  expect(leaveToPage(view)).toBeUndefined()
+  const own = [
+    "This lets OpenClaw use this whole Mac for this one task, until it ends (30 minutes at most): the web, your files and commands. It can't use the screen, mouse or keyboard.",
+    'It does not check commands for danger first, and Agent OS can\'t either.',
+  ]
+  const open = questionText({ ...FULL, agent: 'openclaw', agentLabel: 'OpenClaw', warnings: own })
+  expect(open).toContain("the web, your files and commands. It can't use the screen.")
+  expect(open).not.toContain('and the screen, mouse and keyboard')
+})
+
 test('a full task is asked and a Yes is sent', async ($, on) => {
   const { seen, yes } = stage(on, { view: FULL, stored: { chatKey: OLD_KEY } })
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true } as never)

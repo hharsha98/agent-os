@@ -11,6 +11,7 @@ import { envWithoutServerSecrets, runCommand } from "../safety.js";
 import { expandHome, runtimePaths } from "../store.js";
 import { interruptHermesSession } from "./hermes-gateway.js";
 import { TOOL_GROUPS } from "./hermes-task-tools.js";
+import { errorCodeFor, notesLines, STUCK_LINE } from "../tasks/hand-on.js";
 import {
   cachedFeatures,
   hermesFallbackPaths,
@@ -506,12 +507,13 @@ function taskSupport(detected, access) {
 }
 
 // The text Hermes gets: the person's task exactly, between two clear lines, then short rules.
-export function taskPrompt({ task, access, apps = [] } = {}) {
+export function taskPrompt({ task, access, apps = [], notes, handOn = false } = {}) {
   const names = (Array.isArray(apps) ? apps : []).map((app) => (typeof app === "string" ? app : app?.name)).filter(Boolean);
   const lines = [
     "----- The task (written by the person) -----",
     String(task ?? ""),
     "----- End of the task -----",
+    ...notesLines(notes),
     "",
     "Rules:",
     "You are a helper. The person approved this one task in Agent OS.",
@@ -530,6 +532,8 @@ export function taskPrompt({ task, access, apps = [] } = {}) {
       "Never upload, paste or send the content of the person's files to a website or address unless the task names it.",
       "Never touch Agent OS itself, its data folder, its window or its page, and never answer a question that Agent OS asks.",
       "Do not leave a program running in the background unless the task asks for it.",
+      "If a command is refused, Agent OS refused it by a fixed rule, not the person. Say it like that, and do not try to reach the same thing another way.",
+      "To quit an app, use its own Quit command on the screen (Cmd+Q in that app), not a script.",
       names.length ? `These apps were opened for you: ${names.join(", ")}.` : "",
       // As exact arguments: Hermes's tool leads with "program", and it once wrote capture('Calculator') as program code and gave up.
       `When you use the screen, your first call must be computer_use with exactly these arguments: ${JSON.stringify({ action: "capture", app: first })}. "capture" is an action of its own, never code inside action "program". If a call answers that it needs a captured window, make this capture call. If you lose the window, capture the app you need again.`,
@@ -550,6 +554,8 @@ export function taskPrompt({ task, access, apps = [] } = {}) {
   lines.push(
     'End your answer with a line "Checked:" (what you saw yourself and where) and a line "Not checked:" (what you did not check). If something did not work, say so plainly.'
   );
+  // Only when another helper could take over: the last line of the answer then tells whether this one is stuck.
+  if (handOn) lines.push(STUCK_LINE);
   return lines.filter((line) => line !== "").join("\n");
 }
 
@@ -591,8 +597,14 @@ function parseTaskLine(line) {
       if (input > 0 || output > 0) events.push({ type: "usage", inputTokens: input || 0, outputTokens: output || 0 });
       return events;
     }
-    case "error":
-      return [{ type: "error", text: String(evt.message ?? "The task failed."), ...(typeof evt.code === "string" && /^[a-z_]{1,40}$/.test(evt.code) ? { code: evt.code } : {}) }];
+    case "error": {
+      const text = String(evt.message ?? "The task failed.");
+      // The runner names only a few errors itself. For the others the code comes from what the sentence says (hand-on.js): a
+      // brake of Agent OS never gets a code that allows a hand-on.
+      const given = typeof evt.code === "string" && /^[a-z_]{1,40}$/.test(evt.code) ? evt.code : null;
+      const code = given || errorCodeFor(text);
+      return [{ type: "error", text, ...(code ? { code } : {}) }];
+    }
     case "programs":
       // A command a full task started is still running when it ended (or Agent OS could not check). The manager's note reads `data`.
       return evt.checked === true
@@ -612,19 +624,21 @@ function parseTaskLine(line) {
 
 // A plan for the run manager that runs one task through the task runner. The task text goes in on stdin (never argv),
 // and the pipe stays open: when Agent OS stops or quits, it closes, and the runner interrupts the work.
-async function buildTaskRun({ taskId, task, access, apps = [], detected, runDir }) {
+async function buildTaskRun({ taskId, task, access, apps = [], notes, handOn = false, budgetSeconds, detected, runDir }) {
   const home = await resolveHermesHome();
   const title = `Agent OS task ${taskId}`;
   const minutes = TASK_LIMIT_MINUTES[access] || 10;
+  // A helper that takes over has only the time that is left. It can only shorten the limit, never lengthen it.
+  const seconds = Number.isFinite(budgetSeconds) && budgetSeconds > 0 ? Math.min(minutes * 60, Math.floor(budgetSeconds)) : minutes * 60;
   const job = {
     hermesPath: detected.path,
     toolsets: TASK_TOOLSETS[access],
-    prompt: taskPrompt({ task, access, apps }),
+    prompt: taskPrompt({ task, access, apps, notes, handOn }),
     title,
     // A full task works in the person's home folder, as the person's own account; the others in their own empty folder.
     cwd: access === "full" ? os.homedir() : runDir,
     agentOsHome: runtimePaths().root,
-    budgetSeconds: minutes * 60,
+    budgetSeconds: seconds,
     access,
     apps: apps.map((app) => ({ name: app.name, path: app.path }))
   };
@@ -640,7 +654,7 @@ async function buildTaskRun({ taskId, task, access, apps = [], detected, runDir 
     keepStdinOpen: true,
     // The runner may need a second connection to stop the work (up to about 15 s). Killed earlier, Hermes would go on.
     gracefulStopMs: 20000,
-    timeoutMs: minutes * 60 * 1000,
+    timeoutMs: seconds * 1000,
     redact: [home].filter(Boolean),
     parseLine: (line, stream) => (stream === "stdout" ? parseTaskLine(line) : null)
   };

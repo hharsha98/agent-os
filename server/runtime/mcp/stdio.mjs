@@ -349,6 +349,10 @@ export function createBridge({
       parsed = null;
     }
     if (reply.status === 200 && parsed && typeof parsed === "object" && parsed.result && typeof parsed.result === "object") return parsed.result;
+    // The lock while a helper works on this Mac: the app refuses with a plain 409 and says why. Nothing was started.
+    if (reply.status === 409 && parsed?.ok === false && parsed.error === "computer_task_working" && typeof parsed.message === "string" && parsed.message.trim()) {
+      return errorResult(`${parsed.message.trim().slice(0, 300)} Nothing was started.`);
+    }
     if (parsed?.error?.message) return errorResult(`Agent OS did not accept that request: ${String(parsed.error.message).slice(0, 200)}`);
     return errorResult("Agent OS gave an answer this program could not read, so nothing is known about the result.");
   }

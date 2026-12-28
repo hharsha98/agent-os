@@ -68,10 +68,12 @@ export function fakeRunManager() {
       entry.events.push(full);
       for (const sub of entry.subs) sub(full);
     },
-    finish(id, status, events = []) {
+    // `meta` adds what a real run's record would hold (exitCode, signal, pid ...).
+    finish(id, status, events = [], meta = {}) {
       const entry = runs.get(id);
       if (entry.meta.status !== "running") return;
       for (const event of events) api.emit(id, event);
+      Object.assign(entry.meta, meta);
       entry.meta.status = status;
       for (const waiter of entry.waiters.splice(0)) waiter({ ...entry.meta });
     }
@@ -153,7 +155,12 @@ export async function makeTaskStack(overrides = {}) {
   const env = { level: 1, allowStart: true, machine: true, offs: 0, clock: Date.now(), alerts: [], locks: [] };
   const runManager = fakeRunManager();
   const hermes = fakeAdapter("hermes", "Hermes Agent");
-  const openclaw = fakeAdapter("openclaw", "OpenClaw", { withTask: false });
+  // `openclawTasks: true`: OpenClaw can be handed tasks (like the real one: not for the screen). Off by default.
+  const { openclawTasks = false, ...managerOverrides } = overrides;
+  const openclaw = fakeAdapter("openclaw", "OpenClaw", {
+    withTask: openclawTasks,
+    support: (_detected, access) => (access === "computer" ? { ok: false, code: "agent_cannot_see_screen", message: "OpenClaw can't control the screen here. Hermes can." } : { ok: true })
+  });
   const apps = {
     notes: { name: "Notes", path: "/Applications/Notes.app", realName: "Notes" },
     safari: { name: "Safari", path: "/Applications/Safari.app", realName: "Safari" },
@@ -180,9 +187,12 @@ export async function makeTaskStack(overrides = {}) {
     makeRunDir: async () => mkdtemp(path.join(dir, "run-")),
     controlCheckMs: 20,
     stopWaitMs: 500,
-    ...overrides
+    ...managerOverrides
   });
   return { dir, env, runManager, hermes, openclaw, apps, manager, helperSetup };
 }
+
+// Both helpers can take a task: the way a hand-on is set up in the tests.
+export const makeHandOnStack = (overrides = {}) => makeTaskStack({ openclawTasks: true, ...overrides });
 
 export const ASK = { agent: "hermes", task: "Say hi", access: "talk", askedBy: "Claude Code" };

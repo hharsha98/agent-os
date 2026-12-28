@@ -269,3 +269,18 @@ test("full access: its own words, the same extra line as computer, and no Yes wi
   assert.equal(h.yesState(task({ access: "full", warnings: [] }), NOW, NOW + 5000, false).why, "blocked");
   assert.equal(h.yesState(task({ access: "full" }), NOW, NOW + 5000, false).disabled, false);
 });
+
+test("hand-on: the page says in plain words who got stuck and who finished, and shows the first helper's answer apart", () => {
+  const handed = { from: "hermes", to: "openclaw", why: "the page needs a sign-in.", at: iso(1000) };
+  assert.equal(h.handedOnText(task({ handedOn: null })), null);
+  assert.equal(h.handedOnText(task({ state: "working", handedOn: handed })), "Hermes got stuck: the page needs a sign-in. OpenClaw is working on it now.");
+  assert.equal(h.handedOnText(task({ state: "done", handedOn: handed })), "Hermes got stuck: the page needs a sign-in. OpenClaw finished it.");
+  assert.match(h.workingText(task({ state: "working", handedOn: handed }), NOW), /^OpenClaw is working for Claude Code/);
+  assert.match(h.resultView(task({ state: "done", handedOn: handed, answer: "x" })).text, /^Hermes got stuck: the page needs a sign-in\. OpenClaw finished it\. Done\./);
+  // OpenClaw's full task never claims the screen
+  assert.doesNotMatch(h.accessText(task({ agent: "openclaw", access: "full" })).text, /screen, mouse and keyboard\.$/);
+  assert.match(h.accessText(task({ agent: "openclaw", access: "full" })).text, /Not the screen/);
+  const source = readFileSync(new URL("../src/ui/components/HandedTasks.tsx", import.meta.url), "utf8");
+  assert.match(source, /task\.earlierAnswer/);
+  assert.match(source, /handedOnText\(task\)/);
+});

@@ -23,6 +23,8 @@ import {
   cardHeading,
   cardKey,
   controllingText,
+  handedOnText,
+  helperName,
   dataWarnings,
   dismissResult,
   LOCK_HELD_TEXT,
@@ -240,6 +242,7 @@ function WorkingRow({ task, now, lost, onStopped }: { task: TaskView; now: numbe
         <div className="os-handed__worktext">
           <p className="os-handed__workline">{lost ? lostContactText(task) : installing ? installingText(task, now) : workingText(task, now)}</p>
           {answeredInText(task) ? <p className="os-handed__quiet">{answeredInText(task)}</p> : null}
+          {handedOnText(task) ? <p className="os-handed__quiet">{visibleText(handedOnText(task) ?? "")}</p> : null}
           {lost ? null : <p className="os-handed__activity">{visibleText(activity.text)}</p>}
           {activity.detail && !lost ? (
             <details className="os-handed__details">
@@ -317,6 +320,12 @@ function ResultRow({ task, onPin, onDismiss, onChanged }: { task: TaskView; onPi
       {problem ? <p className="os-handed__error">{problem}</p> : null}
       {open ? (
         <div className="os-handed__answer">
+          {task.earlierAnswer ? (
+            <>
+              <p className="os-handed__quiet">{task.handedOn ? `What ${helperName(task.handedOn.from)} had written before it got stuck:` : "The earlier answer:"}</p>
+              <ScrollText className="os-handed__task" text={visibleText(task.earlierAnswer)} />
+            </>
+          ) : null}
           {task.answer ? <ScrollText className="os-handed__task" text={visibleText(task.answer)} /> : null}
           {answeredInText(task) ? <p className="os-handed__quiet">{CHAT_ANSWERED_IN_TEXT}</p> : null}
           <p className="os-handed__quiet">Tools it used: {toolsText(task)}</p>

@@ -114,6 +114,9 @@ export interface AccessText {
 export function accessText(task: Pick<TaskView, "agent" | "access" | "apps">): AccessText {
   if (task.access === "talk") return { access: "talk", text: "Nothing. It can only think and answer.", extra: [] };
   if (task.access === "web") return { access: "web", text: "Only the web: search and read pages. No files, no apps.", extra: [] };
+  if (task.access === "full" && task.agent === "openclaw") {
+    return { access: "full", text: "This whole Mac: the web, your files and commands. Not the screen, mouse or keyboard.", extra: [WHILE_WORKING_NOTE] };
+  }
   if (task.access === "full") {
     return { access: "full", text: "This whole Mac: the web, your files, commands, screen, mouse and keyboard.", extra: [WHILE_WORKING_NOTE] };
   }
@@ -264,8 +267,24 @@ export function shortAgentName(label: string): string {
   return label.replace(/\s+Agent$/i, "");
 }
 
+const HELPER_NAMES: Record<string, string> = { hermes: "Hermes", openclaw: "OpenClaw" };
+export function helperName(id: string): string {
+  return HELPER_NAMES[id] ?? id;
+}
+
+// "Hermes got stuck: <why>. OpenClaw finished it." in plain words, for a task that changed hands (null when it did not).
+export function handedOnText(task: Pick<TaskView, "handedOn" | "state">): string | null {
+  const hand = task.handedOn;
+  if (!hand) return null;
+  const start = `${helperName(hand.from)} got stuck: ${String(hand.why).replace(/[.\s]+$/, "")}.`;
+  if (task.state === "working") return `${start} ${helperName(hand.to)} is working on it now.`;
+  if (task.state === "done") return `${start} ${helperName(hand.to)} finished it.`;
+  return start;
+}
+
 export function workingText(task: TaskView, now: number): string {
-  return `${task.agentLabel} is working for ${askerName(task)} · ${elapsedText(liveSeconds(task, now))}`;
+  const who = task.handedOn ? helperName(task.handedOn.to) : task.agentLabel;
+  return `${who} is working for ${askerName(task)} · ${elapsedText(liveSeconds(task, now))}`;
 }
 
 // The last read failed (Agent OS was closed, or crashed): never go on saying "is working", nobody here can see that.
@@ -440,7 +459,8 @@ export const NOT_CONFIRMED_TEXT = "Hermes has not confirmed that it stopped. It 
 
 export function resultView(task: TaskView): ResultView {
   if (task.state === "done" && !task.holdsLock) {
-    return { tone: "ok", text: `Done. The answer went back to ${askerName(task)}.`, canShowAnswer: true };
+    const handed = handedOnText(task);
+    return { tone: "ok", text: `${handed ? `${handed} ` : ""}Done. The answer went back to ${askerName(task)}.`, canShowAnswer: true };
   }
   // The server's note is written for the other app ("The person said No"); here the person reads it.
   const note = task.state === "declined" ? "" : task.note?.replace(/^The person pressed Stop in the Agent OS window\./, "You pressed Stop.");

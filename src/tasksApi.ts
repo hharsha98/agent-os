@@ -70,6 +70,21 @@ export interface TaskView {
   unconfirmed?: boolean;
   // Because of that nothing can be opened wider, until Hermes confirms or the person says here that it has stopped.
   holdsLock?: boolean;
+  // The helper that works now (after a hand-on, the second one). Missing on an older server: then it is `agent`.
+  agentNow?: "hermes" | "openclaw";
+  // When the first helper got stuck and the other one went on with the same task. Null (or missing) otherwise.
+  handedOn?: TaskHandedOn | null;
+  // After a hand-on: what the first helper had written before it got stuck (`answer` is the last helper's).
+  earlierAnswer?: string | null;
+  // The id of the earlier task this question follows.
+  follows?: string | null;
+}
+
+export interface TaskHandedOn {
+  from: "hermes" | "openclaw";
+  to: "hermes" | "openclaw";
+  why: string;
+  at: string;
 }
 
 // "The Yes in the chat" (server/runtime/tasks/chat-answer.js): how many chat keys are allowed, and a pairing that waits for

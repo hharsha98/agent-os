@@ -35,6 +35,7 @@ import { getPluginHost, noteMcpCall } from "../plugin-host.js";
 import { getRunManager } from "../runs/run-manager.js";
 import { bearerToken } from "../sessions/hooks.js";
 import { RUNTIME_VERSION } from "../store.js";
+import { handedOnSentence } from "../tasks/hand-on.js";
 import { ACTIVITY_LINES, AGENTS_THAT_CANNOT_LIMIT, getTaskManager } from "../tasks/manager.js";
 import { createClientCache, eraOf, checkModern, handleRpc, readableClientName, rpcError, rpcResult } from "./protocol.js";
 import { INSTRUCTIONS, TOOLS } from "./tool-definitions.js";
@@ -367,6 +368,12 @@ export function taskData(view) {
     expiresAt: view.state === "waiting_for_yes" ? view.expiresAt : null,
     activity: shownActivity(view.activity),
     answer: view.answer,
+    // The helper that works (or worked last) and, when the first one got stuck, who took over and why. The first one's answer
+    // is earlierAnswer; `answer` is the last helper's.
+    agentNow: view.agentNow ?? view.agent,
+    handedOn: view.handedOn ?? null,
+    earlierAnswer: view.earlierAnswer ?? null,
+    follows: view.follows ?? null,
     toolsUsed: view.toolsUsed,
     checked: { byAgentOS: false, note: view.note || "Nothing has been checked yet." },
     next: nextFor(view)
@@ -378,6 +385,7 @@ function taskResult(sentence, view) {
 }
 
 const NO_SUCH_TASK = "There is no task with that id.";
+const agentLabelOf = (id) => (id === "openclaw" ? "OpenClaw" : id === "hermes" ? "Hermes" : String(id));
 
 async function giveTask(tasks, args, ctx) {
   const asked = await tasks.ask({
@@ -386,6 +394,8 @@ async function giveTask(tasks, args, ctx) {
     access: args.access,
     apps: args.apps,
     reason: args.reason,
+    follows: args.follows,
+    whatWasWrong: args.whatWasWrong,
     askedBy: readableClientName(ctx?.clientInfo)
   });
   if (!asked.ok) return refusal(asked.message, asked.error);
@@ -412,8 +422,10 @@ async function getTask(tasks, args, ctx) {
   const where = {
     waiting_for_yes: `${waitingWhy(view) ? `${waitingWhy(view)} ` : ""}Waiting for the person to answer in the Agent OS window. Nothing is running.`,
     installing: `Agent OS is installing Hermes, so far ${view.elapsedSeconds} s. The task starts by itself when that is done.`,
-    working: `The helper is working (${view.elapsedSeconds} s so far).`,
-    done: `The helper finished after ${view.elapsedSeconds} s. ${LABEL}`
+    working: view.handedOn
+      ? `${handedOnSentence(view.handedOn, false)} ${agentLabelOf(view.handedOn.to)} is working on it now (${view.elapsedSeconds} s so far).`
+      : `The helper is working (${view.elapsedSeconds} s so far).`,
+    done: `${view.handedOn ? `${handedOnSentence(view.handedOn, true)} ` : ""}The helper finished after ${view.elapsedSeconds} s. ${LABEL}`
   };
   if (endIsOpen(view)) return taskResult(NOT_CONFIRMED, view);
   return taskResult(where[view.state] || `The task ended: ${view.state.replace(/_/g, " ")}.`, view);

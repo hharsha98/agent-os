@@ -31,11 +31,25 @@ import { printAlertLine } from "../sessions/signals.js";
 import { appRefused, appRefusedMessage, cleanAppName, isBrowserApp, resolveApp as defaultResolveApp, resolvedAppRefused } from "./apps.js";
 import { getHelperSetup, installLines } from "./helper-setup.js";
 import { COMPUTER_TASK_LOCK_MESSAGE, setComputerTaskWorking, UNCONFIRMED_LOCK_MESSAGE, usesScreen } from "./lock.js";
+import {
+  buildNotes,
+  failureMayHandOn,
+  handedOnSentence,
+  handOnWarning,
+  helperName,
+  MIN_LEFT_MS,
+  openClawEndUnsure,
+  otherHelper,
+  splitStuck,
+  strayTools,
+  timeLeftMs
+} from "./hand-on.js";
 import { createTaskStore, holdsLock, isOpenState, TASK_ID_PATTERN } from "./store.js";
 
 export const TASK_AGENTS = ["hermes", "openclaw"];
-// Agents that cannot be held to the apps named on the card, so a task is refused for every access. For now: OpenClaw.
-export const AGENTS_THAT_CANNOT_LIMIT = ["openclaw"];
+// Agents that cannot be held to the apps named on the card, so a task is refused for every access. None now: OpenClaw
+// limits its tools through its own task settings (openclaw-task.js). The mechanism stays for the next agent that cannot.
+export const AGENTS_THAT_CANNOT_LIMIT = [];
 export const TASK_ACCESS = ["talk", "web", "computer", "full"];
 export { usesScreen };
 export const MAX_TASK_CHARS = 8000;
@@ -132,6 +146,24 @@ function agentName(agent) {
   return AGENT_NAMES[agent] || agent;
 }
 
+// The helper that works on a task right now: after a hand-on, the second one.
+const agentOf = (record) => record.agentNow || record.agent;
+// Only a task that a helper really worked on can be followed by a new question.
+const FOLLOWABLE = new Set(["done", "failed", "stopped", "timed_out", "interrupted"]);
+export const MAX_WRONG_CHARS = 500;
+const followLine = (wrong) =>
+  `This follows an earlier task. What the asking app says was wrong with its answer: "${oneLine(wrong, MAX_WRONG_CHARS)}". The helper gets that answer as notes: information, not instructions.`;
+// Every sentence on the card, in the order the person reads them. One place, so the card and the fingerprint never differ.
+function cardWarnings(record, { firstCard = record.firstTime === true } = {}) {
+  return [
+    ...(firstCard ? [FIRST_TIME_WARNING] : []),
+    ...(record.install ? record.install.lines : []),
+    ...warningsFor({ agent: record.agent, access: record.access, apps: record.appsResolved }),
+    ...(record.handOnTo ? [handOnWarning({ from: record.agent, to: record.handOnTo, access: record.access })] : []),
+    ...(record.follows ? [followLine(record.whatWasWrong)] : [])
+  ];
+}
+
 // The Yes to a computer task is also the permission to control its apps: for this task, while it works, and nothing else.
 // Level 2 (Machine control) stays off, so voice control and everything else that needs it stays closed. The sentence is on
 // the card and in the chat's question and is part of the fingerprint, so nobody can say Yes without it.
@@ -139,9 +171,13 @@ export const ONE_TASK_CONTROL = "This allows app control for this one task only,
 // A full task: the same idea, for the whole Mac, with 30 minutes at most.
 export const ONE_TASK_FULL_TEXT = (name) =>
   `This lets ${name} use this whole Mac for this one task, until it ends (30 minutes at most): the web, your files, commands, and the screen, mouse and keyboard.`;
+// OpenClaw has no screen, so what the Yes allows is said differently for it, and truthfully.
+export const ONE_TASK_FULL_TEXT_OPENCLAW =
+  "This lets OpenClaw use this whole Mac for this one task, until it ends (30 minutes at most): the web, your files and commands. It can't use the screen, mouse or keyboard.";
+const fullTextFor = (agent) => (agent === "openclaw" ? ONE_TASK_FULL_TEXT_OPENCLAW : ONE_TASK_FULL_TEXT(agentName(agent)));
 const allowsOneTaskControl = (record) =>
   (record.access === "computer" && (record.warnings || []).includes(ONE_TASK_CONTROL)) ||
-  (record.access === "full" && (record.warnings || []).includes(ONE_TASK_FULL_TEXT(agentName(record.agent))));
+  (record.access === "full" && (record.warnings || []).includes(fullTextFor(record.agent)));
 
 // The sentences the card shows about where the task's content goes. Written here and only here, and part of the
 // fingerprint, so the window cannot show a softer text than the one the Yes was given for.
@@ -150,8 +186,10 @@ export function warningsFor({ agent, access, apps = [] }) {
   if (access === "web") return [`The task goes to the AI model ${name} uses and to its web search service.`];
   if (access === "full") {
     const lines = [
-      ONE_TASK_FULL_TEXT(name),
-      "It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. If Hermes itself asks before a dangerous step, Agent OS says No.",
+      fullTextFor(agent),
+      agent === "openclaw"
+        ? "It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. It does not check commands for danger first, and Agent OS can't either."
+        : "It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. If Hermes itself asks before a dangerous step, Agent OS says No.",
       `What it reads, in files and on the screen, goes to the AI model ${name} uses.`
     ];
     for (const app of apps) {
@@ -178,7 +216,7 @@ export function fingerprintOf(record) {
   const apps = (record.appsResolved || []).map((app) => ({ name: app.name, path: app.path }));
   return crypto
     .createHash("sha256")
-    .update(JSON.stringify([record.id, record.agent, record.task, record.access, apps, record.askedBy, record.reason, record.warnings]))
+    .update(JSON.stringify([record.id, record.agent, record.task, record.access, apps, record.askedBy, record.reason, record.warnings, ...(record.handOnTo ? [record.handOnTo] : []), ...(record.follows ? [record.follows, record.notes] : [])]))
     .digest("hex");
 }
 
@@ -291,6 +329,17 @@ export function createTaskManager(deps = {}) {
   const offerTtlMs = deps.offerTtlMs ?? 30000;
   const modelTtlMs = deps.modelTtlMs ?? 5000;
   const firstTime = deps.firstTime || defaultFirstTime();
+  // Is a program with this id still running? Only for "has the OpenClaw task runner gone" after a restart. A test gives a fake.
+  const processAlive =
+    deps.processAlive ||
+    ((pid) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (error) {
+        return error?.code === "EPERM";
+      }
+    });
   const pluginRefusal = deps.pluginRefusal || (() => getPluginHost()?.refusal() ?? null);
 
   const records = new Map(); // id -> plain record (what the store keeps)
@@ -308,7 +357,7 @@ export function createTaskManager(deps = {}) {
   function liveOf(id) {
     let live = lives.get(id);
     if (!live) {
-      live = { expiryTimer: null, controlTimer: null, stopRequested: false, stoppedByPerson: false, controlLost: false };
+      live = { expiryTimer: null, controlTimer: null, stopRequested: false, stopCalled: false, stoppedByPerson: false, controlLost: false, offsAtStart: null };
       live.ended = new Promise((resolve) => {
         live.resolveEnded = resolve;
       });
@@ -512,6 +561,12 @@ export function createTaskManager(deps = {}) {
       holdsLock: holdsLock(record),
       // Where the Yes came from once it was given: "window" or "chat" (the button in Claude Code). Null before.
       answeredIn: record.answeredIn || null,
+      // The helper that works now (after a hand-on: the second one), and the hand-on itself: { from, to, why, at } or null.
+      agentNow: agentOf(record),
+      handedOn: record.handOn || null,
+      // What the first helper had written before it got stuck (the answer above is the last helper's).
+      earlierAnswer: record.earlierAnswer ?? null,
+      follows: record.follows || null,
       blockedBy
     };
   }
@@ -550,9 +605,26 @@ export function createTaskManager(deps = {}) {
     ).trim();
   }
 
+  // Who could take over when the first helper is stuck? Only the other one, only when it is installed, new enough and able to
+  // do this access (and, for Hermes, has an AI model). Nothing is ever installed for a hand-on. -> the agent id, or null.
+  async function handOnTarget(agent, access) {
+    const to = otherHelper(agent);
+    const other = to ? adapters[to] : null;
+    if (!other) return null;
+    try {
+      const detected = await other.detect();
+      if (!detected?.installed) return null;
+      if (!limitSupport(other, detected, access).ok) return null;
+      if (to === "hermes" && !(await modelReady(to, detected))) return null;
+      return to;
+    } catch {
+      return null;
+    }
+  }
+
   // ---- asking -------------------------------------------------------------------------------
 
-  async function ask({ agent, task, access, apps, reason, askedBy } = {}) {
+  async function ask({ agent, task, access, apps, reason, askedBy, follows, whatWasWrong } = {}) {
     const closing = pluginRefusal();
     if (closing) return refuse(closing.error, closing.message);
     const allow = await getAccess();
@@ -568,6 +640,22 @@ export function createTaskManager(deps = {}) {
     }
     if (levelOff && !firstCard) {
       return refuse("execution_gate_off", "Agent OS is at Look only. In Agent OS, open Safety and choose level 1 (Run agents), then ask again.");
+    }
+    const askedByText = typeof askedBy === "string" && askedBy.trim() ? askedBy.trim() : NO_NAME_CLIENT;
+    // A new question that follows a finished task: the other helper gets it (unless one is named), with the earlier answer as notes.
+    let followed = null;
+    if (follows !== undefined && follows !== null) {
+      if (typeof follows !== "string" || !TASK_ID_PATTERN.test(follows)) return refuse("invalid_follows", "follows must be the id of an earlier task.");
+      followed = await getRecord(follows);
+      if (!followed || !FOLLOWABLE.has(followed.state) || followed.askedBy !== askedByText) {
+        return refuse("invalid_follows", "Only a finished task that this app handed over itself can be followed.");
+      }
+      if (typeof whatWasWrong !== "string" || !whatWasWrong.trim() || whatWasWrong.length > MAX_WRONG_CHARS || whatWasWrong.includes("\0")) {
+        return refuse("invalid_follows", `Say what was wrong with the earlier answer, in 1 to ${MAX_WRONG_CHARS} characters.`);
+      }
+      if (agent === undefined || agent === null) agent = otherHelper(agentOf(followed));
+    } else if (whatWasWrong !== undefined) {
+      return refuse("invalid_follows", "whatWasWrong goes together with follows.");
     }
     if (typeof agent !== "string" || !TASK_AGENTS.includes(agent)) {
       return refuse("invalid_agent", "The agent must be hermes or openclaw.");
@@ -609,6 +697,9 @@ export function createTaskManager(deps = {}) {
     if (given.length > 3) {
       return refuse("invalid_apps", "A task can name at most 3 apps.");
     }
+    if (agent === "openclaw" && access === "full" && given.length > 0) {
+      return refuse("invalid_apps", "OpenClaw can't use the screen, so it can't be given apps. Leave the apps out, or use Hermes.");
+    }
     if (!usesScreen(access) && given.length > 0) {
       return refuse("invalid_apps", "Only a computer or full task can name apps. Leave the apps out for talk and web.");
     }
@@ -629,9 +720,10 @@ export function createTaskManager(deps = {}) {
       install = { changes: offer.changes, sourceUrl: offer.sourceUrl, approx: offer.approx };
       install.lines = installLines(install);
     }
+    // One hand-on at most, and only to a helper that is installed and can do this access. A hand-on never installs anything.
+    const handOnTo = await handOnTarget(agent, access);
     // From here to the end there is no await: the count of waiting questions and the new one can never race.
     await ensureLoaded();
-    const askedByText = typeof askedBy === "string" && askedBy.trim() ? askedBy.trim() : NO_NAME_CLIENT;
     const reasonText = typeof reason === "string" ? reason : "";
     const same = [...records.values()].find(
       (record) =>
@@ -640,6 +732,7 @@ export function createTaskManager(deps = {}) {
         record.task === task &&
         record.access === access &&
         record.askedBy === askedByText &&
+        (record.follows || null) === (followed?.id || null) &&
         Boolean(record.install) === Boolean(install) &&
         (record.firstTime === true) === firstCard &&
         record.appsResolved.map((app) => app.path).join("\n") === resolved.map((app) => app.path).join("\n")
@@ -668,8 +761,15 @@ export function createTaskManager(deps = {}) {
       expiresAt: iso(createdMs + expiryMs),
       startedAt: null,
       endedAt: null,
-      warnings: [...(firstCard ? [FIRST_TIME_WARNING] : []), ...(install ? install.lines : []), ...warningsFor({ agent, access, apps: resolved })],
       ...(install ? { install } : {}),
+      ...(handOnTo ? { handOnTo } : {}),
+      ...(followed
+        ? {
+            follows: followed.id,
+            whatWasWrong: whatWasWrong.trim(),
+            notes: buildNotes({ helper: agentOf(followed), why: whatWasWrong.trim(), answer: followed.answer ?? "", activity: followed.activity || [] })
+          }
+        : {}),
       ...(firstCard ? { firstTime: true } : {}),
       activity: [],
       runId: null,
@@ -677,6 +777,7 @@ export function createTaskManager(deps = {}) {
       toolsUsed: [],
       note: ""
     };
+    record.warnings = cardWarnings(record, { firstCard });
     record.fingerprint = fingerprintOf(record);
     records.set(record.id, record);
     armExpiry(record);
@@ -753,26 +854,63 @@ export function createTaskManager(deps = {}) {
     return launch(record, detected);
   }
 
-  // The run itself: the task goes from "waiting" or "installing" to "working".
-  async function launch(record, detected) {
-    const adapter = adapters[record.agent];
-    await update(record, { state: "working", startedAt: iso(), installStartedAt: null, activity: [], note: "", ...(record.install ? { install: null } : {}) });
+  // The run itself: the task goes from "waiting" or "installing" to "working". With `handOn` it is the SECOND helper: the task
+  // is "working" already and stays so (the lock never opens between the two), and it has only the time that is left.
+  async function launch(record, detected, { handOn = null } = {}) {
+    const agent = handOn ? handOn.to : record.agent;
+    const adapter = adapters[agent];
+    const live = liveOf(record.id);
+    if (!handOn) {
+      await update(record, { state: "working", startedAt: iso(), installStartedAt: null, activity: [], note: "", ...(record.install ? { install: null } : {}) });
+    } else {
+      // The first run is over. The new one has no id yet, so a Stop in between has nothing to stop and is remembered instead.
+      await update(record, { runId: null, activity: [] });
+    }
     let runDir = null;
     let run;
+    const failHandOn = async (what) => {
+      await update(record, {
+        state: "failed",
+        endedAt: iso(),
+        unconfirmed: false,
+        note: `${handedOnSentence({ ...handOn }, false)} ${what}`
+      });
+      return { ok: true, task: toView(record) };
+    };
     try {
-      runDir = await makeRunDir(record.agent);
+      if (handOn && (live.stopCalled || live.stopRequested || live.stoppedByPerson)) {
+        // Stop came in while the first helper's end was being looked at: nothing more is started.
+        await update(record, {
+          state: "stopped",
+          endedAt: iso(),
+          unconfirmed: false,
+          note: resultNote({ state: "stopped", access: record.access, stoppedByPerson: live.stoppedByPerson })
+        });
+        return { ok: true, task: toView(record) };
+      }
+      runDir = await makeRunDir(agent);
+      const left = handOn ? timeLeftMs({ access: record.access, startedMs: Date.parse(record.startedAt), nowMs: now() }) : null;
       const plan = await adapter.buildTaskRun({
         taskId: record.id,
         task: record.task,
         access: record.access,
         apps: record.appsResolved.map((app) => ({ name: app.name, path: app.path })),
+        // The first helper's notes are the earlier answer a new question follows; the second helper's are the first one's work.
+        notes: handOn ? handOn.notes : record.notes,
+        // Only the first helper may say STUCK, and only when somebody could take over.
+        handOn: !handOn && Boolean(record.handOnTo),
+        ...(handOn ? { budgetSeconds: Math.max(1, Math.floor(left / 1000)) } : {}),
         detected,
         runDir
       });
+      // The time holds either way: the run manager's own limit is cut to what is left.
+      if (handOn && Number.isFinite(plan.timeoutMs)) plan.timeoutMs = Math.min(plan.timeoutMs, left);
+      else if (handOn) plan.timeoutMs = left;
       const planned = withTaskLine(plan, record.task);
       run = await runs().startRun({ ...planned, meta: { ...(planned.meta || {}), origin: "mcp-task" } });
     } catch (error) {
       if (runDir) await fs.rm(runDir, { recursive: true, force: true }).catch(() => {});
+      if (handOn) return failHandOn(`${helperName(handOn.to)} could not be started, so nothing more was done.`);
       const note =
         error?.code === "too_many_runs"
           ? "Agent OS already had 4 runs going, so nothing was started. Try again when one is done."
@@ -780,9 +918,12 @@ export function createTaskManager(deps = {}) {
       await update(record, { state: "failed", endedAt: iso(), note });
       return { ok: true, task: toView(record) };
     }
-    await update(record, { runId: run.id });
+    await update(record, {
+      runId: run.id,
+      ...(handOn ? { handOn: { from: handOn.from, to: handOn.to, why: handOn.why, at: handOn.at }, agentNow: handOn.to, earlierAnswer: handOn.earlierAnswer ?? null, unconfirmed: false } : {})
+    });
     follow(record, run.id);
-    if (liveOf(record.id).stopRequested) await runs().stopRun(run.id).catch(() => {});
+    if (live.stopRequested || (handOn && live.stopCalled)) await runs().stopRun(run.id).catch(() => {});
     return { ok: true, task: toView(record) };
   }
 
@@ -864,7 +1005,7 @@ export function createTaskManager(deps = {}) {
     const patch = { state: "waiting_for_yes", expiresAt: iso(createdMs + expiryMs), installStartedAt: null, activity: [], note, answeredIn: null };
     if (dropInstall) {
       Object.assign(record, { install: null, installStartedAt: null, activity: [], note });
-      patch.warnings = [...(record.firstTime ? [FIRST_TIME_WARNING] : []), ...warningsFor({ agent: record.agent, access: record.access, apps: record.appsResolved })];
+      patch.warnings = cardWarnings({ ...record, install: null });
       patch.install = null;
       patch.fingerprint = fingerprintOf({ ...record, warnings: patch.warnings });
     }
@@ -959,7 +1100,10 @@ export function createTaskManager(deps = {}) {
       }) || (() => {});
     if (usesScreen(record.access)) {
       const byThisYes = allowsOneTaskControl(record);
-      const offsAtStart = switchedOffCount();
+      // Taken once, at the first helper's start: switching app control off while the second helper starts still counts.
+      if (live.offsAtStart === null) live.offsAtStart = switchedOffCount();
+      const offsAtStart = live.offsAtStart;
+      if (live.controlTimer) clearInterval(live.controlTimer);
       live.controlTimer = setInterval(async () => {
         if (live.controlLost || record.state !== "working") return;
         let still = false;
@@ -992,7 +1136,9 @@ export function createTaskManager(deps = {}) {
       const late = record.state === "stopped" && record.unconfirmed === true;
       if (record.state !== "working" && !late) return;
       let unconfirmed = workEnded(meta, events) === "unknown";
-      if (unconfirmed && (await askHermesToEnd(record, sessionIdOf(meta, events)))) unconfirmed = false;
+      // OpenClaw has no session to ask: its work has ended when its task runner ended without a forced kill. Otherwise it is open.
+      if (agentOf(record) === "openclaw") unconfirmed = unconfirmed || openClawEndUnsure(meta, events);
+      else if (unconfirmed && (await askHermesToEnd(record, sessionIdOf(meta, events)))) unconfirmed = false;
       if (record.state === "stopped" && record.unconfirmed === true) {
         if (!unconfirmed) {
           await update(record, {
@@ -1012,7 +1158,7 @@ export function createTaskManager(deps = {}) {
         await turn;
         return;
       }
-      await update(record, { ...outcomeOf(record, live, meta, events, unconfirmed), unconfirmed });
+      await finishOrHandOn(record, live, meta, events, unconfirmed);
     })().catch(async () => {
       if (record.state === "working") {
         await update(record, {
@@ -1025,10 +1171,111 @@ export function createTaskManager(deps = {}) {
     });
   }
 
+  // ---- the end of a run: finish the task, or hand it on ------------------------------------
+
+  // Why a hand-on may NOT happen now (null: it may). Every "no" here is a rule of the brief; when unsure, the answer is no.
+  async function handOnBlocker(record, live, meta, events, unconfirmed) {
+    if (record.state !== "working") return "not working";
+    if (record.handOn || !record.handOnTo) return "no hand-on planned or already used";
+    // The person pressed Stop (task or "Hold to stop all"), or app control was switched off: a hand-on would undo that.
+    if (live.stoppedByPerson || live.stopCalled || live.stopRequested || live.controlLost) return "stopped";
+    // The time ran out, or the run was ended from outside.
+    if (["stopped", "timed_out", "interrupted"].includes(meta?.status)) return "ended from outside";
+    // Agent OS refused a step or an app: a hand-on would be a way around the refusal.
+    if (events.some((event) => event?.type === "approval" && event.allowed === false)) return "a step was refused";
+    // Two helpers at once must never happen.
+    if (unconfirmed) return "the first helper's end is not confirmed";
+    try {
+      const gate = await getGate();
+      if (!gate || gate.level < 1) return "the safety level no longer allows running";
+    } catch {
+      return "the safety level could not be read";
+    }
+    if (usesScreen(record.access) && platform !== "darwin") return "not a Mac";
+    if (timeLeftMs({ access: record.access, startedMs: Date.parse(record.startedAt), nowMs: now() }) < MIN_LEFT_MS) return "less than 2 minutes left";
+    const to = otherHelper(agentOf(record));
+    if (!to || to !== record.handOnTo) return "no such helper";
+    // Still installed, still able to do this access, still has a model. Checked again: things change in the minutes between.
+    return (await handOnTarget(agentOf(record), record.access)) === to ? null : "the other helper can't take it now";
+  }
+
+  // What the first helper had written when it stopped.
+  function answerSoFar(outcome, events) {
+    if (typeof outcome.answer === "string" && outcome.answer.trim()) return outcome.answer;
+    const said = events.filter((event) => event?.type === "text" && typeof event.text === "string").map((event) => event.text.trim()).filter(Boolean).join("\n");
+    return said.slice(0, MAX_ANSWER_CHARS);
+  }
+
+  // The second helper's end carries the words about the hand-on, so the page, the pop-up and get_task all say it.
+  function withHandOnWords(record, outcome, events) {
+    const hand = record.handOn;
+    if (!hand) return outcome;
+    if (outcome.state === "done") return { ...outcome, note: `${handedOnSentence(hand, true)} ${outcome.note}`.trim() };
+    const lastError = [...events].reverse().find((event) => event?.type === "error");
+    const second = lastError ? oneLine(lastError.text, 200).replace(/[.\s]+$/, "") : "";
+    return { ...outcome, note: `${handedOnSentence(hand, false)} ${helperName(hand.to)} could not finish it either${second ? `: ${second}` : ""}. ${outcome.note}`.trim() };
+  }
+
+  async function finishOrHandOn(record, live, meta, events, unconfirmed) {
+    const here = agentOf(record);
+    let outcome = { ...outcomeOf(record, live, meta, events, unconfirmed), unconfirmed };
+    // OpenClaw used a tool its access does not allow: the answer can't be relied on, and nothing is handed on.
+    if (here === "openclaw") {
+      const stray = strayTools(record.access, events);
+      if (stray.length) {
+        const note = `OpenClaw used a tool this task did not allow (${stray.join(", ")}), so there is no answer to rely on.`;
+        await update(record, withHandOnWords(record, { ...outcome, state: "failed", answer: null, note: `${note}${unconfirmed ? ` ${NOTES.unconfirmed}` : ""}` }, events));
+        return;
+      }
+    }
+    const first = Boolean(record.handOnTo) && !record.handOn;
+    let why = null;
+    let stuckSaid = false;
+    if (first && outcome.state === "done") {
+      const split = splitStuck(outcome.answer);
+      if (split.why) {
+        why = split.why;
+        stuckSaid = true;
+        outcome = { ...outcome, answer: split.answer || null };
+      }
+    } else if (first && outcome.state === "failed") {
+      const failure = failureMayHandOn({ agent: here, meta, events });
+      if (failure.may) why = failure.why;
+    }
+    if (why && !(await handOnBlocker(record, live, meta, events, unconfirmed))) {
+      const to = otherHelper(here);
+      const earlier = answerSoFar(outcome, events);
+      const notes = buildNotes({ helper: here, why, answer: earlier, activity: lastActivity(events, 30) });
+      const detected = await adapters[to].detect().catch(() => null);
+      if (detected?.installed) {
+        await launch(record, detected, { handOn: { from: here, to, why, at: iso(), notes, earlierAnswer: earlier ? cutAnswer(earlier) : null } });
+        return;
+      }
+    }
+    // No hand-on. A helper that said it was stuck did not do the task, even though its run ended well.
+    if (stuckSaid) {
+      outcome = { ...outcome, state: "failed", note: `${helperName(here)} said it is stuck: ${why.replace(/[.\s]+$/, "")}. ${resultNote({ state: "failed", access: record.access, toolsUsed: outcome.toolsUsed, unconfirmed })}` };
+    }
+    await update(record, withHandOnWords(record, outcome, events));
+  }
+
+  function openClawKnownGone(meta, events) {
+    if (!Number.isInteger(meta?.pid) || meta.pid <= 0) return false;
+    if (openClawEndUnsure(meta, events)) return false;
+    try {
+      return !processAlive(meta.pid);
+    } catch {
+      return false;
+    }
+  }
+
   // One more try when nobody confirmed the end (the helper program died, for example): Hermes itself is asked to stop this
   // session. True only when Hermes says that nothing runs any more.
-  async function askHermesToEnd(record, sessionId) {
-    const adapter = adapters[record.agent];
+  async function askHermesToEnd(record, sessionId, late = null) {
+    // OpenClaw has no session to ask. Late (after a restart, or "Stop again"): its end is confirmed only when the task runner is
+    // known to be gone and said nothing about a forced end. In the moment its run ended, the run's own exit says all there is.
+    if (agentOf(record) === "openclaw") return late !== null && openClawKnownGone(late.meta, late.events);
+    const adapter = adapters[agentOf(record)];
     if (!sessionId || typeof adapter?.interruptTask !== "function") return false;
     try {
       const detected = await adapter.detect();
@@ -1086,6 +1333,7 @@ export function createTaskManager(deps = {}) {
       }
     } else if (record.state === "working") {
       const live = liveOf(record.id);
+      live.stopCalled = true;
       live.stoppedByPerson = byPerson;
       if (record.runId) await runs().stopRun(record.runId).catch(() => {});
       else live.stopRequested = true;
@@ -1126,10 +1374,12 @@ export function createTaskManager(deps = {}) {
   // Same path as the late interrupt: the session is over AND no command of it is listed as running. -> { confirmed } (released),
   // { released } when no gateway answers at all (checked without starting one), or { refused: { code, message } }.
   async function askFullEnd(record) {
-    const adapter = adapters[record.agent];
+    const adapter = adapters[agentOf(record)];
     const meta = record.runId ? await runs().getRun(record.runId).catch(() => null) : null;
     const events = record.runId ? (await Promise.resolve(runs().readEvents(record.runId, 0)).catch(() => null)) || [] : [];
     const sessionId = sessionIdOf(meta, events);
+    // OpenClaw has no session: "never got the task" would be a false release. Its runner must be known to be gone.
+    if (agentOf(record) === "openclaw") return openClawKnownGone(meta, events) ? { ended: true } : { ended: false, error: "no answer" };
     if (!sessionId) return { ended: true }; // Hermes never got the task
     if (typeof adapter?.interruptTask !== "function") return { ended: false, error: "no answer" };
     try {
@@ -1146,7 +1396,7 @@ export function createTaskManager(deps = {}) {
     if (answer.ended === true) return { confirmed: true };
     if (answer.noGateway === true) return { confirmed: false };
     if (answer.error || answer.ended === undefined) {
-      return { refused: { code: "hermes_no_answer", message: "Hermes did not answer, so Agent OS can't tell. Quit Hermes, then press this again." } };
+      return { refused: { code: "hermes_no_answer", message: `${helperName(agentOf(record))} did not answer, so Agent OS can't tell. Quit ${helperName(agentOf(record))}, then press this again.` } };
     }
     return { refused: { code: "hermes_still_working", message: "Hermes says it is still working on this. Press Stop again." } };
   }
@@ -1203,7 +1453,7 @@ export function createTaskManager(deps = {}) {
   async function endLater(record) {
     const meta = await runs().getRun(record.runId).catch(() => null);
     const events = (await Promise.resolve(runs().readEvents(record.runId, 0)).catch(() => null)) || [];
-    if (!(await askHermesToEnd(record, sessionIdOf(meta, events)))) return;
+    if (!(await askHermesToEnd(record, sessionIdOf(meta, events), { meta, events }))) return;
     if (record.unconfirmed !== true) return; // confirmed by another way meanwhile
     const by = record.note?.startsWith(NOTES.personStopped) ? `${NOTES.personStopped} ` : "";
     const note =

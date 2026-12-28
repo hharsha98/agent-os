@@ -68,6 +68,7 @@ const MYSELF_CONTEXT =
 export type TaskView = {
   id: string
   state: string
+  agent?: string
   agentLabel: string
   task: string
   access: 'talk' | 'web' | 'computer' | 'full'
@@ -108,6 +109,8 @@ const ACCESS_LINE = {
 
 // "full" = web + files + commands + screen together. Its apps are optional: they are only opened first.
 const FULL_LINE = 'It may use this whole Mac: the web, your files, commands, and the screen, mouse and keyboard.'
+// OpenClaw has no screen: the line says what is true for it.
+const FULL_LINE_NO_SCREEN = "It may use this whole Mac: the web, your files and commands. It can't use the screen."
 
 // Every line of the task starts with a bar. So a task with line breaks cannot pass its own lines off as Agent OS's.
 const quoted = (task: string) => task.split('\n').map(line => `│ ${line}`)
@@ -118,7 +121,7 @@ export function questionText(view: TaskView): string {
     view.access === 'computer'
       ? `It uses your mouse and keyboard in: ${view.apps.join(', ')}.`
       : view.access === 'full'
-        ? FULL_LINE + (view.apps.length > 0 ? ` It opens first: ${view.apps.join(', ')}.` : '')
+        ? (view.agent === 'openclaw' ? FULL_LINE_NO_SCREEN : FULL_LINE) + (view.apps.length > 0 ? ` It opens first: ${view.apps.join(', ')}.` : '')
         : ACCESS_LINE[view.access]
   // Agent OS's own lines come first. A long line of the task wraps on the screen without its bar, so what stands below the
   // task's first line could be the task's own words.

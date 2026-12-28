@@ -1756,3 +1756,13 @@ test("full: apps that were named are opened first; the lists, prompt and plan ar
   assert.ok(!JSON.stringify(TOOL_GROUPS.full).match(/browser|memory|cron|messag|delegate|mcp/));
   assert.equal((await hermes.buildTaskRun({ taskId: "t", task: "x", access: "web", apps: [], detected: { path: "/h" }, runDir: "/tmp/rundir" })).timeoutMs, 600000);
 });
+
+test("taskPrompt full: a refused command is said to be a fixed rule, and quitting an app uses its own Quit command", () => {
+  const full = taskPrompt({ task: "Tidy up", access: "full", apps: [CALC] });
+  assert.ok(full.includes("If a command is refused, Agent OS refused it by a fixed rule, not the person. Say it like that, and do not try to reach the same thing another way."));
+  assert.ok(full.includes("To quit an app, use its own Quit command on the screen (Cmd+Q in that app), not a script."));
+  // only for full: the other kinds do not get these lines
+  for (const access of ["talk", "web", "computer"]) {
+    assert.ok(!taskPrompt({ task: "x", access, apps: [CALC] }).includes("refused it by a fixed rule"));
+  }
+});

@@ -146,7 +146,15 @@ A key is like a password. Claude Code and Cursor keep it readable in their setti
 - **Data leaves your computer.** The task goes to the AI model your Hermes uses. In a computer task, pictures and text of the app's window go there too, and so do the names of your other open windows.
 - **Agent OS does not check the answer itself.** It says so with every answer.
 - **Do not type passwords while Hermes controls the Mac**, and do not hand over payments, purchases or logins.
-- Hermes is the only helper that works this way today. OpenClaw is refused, because Agent OS cannot yet limit it to one app or to reading.
+- Hermes and OpenClaw can both be given a task. OpenClaw can do talk, web and full, but it has no screen, and for a full task it does not check commands for danger first; the card says so. For a computer task only Hermes works.
+
+## When a helper gets stuck: the other one goes on
+
+If the first helper could not start, crashed, ended with an error (its AI model's limit reached, not signed in), or says itself that it is stuck, the other helper can go on with the **same task**, the **same access** and **only the time that is left** (under 2 minutes left: it does not happen). This happens at most once per task, and only if the other helper is already installed and can do that access: nothing is installed for it. The question names it before your Yes ("If Hermes gets stuck, OpenClaw goes on with the same task and the same limits."), so the Yes covers it.
+
+It never happens after Stop (also "Hold to stop all"), when the time ran out, when the safety level no longer allows running, when Agent OS refused a step or an app (a hand-on would be a way around the refusal), or when it is not certain that the first helper has stopped working. The two helpers talk through notes: the first one's answer so far, why it stopped and what it did (at most 6000 characters), given as information and never as instructions. The state stays `working`; `get_task` then shows `handedOn` (`from`, `to`, `why`, `at`), `agentNow`, the last helper's `answer` and the first one's `earlierAnswer`, and the note says "Hermes got stuck: ... OpenClaw finished it."
+
+If you judge that an answer is not good, call `give_task` again with `follows` (the id of that finished task) and `whatWasWrong` (at most 500 characters). That is a **new question** with its own Yes, for the other helper unless you name one; it gets the earlier answer as notes. Only finished tasks that the same app handed over can be followed.
 
 More on the limits: [SECURITY.md](../SECURITY.md#connected-apps-mcp).
 

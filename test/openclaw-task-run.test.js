@@ -9,7 +9,8 @@ import path from "node:path";
 import test from "node:test";
 import openclaw, { taskFeaturesFromHelp } from "../server/runtime/agents/openclaw.js";
 import { GRACE_BEFORE_KILL_MS, STOP_AFTER_EXTRA_SECONDS, exitCodeAfter, parseJobLine, stopAfterMs } from "../server/runtime/agents/openclaw-task-runner.mjs";
-import { TASK_LIMIT_MINUTES, TASK_OVERRIDES, neutraliseNotes, taskEventsFromDocument, taskPrompt } from "../server/runtime/agents/openclaw-task.js";
+import { TASK_LIMIT_MINUTES, TASK_OVERRIDES, taskEventsFromDocument, taskPrompt } from "../server/runtime/agents/openclaw-task.js";
+import { neutraliseNotes, STUCK_LINE } from "../server/runtime/tasks/hand-on.js";
 
 const FEATURES = { agentExec: true, messageFile: true, cwd: true, json: true, configOverride: true, timeout: true };
 const detected = (features = FEATURES) => ({ installed: true, path: "/fake/openclaw", version: "2026.12.22", features });
@@ -435,4 +436,13 @@ test("buildTaskRun: the time left can only shorten the limit", async () => {
   };
   assert.deepEqual(await plan(300.9), [300, "300", 360000]);
   for (const other of [undefined, 0, -5, NaN, 99999]) assert.deepEqual(await plan(other), [1800, "1800", 1860000]);
+});
+
+test("the STUCK line is the last line of the prompt, and only when another helper could take over", async () => {
+  for (const access of ["talk", "web", "full"]) {
+    assert.ok(taskPrompt({ task: "x", access, handOn: true }).endsWith(`\n${STUCK_LINE}`));
+    assert.ok(!taskPrompt({ task: "x", access }).includes(STUCK_LINE));
+  }
+  const made = await openclaw.buildTaskRun({ taskId: "t1", task: "x", access: "web", handOn: true, detected: { path: "/bin/openclaw" }, runDir: "/tmp/run" });
+  assert.ok(JSON.parse(made.stdin).prompt.endsWith(STUCK_LINE));
 });

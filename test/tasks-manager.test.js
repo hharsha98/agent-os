@@ -67,19 +67,19 @@ test("ask: not installed names the other agent when it is installed", async () =
   assert.match(res.message, /OpenClaw is installed/);
 });
 
-test("ask: an agent that cannot limit its tools is refused, and OpenClaw is refused for every access", async () => {
+test("ask: an agent that cannot limit its tools is refused; OpenClaw is judged by its own taskSupport", async () => {
   const s = await makeTaskStack({ platform: "darwin" });
   // an adapter with no taskSupport at all
   let res = await s.manager.ask({ ...ASK, agent: "openclaw", access: "computer", apps: ["Notes"] });
   assert.equal(res.error, "agent_cannot_limit");
   assert.match(res.message, /^OpenClaw can't limit its tools for one task yet/);
-  // even an OpenClaw adapter that claims it can is refused: it cannot be held to the named apps
-  const claims = fakeAdapter("openclaw", "OpenClaw");
+  // OpenClaw is no longer refused for every access: its own taskSupport decides (it can't use the screen)
+  const claims = fakeAdapter("openclaw", "OpenClaw", { support: (_d, access) => (access === "computer" ? { ok: false, message: "OpenClaw can't control the screen here. Hermes can." } : { ok: true }) });
   const t = await makeTaskStack({ adapters: { hermes: s.hermes, openclaw: claims } });
-  for (const access of ["talk", "web", "computer"]) {
-    res = await t.manager.ask({ ...ASK, agent: "openclaw", access, apps: access === "computer" ? ["Notes"] : undefined });
-    assert.equal(res.error, "agent_cannot_limit", access);
-  }
+  for (const access of ["talk", "web"]) assert.equal((await t.manager.ask({ ...ASK, agent: "openclaw", access })).ok, true, access);
+  res = await t.manager.ask({ ...ASK, agent: "openclaw", access: "computer", apps: ["Notes"] });
+  assert.equal(res.error, "agent_cannot_limit");
+  assert.match(res.message, /can't control the screen/);
   assert.equal(claims.builds.length, 0);
   // Hermes itself saying "not for this access" is refused with its own sentence
   s.hermes.taskSupport = () => ({ ok: false, code: "agent_cannot_limit", message: "Hermes is too old." });

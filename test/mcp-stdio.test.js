@@ -819,6 +819,34 @@ test("a redirect from the app is never followed, and the key goes nowhere else",
   });
 });
 
+test("a 409 from the lock (a full task works) is shown as the tool's error, with 'nothing was started'; other unreadable answers stay as they are", posixSkip, async () => {
+  await withHome(async (home) => {
+    let reply409 = { ok: false, error: "computer_task_working", message: "A helper has full access to this Mac right now. Only Stop and No work until it is done." };
+    let status = 409;
+    const app = http.createServer((req, res) => {
+      req.resume();
+      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(reply409));
+    });
+    await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
+    try {
+      await writeConnection(home, goodFile({ url: `http://127.0.0.1:${app.address().port}/mcp` }));
+      await withStdio({ args: ["--home", home] }, async (program) => {
+        const locked = await program.call(1, "tools/call", { name: "give_task", arguments: {} });
+        assert.equal(locked.result.isError, true);
+        assert.equal(textOf(locked.result), "A helper has full access to this Mac right now. Only Stop and No work until it is done. Nothing was started.");
+        // a 409 of another shape, or another status with the same body, is still unreadable
+        reply409 = { ok: false, error: "something_else", message: "x" };
+        assert.match(textOf((await program.call(2, "tools/call", { name: "give_task", arguments: {} })).result), /could not read/);
+        reply409 = { ok: false, error: "computer_task_working", message: "m" };
+        status = 500;
+        assert.match(textOf((await program.call(3, "tools/call", { name: "give_task", arguments: {} })).result), /could not read/);
+      });
+    } finally {
+      await new Promise((resolve) => app.close(resolve));
+    }
+  });
+});
+
 test("the file is read again for every request: an app that restarts on another port is followed", posixSkip, async () => {
   await withHome(async (home) => {
     const first = await startApp(home);

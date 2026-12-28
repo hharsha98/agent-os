@@ -401,3 +401,43 @@ test("what the helper is told: with the questions off no line promises a questio
   // OpenClaw without the screen has no such questions: its text is the same
   assert.equal(openclawPrompt({ task: "T", access: "full", screen: false, askSteps: false }), openclawPrompt({ task: "T", access: "full", screen: false }));
 });
+
+// Safety review of 2026-12-28, FF: Hermes looks at Safari, switches to Terminal and types. Its input goes to Terminal, so Terminal is what is judged.
+test("FF: typing into a terminal after a SWITCH to it is judged for that terminal, with the questions on and off", async () => {
+  const script = {
+    onSubmit: ({ emit }) => {
+      toolStart(emit, "c1", "computer_use", { action: "capture", app: "Safari" });
+      toolDone(emit, "c1", "computer_use", seen("Safari", SAFARI_PID));
+      toolStart(emit, "c2", "computer_use", { action: "focus_app", app: "Terminal" });
+      emit("approval.request", { prompt_id: "p2", command: "computer_use: focus 'Terminal'" });
+      toolDone(emit, "c2", "computer_use", JSON.stringify({ ok: true, action: "focus_app", message: `Targeted Terminal (pid ${TERMINAL_PID}, window 5) without raising window.` }));
+      toolStart(emit, "c3", "computer_use", { action: "type", text: "ls" });
+      emit("approval.request", { prompt_id: "p3", command: "computer_use: type 'ls'" });
+      toolDone(emit, "c3", "computer_use", JSON.stringify({ error: "BLOCKED: User denied this" }), true);
+      complete(emit);
+    }
+  };
+  const rows = [{ pid: TERMINAL_PID, ppid: 1, command: "Terminal" }, { pid: 311, ppid: TERMINAL_PID, command: "-zsh" }];
+  for (const [askSteps, processes, expected] of [
+    [true, [...rows, { pid: 312, ppid: 311, command: "claude" }], "deny"],
+    [false, [...rows, { pid: 312, ppid: 311, command: "claude" }], "deny"],
+    [true, rows, "once"],
+    [false, rows, "once"]
+  ]) {
+    const r = await launch({ script, askSteps, deps: { processList: async () => processes } });
+    try {
+      let over = false;
+      let answered = false;
+      r.exited.then(() => { over = true; });
+      while (!over) {
+        // the person says Yes to Terminal itself; that Yes must not cover a terminal in which an AI works
+        if (!answered && r.asks().length) answered = r.controller.answer({ type: "answer", id: r.asks()[0].id, allow: true });
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      assert.equal(r.asks().length, askSteps ? 1 : 0);
+      assert.deepEqual(r.responses(), ["once", expected], `questions ${askSteps ? "on" : "off"}, ${processes.length} programs`);
+    } finally {
+      await r.cleanup();
+    }
+  }
+});

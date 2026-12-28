@@ -60,6 +60,9 @@ const toolStart = (emit, id, name, args = {}) => emit("tool.start", { tool_name:
 const toolDone = (emit, id, name, result, is_error = false) => emit("tool.complete", { tool_name: name, tool_call_id: id, result, is_error });
 const seen = (app, pid) => JSON.stringify({ target: { pid, window_id: 7, app, title: "t" }, windows: [] });
 
+// Question ids are random now: compared without them.
+const idless = (list) => list.map((e) => ({ ...e, id: "q1" }));
+
 const dangerous = (command = "rm -rf build") => ({
   onSubmit: ({ emit }) => {
     toolStart(emit, "c1", "terminal", { command });
@@ -74,8 +77,8 @@ test("a dangerous command: the person is asked, Yes -> once", async () => {
   try {
     assert.equal(await r.answer(true), true);
     assert.equal(await r.exited, 0);
-    assert.deepEqual(r.asks().map((a) => ({ ...a, expiresAt: typeof a.expiresAt })), [{ type: "ask", id: "q1", kind: "command", text: "rm -rf build", expiresAt: "string" }]);
-    assert.deepEqual(r.asked(), [{ type: "asked", id: "q1", allowed: true, by: "person" }]);
+    assert.deepEqual(r.asks().map((a) => ({ ...a, id: "q1", expiresAt: typeof a.expiresAt })), [{ type: "ask", id: "q1", kind: "command", text: "rm -rf build", expiresAt: "string" }]);
+    assert.deepEqual(idless(r.asked()), [{ type: "asked", id: "q1", allowed: true, by: "person" }]);
     assert.deepEqual(r.responses(), ["once"]);
     assert.equal(r.out.find((o) => o.type === "approval").allowed, true);
   } finally {
@@ -103,7 +106,7 @@ test("a dangerous command: no answer in time is No, by timeout", async () => {
   try {
     assert.equal(await r.exited, 0);
     assert.deepEqual(r.responses(), ["deny"]);
-    assert.deepEqual(r.asked(), [{ type: "asked", id: "q1", allowed: false, by: "timeout" }]);
+    assert.deepEqual(idless(r.asked()), [{ type: "asked", id: "q1", allowed: false, by: "timeout" }]);
   } finally {
     await r.cleanup();
   }
@@ -122,7 +125,7 @@ test("the whole command is shown, line breaks kept; one over 4000 characters is 
   try {
     assert.equal(await long.exited, 0);
     assert.equal(long.asks().length, 0);
-    assert.deepEqual(long.asked(), [{ type: "asked", id: "q1", allowed: false, by: "too_long" }]);
+    assert.deepEqual(idless(long.asked()), [{ type: "asked", id: "q1", allowed: false, by: "too_long" }]);
   } finally {
     await long.cleanup();
   }
@@ -134,7 +137,7 @@ test("Stop while a question is open: it settles as stopped, Hermes gets deny, th
     await waitFor(() => r.asks().length === 1);
     r.controller.requestStop();
     assert.equal(await r.exited, 130);
-    assert.deepEqual(r.asked(), [{ type: "asked", id: "q1", allowed: false, by: "stopped" }]);
+    assert.deepEqual(idless(r.asked()), [{ type: "asked", id: "q1", allowed: false, by: "stopped" }]);
     assert.deepEqual(r.responses(), ["deny"]);
     assert.ok(r.out.findIndex((o) => o.type === "asked") < r.out.findIndex((o) => o.type === "stopped"));
     assert.equal(r.gateway.callsOf("session.interrupt").length, 1);
@@ -158,8 +161,8 @@ test("another step starting while a question is open settles it as No (other_ste
   });
   try {
     await waitFor(() => r.asked().length >= 1);
-    assert.deepEqual(r.asked()[0], { type: "asked", id: "q1", allowed: false, by: "other_step" });
-    assert.equal(r.controller.answer({ type: "answer", id: "q1", allow: true }), false, "a late answer does nothing");
+    assert.deepEqual(idless(r.asked())[0], { type: "asked", id: "q1", allowed: false, by: "other_step" });
+    assert.equal(r.controller.answer({ type: "answer", id: r.asks()[0].id, allow: true }), false, "a late answer does nothing");
     await r.answer(false, 1);
     assert.equal(await r.exited, 0);
     assert.deepEqual(r.responses(), ["deny", "deny"]);
@@ -173,8 +176,8 @@ test("a question that is shown is one at a time; an unknown or second answer cha
   try {
     await waitFor(() => r.asks().length === 1);
     assert.equal(r.controller.answer({ type: "answer", id: "zzz", allow: true }), false);
-    assert.equal(r.controller.answer({ type: "answer", id: "q1", allow: true }), true);
-    assert.equal(r.controller.answer({ type: "answer", id: "q1", allow: false }), false, "a second answer");
+    assert.equal(r.controller.answer({ type: "answer", id: r.asks()[0].id, allow: true }), true);
+    assert.equal(r.controller.answer({ type: "answer", id: r.asks()[0].id, allow: false }), false, "a second answer");
     assert.equal(await r.exited, 0);
     assert.deepEqual(r.responses(), ["once"]);
   } finally {
@@ -189,7 +192,7 @@ test("the answer time follows Hermes's own limit: unreadable = 300 s -> 270 s; a
   try {
     assert.equal(await short.exited, 0);
     assert.equal(short.asks().length, 0, "35 s - 20 s is less than 20 s");
-    assert.deepEqual(short.asked(), [{ type: "asked", id: "q1", allowed: false, by: "no_time" }]);
+    assert.deepEqual(idless(short.asked()), [{ type: "asked", id: "q1", allowed: false, by: "no_time" }]);
     assert.deepEqual(short.responses(), ["deny"]);
   } finally {
     await short.cleanup();
@@ -245,7 +248,7 @@ test("a command that is still running (Hermes's list) makes a step question No a
   try {
     assert.equal(await r.exited, 0);
     assert.equal(r.asks().length, 0);
-    assert.deepEqual(r.asked(), [{ type: "asked", id: "q1", allowed: false, by: "other_step" }]);
+    assert.deepEqual(idless(r.asked()), [{ type: "asked", id: "q1", allowed: false, by: "other_step" }]);
     assert.deepEqual(r.responses(), ["deny"]);
   } finally {
     await r.cleanup();
@@ -326,7 +329,8 @@ test("System Settings: looking after one Yes, but every input is its own questio
         toolStart(emit, "c0", "computer_use", { action: "capture", app: "System Settings" });
         toolDone(emit, "c0", "computer_use", JSON.stringify({ ...JSON.parse(seen("System Settings", SETTINGS_PID)), elements: [{ index: 1, role: "AXCheckBox", label: "Screen Recording" }] }));
         for (const n of [1, 2]) {
-          toolStart(emit, `c${n}`, "computer_use", { action: "click" });
+          // the question is built from the call's own arguments (point V): they carry the element
+          toolStart(emit, `c${n}`, "computer_use", { action: "click", element: n });
           emit("approval.request", { prompt_id: `p${n}`, command: `computer_use: click element #${n}` });
           toolDone(emit, `c${n}`, "computer_use", "ok");
         }
@@ -475,7 +479,7 @@ test("the program: an answer line on its input settles the question", async () =
     assert.equal(await code, 0, "the task finished by itself after the answer");
     child.stdin.end();
     assert.deepEqual(gateway.callsOf("approval.respond").map((c) => c.params.choice), ["once"]);
-    assert.match(stdout, /"type":"asked","id":"q1","allowed":true,"by":"person"/);
+    assert.match(stdout, /"type":"asked","id":"q_[0-9a-f]{12}","allowed":true,"by":"person"/);
   } finally {
     await gateway.close();
     await removeDir(dir);

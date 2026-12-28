@@ -6,7 +6,13 @@
 // No answer in 4.5 minutes is No (Hermes itself waits 5 for its own question). A stop settles the open question as No.
 // Anything that is not a clean answer to the open question (unknown id, a second answer, a wrong shape) is ignored.
 
+import crypto from "node:crypto";
+import { markHidden } from "./visible-marks.js";
+
 export const ASK_TIMEOUT_MS = 270000;
+export const MAX_APP_TEXT_CHARS = 2000;
+// A random id per question (never a counter): a late answer meant for one question can never fit another, also not across helpers.
+export const newQuestionId = () => `q_${crypto.randomBytes(6).toString("hex")}`;
 // The whole command is shown (line breaks kept); a longer one is No at once. At most this many questions per task.
 export const MAX_COMMAND_CHARS = 4000;
 export const MAX_QUESTIONS = 10;
@@ -16,22 +22,23 @@ export const UNANSWERED_LIMIT = 2;
 // The command exactly as it is, only without characters that could hide or change what the person reads (control characters,
 // except line breaks and tabs).
 export function wholeCommand(text) {
-  return String(text ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
+  return markHidden(text);
 }
 
 // One line, no control characters, at most 300 characters (what the person reads on the page).
 export function oneLine(text, max = 300) {
-  return String(text ?? "")
-    .replace(/[\r\n\t]+/g, " ")
-    .replace(/[\u0000-\u001f\u007f]/g, "")
+  return markHidden(String(text ?? "").replace(/[\r\n\t]+/g, " "))
     .replace(/ {2,}/g, " ")
     .trim()
     .slice(0, max);
 }
 
+// An app question as one line, marks shown. Never cut: ask() refuses a longer one before it is shown.
+const appText = (text) => oneLine(text, Infinity);
+
 // `out(object)` writes an event. -> { ask({kind, text, app}) -> Promise<boolean>, answer(object) -> boolean, stop() }.
-export function createQuestionDesk({ out, timeoutMs = ASK_TIMEOUT_MS, now = Date.now } = {}) {
-  let counter = 0;
+export function createQuestionDesk({ out, timeoutMs = ASK_TIMEOUT_MS, now = Date.now, newId = newQuestionId } = {}) {
+  let counter = 0; // only counts (the limit of questions); never an id
   let unanswered = 0; // questions in a row that ran out without an answer
   let open = null; // { id, settle(allowed, by) }
   let stopped = false;
@@ -40,7 +47,7 @@ export function createQuestionDesk({ out, timeoutMs = ASK_TIMEOUT_MS, now = Date
   function show({ question, resolve }) {
     const id = question.id;
     const limit = Number.isFinite(question.timeoutMs) && question.timeoutMs > 0 ? question.timeoutMs : timeoutMs;
-    const event = { type: "ask", id, kind: question.kind === "app" ? "app" : "command", text: question.kind === "app" ? oneLine(question.text, 2000) : wholeCommand(question.text) };
+    const event = { type: "ask", id, kind: question.kind === "app" ? "app" : "command", text: question.kind === "app" ? appText(question.text) : wholeCommand(question.text) };
     if (event.kind === "app" && question.app) event.app = oneLine(question.app, 80);
     if (event.kind === "app" && question.group) event.group = question.group;
     event.expiresAt = new Date(now() + limit).toISOString();
@@ -66,7 +73,7 @@ export function createQuestionDesk({ out, timeoutMs = ASK_TIMEOUT_MS, now = Date
       return new Promise((resolve) => {
         if (stopped) return resolve(false);
         counter += 1;
-        const id = `q${counter}`;
+        const id = newId();
         // Refused at once, without a question: the person sees only "asked" with the reason.
         const refuse = (by) => {
           out({ type: "asked", id, allowed: false, by });
@@ -75,6 +82,7 @@ export function createQuestionDesk({ out, timeoutMs = ASK_TIMEOUT_MS, now = Date
         if (counter > MAX_QUESTIONS) return refuse("limit");
         if (unanswered >= UNANSWERED_LIMIT) return refuse("nobody_there");
         if (question.kind !== "app" && wholeCommand(question.text).length > MAX_COMMAND_CHARS) return refuse("too_long");
+        if (question.kind === "app" && (appText(question.text).length > MAX_APP_TEXT_CHARS || oneLine(question.app ?? "", Infinity).length > 80)) return refuse("too_long");
         const entry = { question: { ...question, id }, resolve };
         if (open) waiting.push(entry);
         else show(entry);
@@ -92,7 +100,7 @@ export function createQuestionDesk({ out, timeoutMs = ASK_TIMEOUT_MS, now = Date
     // A question that is not shown at all: No at once, with the reason ("asked" only).
     refuse(by) {
       counter += 1;
-      out({ type: "asked", id: `q${counter}`, allowed: false, by });
+      out({ type: "asked", id: newId(), allowed: false, by });
       return false;
     },
     // The open question ends as No for this reason ("other_step": another step started; "too_late": Hermes went on).

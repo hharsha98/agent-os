@@ -4,11 +4,11 @@ import { execFile } from "node:child_process";
 import path from "node:path";
 
 // ---- which window is in front --------------------------------------------------------------------------------------
-// The windows front to back (CGWindowList order), with owner process and place. Layer 0 only (normal windows).
+// The windows front to back (CGWindowList order), with owner process, place and layer. Normal windows (layer 0) and the ones above them (floating panels).
 const WINDOW_LIST = `ObjC.import("CoreGraphics");
 const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))) || [];
-JSON.stringify(list.filter((w) => w.kCGWindowLayer === 0).map((w) => { const b = w.kCGWindowBounds;
-  return { id: w.kCGWindowNumber, pid: w.kCGWindowOwnerPID, x: b.X, y: b.Y, width: b.Width, height: b.Height }; }))`;
+JSON.stringify(list.filter((w) => w.kCGWindowLayer >= 0).map((w) => { const b = w.kCGWindowBounds;
+  return { id: w.kCGWindowNumber, pid: w.kCGWindowOwnerPID, x: b.X, y: b.Y, width: b.Width, height: b.Height, layer: w.kCGWindowLayer }; }))`;
 
 // -> the windows or null when macOS did not say.
 export function defaultWindowList() {
@@ -31,16 +31,18 @@ export function windowsInFront(list, pid) {
   if (!Array.isArray(list)) return null;
   const front = new Set();
   list.forEach((window, index) => {
-    if (window?.pid !== pid) return;
+    if (window?.pid !== pid || (window.layer ?? 0) !== 0) return;
     for (const other of list.slice(0, index)) if (other?.pid !== pid && overlaps(window, other)) front.add(other.pid);
   });
   return [...front];
 }
 
 // ---- an AI (or something that can show one) inside a terminal -------------------------------------------------------
-const AI_PROGRAMS = new Set(["claude", "codex", "cursor-agent", "hermes", "openclaw"]);
-const MUX_PROGRAMS = new Set(["tmux", "screen", "ssh", "mosh", "mosh-client", "mosh-server"]);
+const AI_PROGRAMS = new Set(["claude", "codex", "cursor-agent", "hermes", "hermes_cli", "openclaw", "gemini", "aider", "opencode", "goose", "crush"]);
+const MUX_PROGRAMS = new Set(["tmux", "screen", "ssh", "mosh", "mosh-client", "mosh-server", "zellij", "container-shell"]);
 const INTERPRETERS = new Set(["node", "python", "python3", "ruby", "bash", "zsh", "sh", "deno", "bun", "npx", "env"]);
+// Options of an interpreter that take a value (node --require x script, python -m module): the word after one is not the script.
+const VALUE_FLAGS = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "-e", "--eval", "-p", "--print", "-c", "--max-old-space-size", "--stack-size", "--inspect-port", "-W", "-X"]);
 
 const baseName = (word) => path.basename(String(word || "")).replace(/^-/, "").replace(/:$/, "").toLowerCase().replace(/\.(js|mjs|cjs|py|sh)$/, "");
 
@@ -50,9 +52,18 @@ export function programNames(command) {
   if (!words.length) return [];
   const names = [baseName(words[0])];
   if (INTERPRETERS.has(names[0])) {
-    const script = words.slice(1).find((word) => !word.startsWith("-"));
-    if (script) names.push(baseName(script));
+    // `python3 -m hermes_cli.main`: the module is the program. Otherwise the first word that is no option and no option's value.
+    const m = words.indexOf("-m");
+    if (m > 0 && words[m + 1]) names.push(baseName(words[m + 1].split(".")[0]));
+    for (let i = 1; i < words.length; i += 1) {
+      if (VALUE_FLAGS.has(words[i])) { i += 1; continue; }
+      if (words[i].startsWith("-")) continue;
+      names.push(baseName(words[i]));
+      break;
+    }
   }
+  // A container or cluster shell: `docker exec`, `docker run -it`, `kubectl exec` show whatever runs in there.
+  if ((names[0] === "docker" && (words[1] === "exec" || (words[1] === "run" && words.slice(2).some((w) => /^-\w*[it]/.test(w) && !w.startsWith("--"))))) || (names[0] === "kubectl" && words[1] === "exec")) names.push("container-shell");
   return names;
 }
 
@@ -84,6 +95,10 @@ export function findAiInside(rows, appPid, ownPids = []) {
   }
   const seen = new Set([appPid]);
   const queue = [appPid];
+  // iTerm2 runs its shells under its own server program, which may not be below the app: what is below it counts as below iTerm2.
+  if (/iterm/i.test(String(rows.find((row) => row.pid === appPid)?.command ?? "").split(" ")[0].split("/").pop())) {
+    for (const row of rows) if (/(^|\/)iTermServer(-[\d.]+)?(\s|$)/.test(String(row.command)) && !own.has(row.pid) && !seen.has(row.pid)) { seen.add(row.pid); queue.push(row.pid); }
+  }
   while (queue.length) {
     const parent = queue.shift();
     for (const row of children.get(parent) || []) {

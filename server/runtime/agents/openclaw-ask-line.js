@@ -1,23 +1,49 @@
-// The one line the OpenClaw runner writes on stderr for a question to the person (and its answer): `AGENT_OS_EVENT <json>`.
-// A tiny file with no imports besides this, so the runner (which writes it) and the parser in openclaw-task.js (which reads it)
-// agree. Only the types ask, asked and system (terminalUsed) are read; everything else in the JSON is ignored.
-export const ASK_EVENT_PREFIX = "AGENT_OS_EVENT ";
-export const ASKED_BY = ["person", "timeout", "stopped", "too_late", "nobody_there", "other_step", "too_long", "limit", "no_time"];
+// The one line the OpenClaw runner writes on stderr for Agent OS (a question, its answer, a note, what it found still running):
+// `AGENT_OS_EVENT <word> <json>`. <word> is 32 random hex characters made per run by buildTaskRun and given to the runner ONLY in the job line
+// on its stdin. OpenClaw never sees it, so nothing OpenClaw prints can pass as one of these lines. A tiny file with no imports besides the
+// leftover sentences, so the runner (which writes it) and the parser in openclaw-task.js (which reads it) agree.
+import { LEFTOVER_ENDED_LINE, LEFTOVER_STUCK_LINE, LEFTOVER_UNCHECKED_LINE } from "./openclaw-leftover-lines.js";
 
-export function askEventLine(event) {
-  return `${ASK_EVENT_PREFIX}${JSON.stringify(event)}`;
+export const ASK_EVENT_NAME = "AGENT_OS_EVENT";
+export const ASK_EVENT_PREFIX = `${ASK_EVENT_NAME} `;
+export const ASKED_BY = ["person", "timeout", "stopped", "too_late", "nobody_there", "other_step", "too_long", "limit", "no_time", "no_look"];
+export const isEventWord = (word) => typeof word === "string" && /^[0-9a-f]{32}$/.test(word);
+
+export function askEventLine(event, word) {
+  if (!isEventWord(word)) throw new Error("An event line needs the run's word.");
+  return `${ASK_EVENT_PREFIX}${word} ${JSON.stringify(event)}`;
+}
+
+// How a line of the runner's stderr reads, for a run with this word:
+//   { kind: "event", event }  our own line, read (only these are ever events)
+//   { kind: "dropped" }       the word is in the line but it can't be read (bad JSON, unknown type, glued to other text, cut off):
+//                             never stored, and counts as "could not check"
+//   { kind: "plain", text }   everything else, OpenClaw's own text. A line that starts with AGENT_OS_EVENT without the word is plain text
+//                             without that prefix.
+export function readEventLine(line, word) {
+  const text = String(line ?? "");
+  if (isEventWord(word) && text.includes(word)) {
+    const head = `${ASK_EVENT_PREFIX}${word} `;
+    if (text.startsWith(head)) {
+      let evt = null;
+      try {
+        evt = JSON.parse(text.slice(head.length));
+      } catch {
+        evt = null;
+      }
+      const event = askEventFromObject(evt);
+      if (event) return { kind: "event", event };
+    }
+    return { kind: "dropped" };
+  }
+  if (text.startsWith(ASK_EVENT_NAME)) return { kind: "plain", text: text.slice(ASK_EVENT_NAME.length).replace(/^ /, "") };
+  return { kind: "plain", text };
 }
 
 // -> an event or null.
-export function askEventFromLine(line) {
-  if (!String(line).startsWith(ASK_EVENT_PREFIX)) return null;
-  let evt;
-  try {
-    evt = JSON.parse(String(line).slice(ASK_EVENT_PREFIX.length));
-  } catch {
-    return null;
-  }
-  return askEventFromObject(evt);
+export function askEventFromLine(line, word) {
+  const read = readEventLine(line, word);
+  return read.kind === "event" ? read.event : null;
 }
 
 // The same check for an event that is already an object (Hermes's runner writes it on stdout as JSON).
@@ -37,10 +63,34 @@ export function askEventFromObject(evt) {
     if (!id || typeof evt.allowed !== "boolean" || !ASKED_BY.includes(evt.by)) return null;
     return { type: "asked", id, allowed: evt.allowed, by: evt.by };
   }
-  if (evt.type === "system" && typeof evt.data?.terminalUsed === "string") {
-    const data = { terminalUsed: evt.data.terminalUsed.slice(0, 80) };
-    if (typeof evt.data.program === "string") data.program = evt.data.program.slice(0, 60);
-    return { type: "system", text: `The helper used ${data.terminalUsed}.`, data };
+  if (evt.type === "system" && evt.data && typeof evt.data === "object") return systemEvent(evt.data);
+  return null;
+}
+
+// What the runner found still running, or ended, or could not check; and a terminal the helper used. Field by field, nothing else passes.
+function systemEvent(data) {
+  const cut = (value, max) => String(value).replace(/\s+/g, " ").trim().slice(0, max);
+  if (typeof data.terminalUsed === "string") {
+    const out = { terminalUsed: data.terminalUsed.slice(0, 80) };
+    if (typeof data.program === "string") out.program = data.program.slice(0, 60);
+    return { type: "system", text: `The helper used ${out.terminalUsed}.`, data: out };
+  }
+  if (data.leftoverUnchecked === true) return { type: "system", text: LEFTOVER_UNCHECKED_LINE, data: { leftoverUnchecked: true } };
+  if (typeof data.leftover === "string" && data.leftover.trim()) {
+    const command = cut(data.leftover, 60);
+    const exact = Number.isInteger(data.pid) && data.pid > 1 && typeof data.start === "string" && data.start.length > 0 && data.start.length <= 40;
+    return {
+      type: "system",
+      text: `${LEFTOVER_STUCK_LINE}${command}`,
+      data: { leftover: command, ...(exact ? { pid: data.pid, start: data.start } : {}), ...(exact && data.wrapper === true ? { wrapper: true } : {}) }
+    };
+  }
+  if (typeof data.endedProgram === "string" && data.endedProgram.trim()) {
+    const command = cut(data.endedProgram, 60);
+    return { type: "system", text: `${LEFTOVER_ENDED_LINE}${command}`, data: { endedProgram: command } };
+  }
+  if (Number.isInteger(data.moreCouldNotEnd) && data.moreCouldNotEnd > 0 && data.moreCouldNotEnd < 1000000) {
+    return { type: "system", text: `${data.moreCouldNotEnd} more programs could not be ended.`, data: { moreCouldNotEnd: data.moreCouldNotEnd } };
   }
   return null;
 }

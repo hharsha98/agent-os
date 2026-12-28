@@ -33,11 +33,16 @@ const REFUSED_EXACT = new Set(
     "Keychain Access", "Passwords", "Bitwarden", "Dashlane", "LastPass",
     // Apps that hold a terminal or run commands for an AI: a helper in one of them could run anything.
     "Visual Studio Code", "Visual Studio Code - Insiders", "VSCodium", "Windsurf", "Zed", "Xcode", "ChatGPT", "Tabby", "Rio",
-    "Termius", "Activity Monitor", "Grok Bot", "Grok Build"
+    "Termius", "Activity Monitor", "Grok Bot", "Grok Build",
+    // Editors with a terminal, and more password apps (the same names as the full task's terminal group and "never" list below).
+    "Antigravity", "Nova", "TextMate", "Eclipse", "Fleet", "Rider", "Enpass", "NordPass", "Proton Pass", "Strongbox", "RoboForm", "Keeper Password Manager"
   ].map(squeeze)
 );
 // "Claude", "Cursor", "Codex" and the rest also with a suffix ("Cursor Nightly", "Xcode-beta"). Not "ChatGPT": its browser, "ChatGPT Atlas", is allowed.
-const REFUSED_PREFIX = ["1password", "keepass", "agentos", "claude", "cursor", "codex", "hermes", "openclaw", "xcode"];
+const REFUSED_PREFIX = [
+  "1password", "keepass", "agentos", "claude", "cursor", "codex", "hermes", "openclaw", "xcode",
+  "intellijidea", "pycharm", "webstorm", "goland", "clion", "rubymine", "phpstorm", "datagrip", "androidstudio", "sublimetext", "eclipse", "windsurf", "antigravity"
+];
 
 // True when a helper must never control this app, even when the person is asked. Checked on the name given AND on
 // the real name found on disk, so another spelling or a trailing ".app" cannot get past it.
@@ -58,17 +63,19 @@ export function resolvedAppRefused(app) {
 //   ask:   System Settings, AI apps with their own permission questions, terminals and the editors that hold one (the person is
 //          asked once per task and app; System Settings asks again for every call that changes something)
 //   free:  everything else
-const FULL_NEVER_EXACT = new Set(["Keychain Access", "Passwords"].map(squeeze));
-const FULL_NEVER_PREFIX = ["1password", "keepass", "bitwarden", "dashlane", "lastpass", "agentos"];
+const FULL_NEVER_EXACT = new Set(["Keychain Access", "Passwords", "Enpass", "NordPass", "Proton Pass", "Strongbox", "RoboForm", "Keeper Password Manager"].map(squeeze));
+const FULL_NEVER_PREFIX = ["1password", "keepass", "bitwarden", "dashlane", "lastpass", "agentos", "enpass", "nordpass", "protonpass", "strongbox", "roboform", "keeperpassword"];
 const FULL_ASK_EXACT = new Set(["System Settings", "System Preferences", "ChatGPT"].map(squeeze)); // not "ChatGPT Atlas": that one is a browser
-const FULL_ASK_PREFIX = ["claude", "codex", "cursor", "windsurf", "hermes", "openclaw", "grok"];
+const FULL_ASK_PREFIX = ["claude", "codex", "hermes", "openclaw", "grok"]; // Cursor and Windsurf are editors with a terminal: the terminal group
 // Terminals and the editors that hold one: a helper typing there can run anything, and an AI may be working in the window.
 // "ask" like the rest, but the question says kind "app", group "terminal" (fullAppGroup).
 const FULL_TERMINAL_EXACT = new Set(
   ["Terminal", "iTerm", "iTerm2", "Warp", "Ghostty", "kitty", "Alacritty", "WezTerm", "Hyper", "Tabby", "Rio", "Termius",
-    "Visual Studio Code", "Visual Studio Code - Insiders", "VSCodium", "Zed", "Xcode", "Script Editor", "Automator", "Shortcuts"].map(squeeze)
+    "Visual Studio Code", "Visual Studio Code - Insiders", "VSCodium", "Zed", "Xcode", "Script Editor", "Automator", "Shortcuts",
+    "Cursor", "Windsurf", "Antigravity", "Nova", "TextMate", "Eclipse", "Fleet", "Rider"].map(squeeze)
 );
-const FULL_TERMINAL_PREFIX = ["xcode"]; // "Xcode-beta"
+// "Xcode-beta", "Cursor Nightly", "IntelliJ IDEA CE", "PyCharm CE", "Android Studio Preview", "Sublime Text 4", "Eclipse IDE"
+const FULL_TERMINAL_PREFIX = ["xcode", "cursor", "windsurf", "antigravity", "intellijidea", "pycharm", "webstorm", "goland", "clion", "rubymine", "phpstorm", "datagrip", "androidstudio", "sublimetext", "eclipse"];
 
 // -> "free" | "ask" | "never". Spelling does not matter (case, spaces, dots, dashes, ".app").
 export function fullAppRule(name) {

@@ -34,7 +34,7 @@ const WAIT_POLL_MS = 500;
 // What a plan may put on its run's metadata (plan.meta): which brain paid for
 // it, the task it was given, which run it continues, and (only the exact words "mcp" or "mcp-task") that a connected
 // app started it. Nothing else is copied.
-const PLAN_META_KEYS = ["brain", "task", "continuedFrom", "origin"];
+const PLAN_META_KEYS = ["brain", "task", "continuedFrom", "origin", "structuredEvents"];
 // The only origins a plan may record: a run started by a connected app (server/runtime/mcp/server.js), and a task a
 // connected app handed over that the person said Yes to (server/runtime/tasks/manager.js).
 const ALLOWED_ORIGINS = new Set(["mcp", "mcp-task"]);
@@ -186,7 +186,7 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
     return enqueue(state, async () => {
       // The lines that matter are kept even when the log is full (a question to the person and how it ended, the answer, an
       // error, a note that a terminal was used): losing them would hide what happened. They have a small reserve of their own.
-      const keep = KEEP_EVENT_TYPES.has(partial?.type) || Boolean(partial?.data?.terminalUsed || partial?.data?.leftover || partial?.data?.leftoverUnchecked);
+      const keep = KEEP_EVENT_TYPES.has(partial?.type) || Boolean(partial?.data?.terminalUsed || partial?.data?.leftover || partial?.data?.leftoverUnchecked || partial?.data?.endedProgram || partial?.data?.moreCouldNotEnd);
       if (state.truncated && !keep) return null;
       const event = { seq: state.nextSeq, t: new Date().toISOString(), ...partial };
       state.nextSeq += 1;

@@ -56,7 +56,7 @@ test("an ask event of a full task's run sets stepQuestion: one line, at most 300
   assert.equal(q.id, "q1");
   assert.equal(q.kind, "command");
   assert.equal(q.app, null);
-  assert.ok(q.text.length <= 4000 && !/[\t\u202e]/.test(q.text) && q.text.startsWith("rm  -rf\n ~/old"));
+  assert.ok(q.text.length <= 4000 && !/[\u202e]/.test(q.text) && q.text.startsWith("rm  -rf\n\t~/old⟨U+202E⟩"), "hidden characters are shown as marks, not turned into spaces");
   assert.equal(Date.parse(q.askedAt), at);
   assert.equal(Date.parse(q.expiresAt), at + 270_000);
 });
@@ -483,4 +483,13 @@ test("every program that could not be ended is remembered (up to 20 and 'and N m
   assert.equal(second.refused, undefined, "none of the listed ones runs: opens (the 'and 3 more' can't be looked at, and the note says so)");
   assert.equal(second.holdsLock, false);
   assert.match(stored.note, /3 more/);
+});
+
+test("Q: an app question text over the limit is not shown and is answered No at once (never cut)", async () => {
+  const s = await makeTaskStack();
+  const w = await working(s);
+  s.runManager.emit(w.runId, { type: "ask", id: "q_aaaaaaaaaaaa", kind: "app", app: "System Settings", group: "settings", text: "\u200b".repeat(600) });
+  await until(() => s.runManager.sent.length > 0);
+  assert.deepEqual(s.runManager.sent.at(-1), [w.runId, { type: "answer", id: "q_aaaaaaaaaaaa", allow: false }]);
+  assert.equal(await question(s, w.id), null);
 });

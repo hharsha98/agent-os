@@ -68,35 +68,86 @@ test("isShell: shells are shells, others are not", () => {
   for (const c of ["node x.js", "/usr/bin/ssh", "sleep 5", "python3 shell.py"]) assert.equal(isShell(c), false, c);
 });
 
-test("children watch: a command already running when the question opens is No; the gate, its driver and OpenClaw's own helper are not commands", () => {
-  const watch = createChildrenWatch({ rootPid: 100 });
+const HELPERS = ["node /x/openclaw-worker.js"]; // an exact start-up helper of OpenClaw, as a test says it
+const started = (extra = {}) => {
+  const watch = createChildrenWatch({ rootPid: 100, ownHelpers: HELPERS, ...extra });
+  watch.baseline([ROOT, GATE, DRIVER, HELPER], { pid: 200 });
+  return watch;
+};
+
+test("children watch: what ran at the gate's FIRST hello is OpenClaw's own; a command that is new when a question opens is No", () => {
+  const watch = started();
   const quiet = [ROOT, GATE, DRIVER, HELPER];
   assert.deepEqual(watch.open(quiet, { pid: 200, start: S }), { ok: true });
-  const running = [...quiet, row(400, 100, "/bin/zsh -c npm start"), row(401, 400, "node server.js")];
-  const again = createChildrenWatch({ rootPid: 100 });
-  assert.equal(again.open(running, { pid: 200, start: S }).ok, false, "a shell under OpenClaw is a command");
-  const below = createChildrenWatch({ rootPid: 100 });
-  assert.equal(below.open([...quiet, row(402, 300, "/bin/bash -c x")], { pid: 200, start: S }).ok, false, "a shell under the helper too");
+  // `zsh -c "sleep 4"` shows up as `sleep 4`: no shell is needed above it any more
+  const running = createChildrenWatch({ rootPid: 100, ownHelpers: HELPERS });
+  running.baseline(quiet, { pid: 200 });
+  assert.equal(running.open([...quiet, row(400, 100, "sleep 4")], { pid: 200, start: S }).ok, false, "a bare command under OpenClaw");
+  const nested = createChildrenWatch({ rootPid: 100, ownHelpers: HELPERS });
+  nested.baseline(quiet, { pid: 200 });
+  assert.equal(nested.open([...quiet, row(402, 300, "python3 job.py")], { pid: 200, start: S }).ok, false, "14: a child of a baseline process that is not in the baseline is a command");
 });
 
-test("children watch: a new child after opening is No; the same ones stay fine; an unreadable look is No", () => {
-  const watch = createChildrenWatch({ rootPid: 100 });
+test("children watch: a new child after opening is No; the same ones stay fine; an unreadable look is No; no baseline is No", () => {
+  const watch = started();
   const quiet = [ROOT, GATE, DRIVER, HELPER];
   watch.open(quiet, { pid: 200, start: S });
   assert.equal(watch.check(quiet).ok, true);
   assert.equal(watch.check([...quiet, row(500, 100, "sleep 1")]).ok, false);
   assert.equal(watch.check(null).ok, false);
-  assert.equal(createChildrenWatch({ rootPid: 100 }).open(null, { pid: 200, start: S }).ok, false);
+  assert.equal(started().open(null, { pid: 200, start: S }).ok, false);
+  assert.equal(createChildrenWatch({ rootPid: 100 }).open(quiet, { pid: 200, start: S }).ok, false, "no first hello yet");
+});
+
+test("13: a process below OpenClaw before the first hello that is neither the gate nor an exact known helper makes every question No", () => {
+  const strange = createChildrenWatch({ rootPid: 100, ownHelpers: HELPERS });
+  strange.baseline([ROOT, GATE, DRIVER, HELPER, row(310, 100, "sleep 99")], { pid: 200 });
+  assert.equal(strange.open([ROOT, GATE, DRIVER, HELPER, row(310, 100, "sleep 99")], { pid: 200, start: S }).ok, false);
+  // a loose name match is not enough: same program, other arguments
+  const loose = createChildrenWatch({ rootPid: 100, ownHelpers: HELPERS });
+  loose.baseline([ROOT, GATE, row(300, 100, "node /x/openclaw-worker.js --evil")], { pid: 200 });
+  assert.equal(loose.open([ROOT, GATE, row(300, 100, "node /x/openclaw-worker.js --evil")], { pid: 200, start: S }).ok, false);
+  // with no known helpers at all the same rows are not explained either
+  const none = createChildrenWatch({ rootPid: 100 });
+  none.baseline([ROOT, GATE, HELPER], { pid: 200 });
+  assert.equal(none.open([ROOT, GATE, HELPER], { pid: 200, start: S }).ok, false);
+  // what started the gate (its parents below OpenClaw) is explained by being its parent
+  const host = createChildrenWatch({ rootPid: 100 });
+  const rows = [ROOT, row(150, 100, "node /x/mcp-host.js"), row(200, 150, "node /app/openclaw-screen-gate.mjs /drv"), DRIVER];
+  host.baseline(rows, { pid: 200 });
+  assert.equal(host.open(rows, { pid: 200, start: S }).ok, true);
+  // an unreadable first look is no baseline
+  const bad = createChildrenWatch({ rootPid: 100 });
+  bad.baseline(null, { pid: 200 });
+  assert.equal(bad.open([ROOT, GATE], { pid: 200, start: S }).ok, false);
+});
+
+test("13: the baseline comes only from the FIRST hello; a second one (a restarted gate) never makes a new one", () => {
+  const watch = started();
+  const quiet = [ROOT, GATE, DRIVER, HELPER];
+  watch.baseline([...quiet, row(777, 100, "sleep 5")], { pid: 200 }); // a second hello with a command running
+  assert.equal(watch.open([...quiet, row(777, 100, "sleep 5")], { pid: 200, start: S }).ok, false, "the sleep is still a command");
 });
 
 test("children watch: excluded by exact pid AND start time, never by name: another program with the gate's pid but another start is a child", () => {
-  const watch = createChildrenWatch({ rootPid: 100 });
-  watch.open([ROOT, GATE, DRIVER], { pid: 200, start: S });
-  assert.equal(watch.check([ROOT, row(200, 100, "node /app/openclaw-screen-gate.mjs", "Mon Dec 28 12:00:00 2026")]).ok, false);
-  // a program that merely carries the gate's name is not excluded
-  const named = createChildrenWatch({ rootPid: 100 });
-  named.open([ROOT, GATE], { pid: 200, start: S });
-  assert.equal(named.check([ROOT, GATE, row(600, 100, "node /app/openclaw-screen-gate.mjs fake")]).ok, false);
+  const watch = started();
+  watch.open([ROOT, GATE, DRIVER, HELPER], { pid: 200, start: S });
+  assert.equal(watch.check([ROOT, row(200, 100, "node /app/openclaw-screen-gate.mjs", "Mon Dec 28 12:00:00 2026"), HELPER]).ok, false);
+  const named = started();
+  named.open([ROOT, GATE, HELPER], { pid: 200, start: S });
+  assert.equal(named.check([ROOT, GATE, HELPER, row(600, 100, "node /app/openclaw-screen-gate.mjs fake")]).ok, false);
+  // what the gate's driver starts later is below the gate and fine
+  assert.equal(named.check([ROOT, GATE, HELPER, row(601, 200, "driver helper")]).ok, true);
+});
+
+test("terminal watch: programs below an iTermServer process count as below iTerm2, wherever its program lies", () => {
+  const server = row(90, 1, "/Users/h/Library/Application Support/iTerm2/iTermServer-3.5.0 /tmp/sock");
+  const iterm = row(91, 1, "/Applications/iTerm.app/Contents/MacOS/iTerm2");
+  const watch = createTerminalWatch();
+  watch.look([iterm, server]);
+  const rows = [iterm, server, row(92, 90, "-zsh"), row(93, 92, "npm run dev")];
+  watch.look(rows);
+  assert.deepEqual(watch.finish(rows).map((f) => f.app), ["iTerm2"]);
 });
 
 // ---- the program of a Hermes task that runs with its own settings (python3 -m agent.managed_worker) ---------------------------

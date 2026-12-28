@@ -14,6 +14,7 @@ import { fullHasScreen, fullScreenOverride, taskPrompt, TASK_OVERRIDES } from ".
 import hermes from "../server/runtime/agents/hermes.js";
 import { askEventFromLine, askEventLine } from "../server/runtime/agents/openclaw-ask-line.js";
 
+const WORD = "0123456789abcdef0123456789abcdef";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const FEATURES = { agentExec: true, messageFile: true, cwd: true, json: true, configOverride: true, timeout: true };
 const detected = { installed: true, path: "/fake/openclaw", version: "2026.12.22", features: FEATURES };
@@ -100,24 +101,27 @@ test("the prompt: the screen rules for full with the screen, the new sentence in
 
 test("the plan's parseLine reads AGENT_OS_EVENT lines on stderr (ask, asked, terminalUsed) and ignores everything else in them", async () => {
   const plan = await openclaw.buildTaskRun({ taskId: "t", task: "x", access: "full", detected, runDir: "/r", screenDriver: null });
+  const word = JSON.parse(plan.stdin).eventWord;
   const ask = { type: "ask", id: "q1", kind: "app", text: "Use Claude?", app: "Claude", group: "other", expiresAt: "2026-12-28T10:00:00.000Z", evil: "<script>" };
-  assert.deepEqual(plan.parseLine(askEventLine(ask), "stderr"), [{ type: "ask", id: "q1", kind: "app", text: "Use Claude?", app: "Claude", group: "other", expiresAt: "2026-12-28T10:00:00.000Z" }]);
-  assert.deepEqual(plan.parseLine(askEventLine({ type: "asked", id: "q1", allowed: false, by: "other_step", extra: 1 }), "stderr"), [{ type: "asked", id: "q1", allowed: false, by: "other_step" }]);
-  const used = plan.parseLine(askEventLine({ type: "system", data: { terminalUsed: "Terminal", program: "npm run dev" } }), "stderr");
+  assert.deepEqual(plan.parseLine(askEventLine(ask, word), "stderr"), [{ type: "ask", id: "q1", kind: "app", text: "Use Claude?", app: "Claude", group: "other", expiresAt: "2026-12-28T10:00:00.000Z" }]);
+  assert.deepEqual(plan.parseLine(askEventLine({ type: "asked", id: "q1", allowed: false, by: "other_step", extra: 1 }, word), "stderr"), [{ type: "asked", id: "q1", allowed: false, by: "other_step" }]);
+  const used = plan.parseLine(askEventLine({ type: "system", data: { terminalUsed: "Terminal", program: "npm run dev" } }, word), "stderr");
   assert.deepEqual(used[0].data, { terminalUsed: "Terminal", program: "npm run dev" });
   // anything else in such a line is dropped, and it is never shown as a plain line
   for (const evil of [{ type: "result", text: "hi", data: { outcome: "completed" } }, { type: "error", text: "x" }, { type: "ask", id: "q1", kind: "weird", text: "x" }, { type: "asked", id: "q1", allowed: "yes", by: "person" }, { type: "ask", id: "bad id!", kind: "app", text: "x" }]) {
-    assert.equal(plan.parseLine(askEventLine(evil), "stderr"), false, JSON.stringify(evil));
+    const got = plan.parseLine(askEventLine(evil, word), "stderr");
+    assert.ok(got === false || (got.length === 1 && got[0].data?.leftoverUnchecked === true && !JSON.stringify(got).includes(word)), JSON.stringify(evil));
   }
-  assert.equal(plan.parseLine("AGENT_OS_EVENT {not json", "stderr"), false);
-  // the same text on stdout is OpenClaw's own document: collected, not read as an event
-  assert.equal(plan.parseLine(askEventLine(ask), "stdout"), false);
+  // no word: OpenClaw's own text, shown without the prefix
+  assert.deepEqual(plan.parseLine("AGENT_OS_EVENT {not json", "stderr"), [{ type: "line", text: "{not json" }]);
+  // the same text on stdout is never an event
+  assert.notEqual(plan.parseLine(askEventLine(ask, word), "stdout")?.[0]?.type, "ask");
   assert.equal(plan.parseLine("some other stderr text", "stderr"), null);
-  assert.equal(askEventFromLine("no prefix"), null);
+  assert.equal(askEventFromLine("no prefix", word), null);
 });
 
 test("parseJobLine: a gate is checked (absolute folder, the socket inside it, a token, a short path)", () => {
-  const base = { openclawPath: "/o", args: [], prompt: "p", cwd: "/c", budgetSeconds: 10 };
+  const base = { eventWord: "0123456789abcdef0123456789abcdef", openclawPath: "/o", args: [], prompt: "p", cwd: "/c", budgetSeconds: 10 };
   const good = { dir: "/tmp/aosg-1", socket: "/tmp/aosg-1/g.sock", token: "a".repeat(32) };
   assert.deepEqual(parseJobLine(JSON.stringify({ ...base, gate: good })).job.gate, good);
   assert.equal(parseJobLine(JSON.stringify(base)).job.gate, undefined);
@@ -128,8 +132,8 @@ test("parseJobLine: a gate is checked (absolute folder, the socket inside it, a 
 
 test("writeEventLine always starts a new line, even when OpenClaw's last text had no line break", () => {
   const written = [];
-  writeEventLine({ type: "asked", id: "q1", allowed: true, by: "person" }, (t) => written.push(t));
-  assert.ok(written[0].startsWith("AGENT_OS_EVENT "), "after a line break: no extra break");
+  writeEventLine({ type: "asked", id: "q1", allowed: true, by: "person" }, (t) => written.push(t), WORD);
+  assert.ok(written[0].startsWith(`AGENT_OS_EVENT ${WORD} `), "after a line break: no extra break");
   // simulate OpenClaw text without a newline through the runner's own relay is covered by the program test below
 });
 
@@ -220,7 +224,7 @@ test("the program: a question from a fake gate client reaches stderr as an event
   await chmod(fake, 0o755);
   const gate = { dir: path.join(os.tmpdir(), `aosg-p${process.pid}${Math.random().toString(36).slice(2, 6)}`), token: "K".repeat(32) };
   gate.socket = path.join(gate.dir, "g.sock");
-  const job = { openclawPath: fake, args: [], prompt: "P", cwd: work, budgetSeconds: 30, gate };
+  const job = { eventWord: "0123456789abcdef0123456789abcdef", openclawPath: fake, args: [], prompt: "P", cwd: work, budgetSeconds: 30, gate };
   const child = spawn(process.execPath, [RUNNER], { stdio: ["pipe", "pipe", "pipe"], env: { PATH: process.env.PATH } });
   let stderr = "";
   child.stderr.on("data", (c) => (stderr += c));
@@ -231,9 +235,9 @@ test("the program: a question from a fake gate client reaches stderr as an event
     const answerP = talk(gate.socket, [{ token: gate.token, kind: "app", app: "Claude", group: "other", text: "Use Claude?" }]);
     for (let i = 0; i < 100 && !stderr.includes('"type":"ask"'); i += 1) await sleep(30);
     const line = stderr.split("\n").find((l) => l.includes('"type":"ask"'));
-    assert.ok(line.startsWith("AGENT_OS_EVENT "), "starts on a new line after text with no line break");
-    assert.ok(stderr.includes("partial text without newline\nAGENT_OS_EVENT"));
-    const ask = askEventFromLine(line);
+    assert.ok(line.startsWith(`AGENT_OS_EVENT ${WORD} `), "starts on a new line after text with no line break");
+    assert.ok(stderr.includes(`partial text without newline\nAGENT_OS_EVENT ${WORD}`));
+    const ask = askEventFromLine(line, WORD);
     child.stdin.write("garbage\n");
     child.stdin.write(`${JSON.stringify({ type: "answer", id: ask.id, allow: true })}\n`);
     assert.deepEqual(JSON.parse(await answerP), { allow: true });
@@ -254,7 +258,10 @@ const BASE = [prow(100, 1, "openclaw agent exec"), prow(200, 100, "node /app/ope
 async function watchedChannel(initial, extra = {}) {
   let rows = initial;
   const list = async () => (typeof rows === "function" ? rows() : rows);
-  const made = await channel({ rootPid: 100, list, everyMs: 20, ...extra });
+  const { hello = true, ...rest } = extra;
+  const made = await channel({ rootPid: 100, list, everyMs: 20, ownHelpers: ["node /x/worker.js"], ...rest });
+  // The gate says hello when it starts, before OpenClaw's first step: that look is the baseline.
+  if (hello) await talk(made.gate.socket, [{ token: made.gate.token, kind: "hello", pid: 200 }]);
   return { ...made, setRows: (next) => { rows = next; } };
 }
 const askFromGate = (gate) => talk(gate.socket, [{ token: gate.token, kind: "app", app: "Claude", group: "other", text: "t", pid: 200 }]);
@@ -295,12 +302,43 @@ test("6: a command that is already running when the question opens makes it No (
   } finally {
     running.opened.close();
   }
-  const failed = await watchedChannel(null);
+  const failed = await watchedChannel(BASE);
+  failed.setRows(null);
   try {
     assert.deepEqual(JSON.parse(await askFromGate(failed.gate)), { allow: false });
     assert.equal(failed.events.at(-1).by, "other_step");
   } finally {
     failed.opened.close();
+  }
+});
+
+test("O: a question before any hello (no baseline) is No (other_step); a second hello never moves the baseline", async () => {
+  const none = await watchedChannel(BASE, { hello: false });
+  try {
+    assert.deepEqual(JSON.parse(await askFromGate(none.gate)), { allow: false });
+    assert.equal(none.events.at(-1).by, "other_step");
+  } finally {
+    none.opened.close();
+  }
+  const twice = await watchedChannel(BASE);
+  try {
+    twice.setRows([...BASE, prow(900, 100, "sleep 7")]); // a command runs, then a restarted gate says hello again
+    await talk(twice.gate.socket, [{ token: twice.gate.token, kind: "hello", pid: 200 }]);
+    assert.deepEqual(JSON.parse(await askFromGate(twice.gate)), { allow: false });
+    assert.equal(twice.events.at(-1).by, "other_step");
+  } finally {
+    twice.opened.close();
+  }
+});
+
+test("O: a command that is a bare program (no shell above it) is seen too", async () => {
+  const bare = await watchedChannel(BASE);
+  try {
+    bare.setRows([...BASE, prow(950, 100, "sleep 4")]);
+    assert.deepEqual(JSON.parse(await askFromGate(bare.gate)), { allow: false });
+    assert.equal(bare.events.at(-1).by, "other_step");
+  } finally {
+    bare.opened.close();
   }
 });
 
@@ -361,7 +399,7 @@ test("6: a program started under a terminal app during an OpenClaw task is repor
   await writeFile(fakeOpenclaw, `#!${process.execPath}\nconst fs=require("fs");process.stdin.resume();\nsetTimeout(()=>fs.writeFileSync(${JSON.stringify(go)},"1"),1300);\nsetTimeout(()=>process.exit(0),3600);\n`);
   await chmod(fakeOpenclaw, 0o755);
   const terminal = spawn(path.join(macos, "Terminal"), [], { stdio: "ignore" });
-  const job = { openclawPath: fakeOpenclaw, args: [], prompt: "P", cwd: work, budgetSeconds: 30, terminals: true };
+  const job = { eventWord: "0123456789abcdef0123456789abcdef", openclawPath: fakeOpenclaw, args: [], prompt: "P", cwd: work, budgetSeconds: 30, terminals: true };
   const child = spawn(process.execPath, [RUNNER], { stdio: ["pipe", "pipe", "pipe"], env: { PATH: process.env.PATH } });
   let stderr = "";
   child.stderr.on("data", (c) => (stderr += c));
@@ -373,7 +411,7 @@ test("6: a program started under a terminal app during an OpenClaw task is repor
     sleepPid = Number(await (await import("node:fs/promises")).readFile(path.join(work, "child.pid"), "utf8"));
     const line = stderr.split("\n").find((l) => l.includes("terminalUsed"));
     assert.ok(line, `an event line was written: ${stderr}`);
-    const event = askEventFromLine(line);
+    const event = askEventFromLine(line, WORD);
     assert.equal(event.data.terminalUsed, "Terminal");
     assert.match(event.data.program, /^sleep 30/);
     process.kill(sleepPid, 0); // throws if it was ended
@@ -393,7 +431,7 @@ test("8: a Stop (SIGTERM) while a question is open ends the runner in under half
   await chmod(fakeOpenclaw, 0o755);
   const gdir = path.join(os.tmpdir(), `aosg-s${process.pid}${Math.random().toString(36).slice(2, 6)}`);
   const gate = { dir: gdir, socket: path.join(gdir, "g.sock"), token: "S".repeat(32) };
-  const job = { openclawPath: fakeOpenclaw, args: [], prompt: "P", cwd: work, budgetSeconds: 60, gate, terminals: true };
+  const job = { eventWord: "0123456789abcdef0123456789abcdef", openclawPath: fakeOpenclaw, args: [], prompt: "P", cwd: work, budgetSeconds: 60, gate, terminals: true };
   const child = spawn(process.execPath, [RUNNER], { stdio: ["pipe", "pipe", "pipe"], env: { PATH: process.env.PATH } });
   let stderr = "";
   child.stderr.on("data", (c) => (stderr += c));

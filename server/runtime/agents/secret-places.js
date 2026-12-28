@@ -430,7 +430,8 @@ function wildcardLinks(word, base, ctx) {
     const hit = placeOfPath(full, ctx, base);
     if (hit) return hit;
   }
-  return "";
+  // Stopped at the limit without a hit: that is "not sure", the careful answer, never "fine".
+  return names.length > 100 ? UNRESOLVED : "";
 }
 
 // Walks the command in order and follows each `cd` (also pushd/popd) the way a shell does: the base for what comes after it

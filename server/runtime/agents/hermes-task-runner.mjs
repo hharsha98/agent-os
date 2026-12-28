@@ -25,6 +25,7 @@ import { TOOL_GROUPS } from "./hermes-task-tools.js";
 import { secretPlace } from "./secret-places.js";
 import { ASK_TIMEOUT_MS, createQuestionDesk } from "./step-questions.js";
 import { ancestorsOf, defaultProcessList, findAiInside, plainRole } from "./screen-guards.js";
+import { markHidden } from "./visible-marks.js";
 import { cleanUpLeftovers, createTerminalWatch, createWorkerWatch, listProcesses as listProcessesWithStart } from "./process-watch.js";
 import { fullAppGroup } from "../tasks/apps.js";
 
@@ -249,6 +250,13 @@ export function readElements(result) {
     if (typeof value === "string") {
       const object = parseObject(value.trim());
       if (object) return visit(object, depth + 1);
+      // An answer cut off in the picture is no whole JSON: the text before the cut is still read. Its last line may be cut too, so it is left out.
+      const cutText = firstText(value);
+      if (cutText !== null) {
+        const lines = cutText.split("\n");
+        if (!FIRST_TEXT.exec(value)?.[2]) lines.pop();
+        value = lines.join("\n");
+      }
       for (const found of value.matchAll(/^\s*#(\d+) (AX\w+) (?:\(disabled\) )?(?:'([^'\n]*)'|"([^"\n]*)")/gm)) add(Number(found[1]), found[2], found[3] ?? found[4]);
       return;
     }
@@ -390,6 +398,63 @@ function stepsOf(args) {
 }
 
 export const DANGEROUS_STEP_WHY = "Hermes asked before a dangerous step, and Agent OS says No to those";
+
+// What one computer_use step does, in words, from its own arguments -> text, or null when it can't be read. The whole text typed, every key,
+// the control's name (from the last look) or its place. Hidden characters are marked.
+const STEP_VERBS = { click: "click", double_click: "double_click", right_click: "right_click", middle_click: "middle_click", drag: "drag", scroll: "scroll", type: "type", key: "key", set_value: "set_value", move: "move" };
+const pointOf = (value) => (Array.isArray(value) && value.length === 2 && value.every((n) => Number.isFinite(n)) ? `(${value[0]}, ${value[1]})` : null);
+function oneStepText(step, elements) {
+  if (!step || typeof step !== "object") return null;
+  const action = String(step.action ?? "");
+  const shown = (value) => `"${markHidden(String(value))}"`;
+  const element = (number) => {
+    const n = Number(number);
+    return Number.isInteger(n) && n > 0 ? `element #${n} (${elements?.get(n) || "name unknown"})` : null;
+  };
+  const place = (elementKey, pointKey) => {
+    if (step[elementKey] !== undefined && step[elementKey] !== null) return element(step[elementKey]);
+    if (step[pointKey] !== undefined && step[pointKey] !== null) return pointOf(step[pointKey]);
+    return null;
+  };
+  const extras = [step.button ? `button ${shown(step.button)}` : "", Array.isArray(step.modifiers) && step.modifiers.length ? `with ${shown(step.modifiers.join("+"))}` : ""].filter(Boolean).join(" ");
+  switch (action) {
+    case "click": case "double_click": case "right_click": case "middle_click": case "move": {
+      const where = place("element", "coordinate") || (typeof step.bound_label === "string" && step.bound_label ? `the control ${shown(step.bound_label)}` : null);
+      return where ? `${action} ${where}${extras ? ` ${extras}` : ""}` : null;
+    }
+    case "drag": {
+      const from = place("from_element", "from_coordinate");
+      const to = place("to_element", "to_coordinate");
+      return from && to ? `drag ${from} to ${to}` : null;
+    }
+    case "scroll": {
+      const where = place("element", "coordinate");
+      return typeof step.direction === "string" && step.direction ? `scroll ${shown(step.direction)}${step.amount !== undefined ? ` x${markHidden(String(step.amount))}` : ""}${where ? ` at ${where}` : ""}` : null;
+    }
+    case "type": return typeof step.text === "string" && step.text ? `type ${shown(step.text)}` : null;
+    case "set_value": {
+      const where = place("element", "coordinate");
+      return where && step.value !== undefined && step.value !== null ? `set_value of ${where} to ${shown(step.value)}` : null;
+    }
+    case "key": return typeof step.keys === "string" && step.keys ? `key ${shown(step.keys)}` : Array.isArray(step.keys) && step.keys.length ? `key ${shown(step.keys.join("+"))}` : null;
+    default: return null;
+  }
+}
+export function settingsStepText(args, command, elements) {
+  if (!args || typeof args !== "object") return null;
+  const action = String(args.action ?? "");
+  const verb = /^computer_use: (\w+)/.exec(String(command ?? ""))?.[1];
+  if (!verb || verb !== action) return null; // the command and the call must be about the same action
+  if (action === "run_steps") {
+    if (!Array.isArray(args.steps) || args.steps.length === 0 || args.steps.length > 16) return null;
+    const lines = args.steps.map((step, index) => {
+      const one = oneStepText(step, elements);
+      return one === null ? null : `step ${index + 1}: ${one}`;
+    });
+    return lines.includes(null) ? null : lines.join("; ");
+  }
+  return STEP_VERBS[action] ? oneStepText(args, elements) : null;
+}
 
 // Should Hermes's question "may I do this?" be answered Yes? Yes only for a task that uses the screen, only while not
 // stopping, only when exactly one computer_use call is open, and only for an allowed app:
@@ -615,7 +680,7 @@ export function startTask(job, io, deps = {}) {
   const createWait = deps.createTimeoutMs ? { timeoutMs: deps.createTimeoutMs } : {}; // tests only; otherwise the usual wait
   const access = job.access;
   const apps = Array.isArray(job.apps) ? job.apps : [];
-  const state = { target: null, calls: new Map(), anonymous: 0, windows: [], places: null, elements: new Map() };
+  const state = { target: null, unsure: false, calls: new Map(), anonymous: 0, windows: [], places: null, elements: new Map() };
   const full = access === "full";
   // A computer task may use only its approved apps; a full task any app except the refused ones.
   const open = full ? createOpenChecker({ psComm: deps.psComm, platform: deps.platform, getWindows: () => state.windows }) : null;
@@ -692,8 +757,17 @@ export function startTask(job, io, deps = {}) {
           // Opening System Settings changes nothing yet: every input there is its own question (below).
           group: fullAppGroup(name) === "settings" ? "other" : fullAppGroup(name) || "other",
           text: fullAppGroup(name) === "settings" ? `The helper wants to open ${name} and look at it. Every change there needs its own Yes.` : `The helper wants to use the app ${name} on the screen.`
-        }).then((yes) => {
-          if (yes) approvedApps.add(key);
+        }).then(async (yes) => {
+          if (yes) {
+            approvedApps.add(key);
+            // The windows of this app were left out of the places noted before the Yes. Noted again now, added to the old ones (a window
+            // that moved meanwhile stays as it was, so a move is still seen).
+            const now = isMac ? await approvedPlaces().catch(() => null) : null;
+            if (Array.isArray(now)) {
+              const old = Array.isArray(state.places) ? state.places : [];
+              state.places = [...old, ...now.filter((entry) => !old.some((o) => o.id === entry.id))];
+            }
+          }
           return yes;
         })
       );
@@ -820,6 +894,16 @@ export function startTask(job, io, deps = {}) {
     }
   }
 
+  // What a failed answer says when the step was stopped before it did anything (Hermes's own denial or block).
+  const REFUSED_BEFORE_ACTING = /denied by user|blocked|requires approval|not approved|declined|refused/i;
+  const resultText = (result) => {
+    if (typeof result === "string") return result;
+    try {
+      return JSON.stringify(result ?? "");
+    } catch {
+      return "";
+    }
+  };
   const NEEDS_ASKING = new Set(["click", "double_click", "right_click", "middle_click", "drag", "scroll", "type", "key", "set_value", "move"]);
 
   async function onToolComplete(payload) {
@@ -842,22 +926,33 @@ export function startTask(job, io, deps = {}) {
       if (bad) return stop(lookedAtOther(seen.app));
     }
     const target = targets[0] ?? null;
-    const before = state.target;
+    const before = state.unsure ? null : state.target; // not trusted after a focus_app or a look that named no window
+    const wasUnsure = state.unsure;
     if (action === "capture") state.target = failed ? null : target;
     else if (target && !failed) state.target = target;
+    // After focus_app, or a look that named no window, the last window seen is no longer known to be the one in front.
+    if (!failed && target) state.unsure = false;
+    else if (["focus", "focus_app"].includes(action) || (action === "capture" && !target)) state.unsure = true;
     if (isMac && target && !failed) state.places = await approvedPlaces();
     if (full) {
       // An ordinary app may be used without a question. In an app that needs the person's Yes (or one that can't be told), a step
       // that acted without a question ends the task. The session's own settings make Hermes ask; this is the net under it.
-      if (failed || !call) return;
+      if (!call) return;
+      // A step Hermes says failed may still have acted: judged like one that worked. Only one refused or blocked BEFORE acting is left out.
+      if (failed && REFUSED_BEFORE_ACTING.test(resultText(payload.result))) return;
       let acted = NEEDS_ASKING.has(action) ? 1 : 0;
       if (action === "run_steps" || action === "program") acted = readSteps(payload.result) ?? call.approvals + 1; // unreadable counts as one too many
+      if (failed && acted === 0 && (action === "run_steps" || action === "program")) acted = call.approvals + 1; // a failed program: how far it got is unknown
       if (acted <= call.approvals) return;
+      let known = 0;
       for (const place of [before, target]) {
         if (!place) continue;
+        known += 1;
         const found = await open.classify(place);
         if (found.rule !== "free") return stop(`Hermes acted in ${found.name || place.app || "an app"} without asking first, so Agent OS stopped it.`);
       }
+      // No window known at all, after a focus or a look that named none: it could be any app, so a step without a question is not accepted.
+      if (known === 0 && wasUnsure) return stop("Hermes acted in an app Agent OS could not tell without asking first, so Agent OS stopped it.");
       return;
     }
     if (failed || !call) return;
@@ -895,15 +990,22 @@ export function startTask(job, io, deps = {}) {
       // A command of this task that is still running (Hermes's own list; with its own settings: a shell below the worker) means the helper has
       // gone on: No at once. A look that fails asks the person.
       let running = false;
-      if (watching) {
+      let blind = false;
+      if (opened.length > 0) {
+        running = true; // a screen action of Hermes is still open: it has gone on, whatever it is waiting for
+      } else if (watching) {
         const rows = await freshRows();
         workerWatch.look(rows);
         running = workerWatch.commandRunning(rows) === true;
       } else {
-        const listed = await listProcesses(gateway, sessionId, { timeoutMs: 2000 }).catch(() => ({ ok: false }));
+        // Hermes's own list. A list that can't be read, also not after one more try, is No: nobody can tell whether the helper has gone on.
+        // (Hermes saying the call is not there for a session with its own settings is handled above, through `watching`.)
+        let listed = await listProcesses(gateway, sessionId, { timeoutMs: 2000 }).catch(() => ({ ok: false }));
+        if (!listed.ok && !listed.unsupported) listed = await listProcesses(gateway, sessionId, { timeoutMs: 2000 }).catch(() => ({ ok: false }));
         running = listed.ok && listed.running.length > 0;
+        blind = !listed.ok && !listed.unsupported;
       }
-      const yes = running ? desk.refuse("other_step") : await askPerson({ kind: "command", text: command });
+      const yes = blind ? desk.refuse("no_look") : running ? desk.refuse("other_step") : await askPerson({ kind: "command", text: command });
       verdict = yes ? { allow: true, why: "the person said Yes to this step" } : { allow: false, why: "the person was asked and did not say Yes" };
     }
     // An input into a terminal or an editor (an "ask" app the person said Yes to): refused while an AI works inside it, or
@@ -913,9 +1015,15 @@ export function startTask(job, io, deps = {}) {
       const found = await open.classify(state.target);
       const group = found.rule === "ask" ? fullAppGroup(found.name) : "";
       if (group === "settings") {
-        const step = command.replace(/^computer_use:\s*/, "").replace(/#(\d+)\b/g, (whole, number) => `${whole} (${state.elements.get(Number(number)) || "name unknown"})`);
-        // A step too long to read in one question is No, never cut.
-        const yes = step.length <= 1500 && (await askPerson({ kind: "app", app: found.name, group: "settings", text: `The helper wants to change something in ${found.name}: ${step}` }));
+        // The question is built from the call's own arguments, never from Hermes's short command (it shortens). Missing, unreadable or not
+        // matching the command's action = No. Too long = No (the desk refuses it, never cuts it).
+        const step = settingsStepText(call?.args, command, state.elements);
+        let yes = false;
+        if (step !== null) {
+          yes = await askPerson({ kind: "app", app: found.name, group: "settings", text: `The helper wants to change something in ${found.name}: ${step}` });
+          // The person took time: a window that moved meanwhile is refused for a click.
+          if (yes && POINTER_COMMAND.test(command) && isMac && !windowsStayed(state.places, await approvedPlaces(), state.target?.windowId)) yes = false;
+        }
         if (!yes) verdict = { allow: false, why: "the person did not allow this step in System Settings" };
       } else if (group === "terminal") {
         const rows = await psRows().catch(() => null);
@@ -994,6 +1102,8 @@ export function startTask(job, io, deps = {}) {
       if (desk.isOpen()) {
         if (event?.type === "tool.start") desk.settleOpen("other_step");
         else if (["message.complete", "session.replay_gap", "approval.resolved", "approval.cancelled", "approval.timeout", "approval.expired"].includes(event?.type)) desk.settleOpen("too_late");
+        // Hermes closed the prompt (withdrawn, or answered elsewhere); also the echo of our own answer. Only this prompt's own word counts.
+        else if (event?.type === "approval.settled" && (event?.payload?.prompt_id === undefined || event.payload.prompt_id === openPromptId)) desk.settleOpen("too_late");
         else if (Number.isFinite(event?.execution_generation) && Number.isFinite(generation) && event.execution_generation !== generation) desk.settleOpen("too_late");
         else if (event?.type === "approval.request" && event?.payload?.prompt_id !== openPromptId) desk.settleOpen("too_late");
       }

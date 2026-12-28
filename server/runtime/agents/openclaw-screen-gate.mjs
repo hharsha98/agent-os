@@ -176,7 +176,11 @@ export function createGate({
     if (ahead === null) return "Another app's window may be in front (the windows could not be read). Move it or work without it.";
     for (const other of ahead) {
       const found = await judge.classify({ pid: other });
-      const blocking = found.rule === "never" || (found.rule === "ask" && !approved.has(keyOf(found.name)));
+      // A normal window in front must be known: a program that can't be read could be anything, so no click.
+      const normal = list.some((window) => window?.pid === other && (window.layer ?? 0) === 0);
+      if (found.rule === "unknown" && normal) return "Another app's window is in front, and Agent OS can't tell which app it is. Move it or work without it.";
+      // A floating panel (above the normal windows: a password panel, a menu) blocks only when it belongs to a "never" app.
+      const blocking = found.rule === "never" || (normal && found.rule === "ask" && !approved.has(keyOf(found.name)));
       if (blocking) return `Another app's window is in front (${found.name || "unknown"}). Move it or work without it.`;
     }
     return null;
@@ -386,6 +390,8 @@ function main() {
     notify: (note) => { const open = askRunner(socketPath, token, { kind: "note", ...note }); open.answer.catch(() => {}); }
   });
 
+  // The first thing the gate does: tell the runner it is up (and which process it is). What runs below OpenClaw at that moment is OpenClaw's own.
+  askRunner(socketPath, token, { kind: "hello", pid: process.pid }).answer.catch(() => {});
   try {
     driver = spawn(driverPath, ["mcp", "--foreground"], { env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
   } catch {

@@ -5,7 +5,9 @@ import { ASK_TIMEOUT_MS, createQuestionDesk, oneLine, wholeCommand } from "../se
 
 const make = (extra = {}) => {
   const out = [];
-  const desk = createQuestionDesk({ out: (o) => out.push(o), ...extra });
+  // Ids are random in real life; these tests count them to keep the old checks readable (the random default has its own test).
+  let n = 0;
+  const desk = createQuestionDesk({ out: (o) => out.push(o), newId: () => `q${(n += 1)}`, ...extra });
   return { out, desk };
 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -17,7 +19,7 @@ test("the time limit is 4.5 minutes (Hermes itself waits 5)", () => {
 test("oneLine: one line, at most 300 characters, no control characters", () => {
   assert.equal(oneLine("a\nb\r\n  c\t d"), "a b c d");
   assert.equal(oneLine("x".repeat(500)).length, 300);
-  assert.equal(oneLine("a\u0007b\u001b[31mc"), "ab[31mc");
+  assert.equal(oneLine("a\u0007b\u001b[31mc"), "a⟨U+0007⟩b⟨U+001B⟩[31mc");
   assert.equal(oneLine(undefined), "");
 });
 
@@ -92,8 +94,8 @@ test("a timer is never left behind after an answer", async () => {
   assert.ok(true);
 });
 
-test("wholeCommand: line breaks and tabs stay, other control characters go", () => {
-  assert.equal(wholeCommand("a\r\nb\tc\u0007\u001b[0m"), "a\nb\tc[0m");
+test("wholeCommand: line breaks and tabs stay, other control characters are shown as marks", () => {
+  assert.equal(wholeCommand("a\r\nb\tc\u0007\u001b[0m"), "a\nb\tc⟨U+0007⟩⟨U+001B⟩[0m");
 });
 
 test("the whole command is shown up to 4000 characters; longer is No at once (too_long) without a question", async () => {

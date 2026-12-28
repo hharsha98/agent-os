@@ -29,7 +29,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { killProcessTree } from "../process-tree.js";
-import { askEventLine } from "./openclaw-ask-line.js";
+import { askEventLine, isEventWord } from "./openclaw-ask-line.js";
 import {
   END_WAIT_MS,
   LOOK_EVERY_MS,
@@ -42,7 +42,6 @@ import {
   rememberDescendants
 } from "./process-watch.js";
 import { ASK_TIMEOUT_MS, createQuestionDesk } from "./step-questions.js";
-import { LEFTOVER_ENDED_LINE, LEFTOVER_STUCK_LINE, LEFTOVER_UNCHECKED_LINE } from "./openclaw-leftover-lines.js";
 
 // How long after OpenClaw's own limit (budgetSeconds) this program stops it by itself, if OpenClaw has not ended.
 export const STOP_AFTER_EXTRA_SECONDS = 30;
@@ -83,8 +82,10 @@ export function parseJobLine(line) {
     typeof job.budgetSeconds === "number" &&
     Number.isFinite(job.budgetSeconds);
   if (!good) return { ok: false, message: "The OpenClaw task runner got a job line with something missing." };
-  const { openclawPath, args, prompt, cwd, budgetSeconds } = job;
-  const out = { openclawPath, args, prompt, cwd, budgetSeconds };
+  // The run's word for every line we write for Agent OS. Without it nothing could be told from OpenClaw's own text, so nothing starts.
+  if (!isEventWord(job.eventWord)) return { ok: false, message: "The OpenClaw task runner got a job line without the run's word." };
+  const { openclawPath, args, prompt, cwd, budgetSeconds, eventWord } = job;
+  const out = { openclawPath, args, prompt, cwd, budgetSeconds, eventWord };
   // A full task: programs started under a terminal are reported (never ended).
   if (job.terminals === true) out.terminals = true;
   // A full task with the screen: where the question channel is. The folder is the runner's to create; the socket lies inside it.
@@ -105,16 +106,15 @@ export { listProcesses, readStartTime, rememberDescendants };
 export { LOOK_EVERY_MS, END_WAIT_MS, STUCK_LINES_MAX };
 const normal = (text) => String(text).replace(/\s+/g, " ").trim();
 
-// The shared clean-up (process-watch.js) with OpenClaw's own words on stderr. Never touches pid <= 1 or itself.
+// The shared clean-up (process-watch.js), told as events through the one writer. Never touches pid <= 1 or itself.
 export async function cleanUpLeftovers(entries, deps = {}) {
-  const write = deps.write || ((line) => process.stderr.write(line));
+  const writeEvent = deps.writeEvent || ((event) => writeEventLine(event));
   const { ended, stuck } = await shared(entries, deps);
   const oneLine = (entry) => normal(entry.command).slice(0, 60);
-  for (const entry of ended.slice(0, 5)) write(`${LEFTOVER_ENDED_LINE}${oneLine(entry)}\n`);
-  // EVERY program that could not be ended gets its own line, up to 20, then one line for the rest. The end of a line carries the
-  // process number and start time ("[pid 123, <start>]"): the manager compares those later and does not show them.
-  for (const entry of stuck.slice(0, STUCK_LINES_MAX)) write(`${LEFTOVER_STUCK_LINE}${oneLine(entry)} [pid ${entry.pid}, ${entry.start}]\n`);
-  if (stuck.length > STUCK_LINES_MAX) write(`${LEFTOVER_STUCK_LINE}… and ${stuck.length - STUCK_LINES_MAX} more\n`);
+  for (const entry of ended.slice(0, 5)) writeEvent({ type: "system", data: { endedProgram: oneLine(entry) } });
+  // EVERY program that could not be ended gets its own event, up to 20, then one for the rest. pid and start time are for the later check; they are not shown.
+  for (const entry of stuck.slice(0, STUCK_LINES_MAX)) writeEvent({ type: "system", data: { leftover: oneLine(entry), pid: entry.pid, start: entry.start } });
+  if (stuck.length > STUCK_LINES_MAX) writeEvent({ type: "system", data: { moreCouldNotEnd: stuck.length - STUCK_LINES_MAX } });
 }
 // After the clean-up the processes are looked at again: a program that a leftover started while it was being ended is a
 // descendant too, and is followed and ended, in up to this many rounds.
@@ -156,7 +156,7 @@ function watchDescendants(rootPid, deps = {}) {
       rootAlive = false; // OpenClaw is gone: its pid may already belong to another program
       await look().catch(() => {});
       if (!worked) {
-        process.stderr.write(`${LEFTOVER_UNCHECKED_LINE}\n`);
+        (deps.writeEvent || writeEventLine)({ type: "system", data: { leftoverUnchecked: true } });
         return;
       }
       // What was started under a terminal and still runs: reported, never ended (the person may be typing there).
@@ -178,9 +178,9 @@ function watchDescendants(rootPid, deps = {}) {
         if (!fresh.length) break;
         if (round > CLEANUP_ROUNDS) {
           // the last look still found new programs: they could not be ended
-          const write = deps.write || ((line) => process.stderr.write(line));
-          for (const entry of fresh.slice(0, STUCK_LINES_MAX)) write(`${LEFTOVER_STUCK_LINE}${normal(entry.command).slice(0, 60)} [pid ${entry.pid}, ${entry.start}]\n`);
-          if (fresh.length > STUCK_LINES_MAX) write(`${LEFTOVER_STUCK_LINE}… and ${fresh.length - STUCK_LINES_MAX} more\n`);
+          const writeEvent = deps.writeEvent || writeEventLine;
+          for (const entry of fresh.slice(0, STUCK_LINES_MAX)) writeEvent({ type: "system", data: { leftover: normal(entry.command).slice(0, 60), pid: entry.pid, start: entry.start } });
+          if (fresh.length > STUCK_LINES_MAX) writeEvent({ type: "system", data: { moreCouldNotEnd: fresh.length - STUCK_LINES_MAX } });
           break;
         }
         await cleanUpLeftovers(fresh, cleanDeps);
@@ -197,9 +197,16 @@ function watchDescendants(rootPid, deps = {}) {
 // A command that OpenClaw runs through its OWN command tool is not visible here while it works: only the gate's screen calls
 // are questions. This is a brake against mistakes, not a wall.
 let lastStderrChar = "\n";
-// Our own lines always start on a new line, even when OpenClaw's last text had no line break.
-export function writeEventLine(event, write = (text) => process.stderr.write(text)) {
-  write(`${lastStderrChar === "\n" ? "" : "\n"}${askEventLine(event)}\n`);
+let eventWord = null; // this run's word, from the job line; never written anywhere but in our own event lines
+// The ONE writer for everything this runner says to Agent OS. Our own lines always start on a new line, even when OpenClaw's last text had
+// no line break, and always carry the run's word.
+export function writeEventLine(event, write = (text) => process.stderr.write(text), word = eventWord) {
+  write(`${lastStderrChar === "\n" ? "" : "\n"}${askEventLine(event, word)}\n`);
+  lastStderrChar = "\n";
+}
+// Plain text of our own (no event), also on a line of its own.
+function writeTextLine(text) {
+  process.stderr.write(`${lastStderrChar === "\n" ? "" : "\n"}${text}\n`);
   lastStderrChar = "\n";
 }
 const noteStderr = (chunk) => {
@@ -214,39 +221,53 @@ function tokenFits(given, token) {
 }
 
 // -> { desk, close() }. `desk` answers/asks; the server listens on gate.socket.
-export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = ASK_TIMEOUT_MS, rootPid = null, list = listProcesses, everyMs = 250 } = {}) {
-  // While a question is open OpenClaw's children are watched (a command that starts, or is already running, makes the question No,
-  // by "other_step"): at the opening, every 250 ms, and once more right before a Yes is passed on. A failed look is No too.
-  // A command that starts and ends between two looks is missed, and OpenClaw's own command calls are not seen at all while it works
-  // (only the gate's screen calls are questions), so this is a brake against mistakes, not a wall. No process is ever paused.
-  let watch = null;
+export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = ASK_TIMEOUT_MS, rootPid = null, list = listProcesses, everyMs = 250, ownHelpers = undefined } = {}) {
+  // While a question is open what OpenClaw runs is watched: the look at the gate's FIRST hello is the baseline (OpenClaw's own helpers); at the
+  // opening, every 250 ms, and once more right before a Yes is passed on, every program below OpenClaw that is not in the baseline is a command, and
+  // makes the question No ("other_step"). No hello, a look that fails, or something unexplained before the hello is No too. A command that starts and
+  // ends between two looks is missed, and OpenClaw's own command calls are not seen at all while it works (only the gate's screen calls are
+  // questions), so this is a brake against mistakes, not a wall. No process is ever paused.
+  const children = rootPid ? createChildrenWatch({ rootPid, ...(ownHelpers ? { ownHelpers } : {}) }) : null;
+  let baseline = null; // the look of the first hello; a question waits for it
+  let helloSeen = false;
+  let watching = null; // a token for the question being watched
   let timer = null;
-  let gateIdentity = null;
   let firstLook = null; // the look at the opening of the question: a Yes waits for it
   const stopWatching = () => {
     clearInterval(timer);
     timer = null;
-    watch = null;
+    watching = null;
   };
-  async function startWatching() {
-    if (!rootPid) return;
+  function hello(message) {
+    if (!children || helloSeen) return; // only the first hello counts
+    helloSeen = true;
+    const pid = Number.isInteger(message.pid) && message.pid > 1 ? message.pid : null;
+    baseline = Promise.resolve()
+      .then(() => list())
+      .then((rows) => children.baseline(rows, pid ? { pid } : null))
+      .catch(() => children.baseline(null, null));
+  }
+  async function startWatching(gateIdentity) {
+    if (!children) return;
     if (!gateIdentity) return void desk.settleOpen("other_step"); // who asks is not known, so nothing can be told apart: No
-    const mine = createChildrenWatch({ rootPid });
-    watch = mine;
+    const mine = {};
+    watching = mine;
+    await baseline;
     const rows = await list();
-    if (watch !== mine) return; // already settled
+    if (watching !== mine) return; // already settled
     const gateRow = Array.isArray(rows) ? rows.find((row) => row.pid === gateIdentity.pid) : null;
-    const opened = mine.open(rows, { pid: gateIdentity.pid, start: gateRow?.start ?? null });
+    const opened = children.open(rows, { pid: gateIdentity.pid, start: gateRow?.start ?? null });
     if (!opened.ok) return void desk.settleOpen("other_step");
     timer = setInterval(async () => {
-      if (watch !== mine) return;
-      if (!mine.check(await list()).ok && watch === mine) desk.settleOpen("other_step");
+      if (watching !== mine) return;
+      if (!children.check(await list()).ok && watching === mine) desk.settleOpen("other_step");
     }, everyMs);
   }
+  let askingGate = null;
   const desk = createQuestionDesk({
     out: (event) => {
       write(event);
-      if (event.type === "ask") firstLook = startWatching().catch(() => desk.settleOpen("other_step"));
+      if (event.type === "ask") firstLook = startWatching(askingGate).catch(() => desk.settleOpen("other_step"));
       else if (event.type === "asked") stopWatching();
     },
     timeoutMs
@@ -277,13 +298,18 @@ export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = 
           continue;
         }
         first = false;
+        if (message.kind === "hello") {
+          hello(message);
+          socket.end();
+          continue;
+        }
         if (message.kind === "note") {
           if (typeof message.terminalUsed === "string") write({ type: "system", data: { terminalUsed: message.terminalUsed.slice(0, 80) } });
           socket.end();
           continue;
         }
         if (message.kind !== "app" && message.kind !== "command") return socket.destroy();
-        gateIdentity = Number.isInteger(message.pid) && message.pid > 1 ? { pid: message.pid } : null;
+        askingGate = Number.isInteger(message.pid) && message.pid > 1 ? { pid: message.pid } : null;
         desk
           .ask({ kind: message.kind, text: String(message.text ?? ""), app: typeof message.app === "string" ? message.app : undefined, group: ["terminal", "settings", "other"].includes(message.group) ? message.group : undefined })
           .then((allow) => { try { socket.end(`${JSON.stringify({ allow })}\n`); } catch { /* the gate is gone */ } });
@@ -303,9 +329,9 @@ export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = 
     // The person's answer. A Yes is passed on only after one more look at what OpenClaw started.
     async answer(message) {
       if (message?.allow === true) await firstLook;
-      if (message?.allow === true && watch) {
-        const mine = watch;
-        if (!mine.check(await list()).ok) {
+      if (message?.allow === true && watching && children) {
+        const mine = watching;
+        if (!children.check(await list()).ok && watching === mine) {
           desk.settleOpen("other_step");
           return false;
         }
@@ -324,6 +350,7 @@ export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = 
 
 // Starts OpenClaw for one job. Returns { requestStop, answer }.
 function startOpenclaw(job, { exit }) {
+  eventWord = job.eventWord;
   let child;
   let stopping = false;
   let killTimer = null;
@@ -333,14 +360,14 @@ function startOpenclaw(job, { exit }) {
     // No shell. Output goes straight through, unchanged; the prompt is the only thing written to its stdin.
     child = spawn(job.openclawPath, job.args, { cwd: job.cwd, stdio: ["pipe", "inherit", "pipe"], windowsHide: true });
   } catch (error) {
-    process.stderr.write(`Could not start openclaw: ${error?.message || error}\n`);
+    writeTextLine(`Could not start openclaw: ${error?.message || error}`);
     exit(127);
     return { requestStop() {} };
   }
   child.once("error", (error) => {
     // Only a failure to start ends here; an error after start (a failed signal) must not hide the real exit.
     if (child.pid) return;
-    process.stderr.write(`Could not start openclaw: ${error?.message || error}\n`);
+    writeTextLine(`Could not start openclaw: ${error?.message || error}`);
     exit(127);
   });
   // OpenClaw's stderr goes through here unchanged, so the runner knows whether its last text ended a line.
@@ -355,7 +382,7 @@ function startOpenclaw(job, { exit }) {
     try {
       channel = openQuestionChannel(job.gate, { rootPid: child.pid });
     } catch (error) {
-      process.stderr.write(`Could not open the question channel: ${error?.message || error}\n`);
+      writeTextLine(`Could not open the question channel: ${error?.message || error}`);
     }
   }
   child.stdin.end(job.prompt);
@@ -391,7 +418,7 @@ function startOpenclaw(job, { exit }) {
     }
     killTimer = setTimeout(() => {
       if (child.exitCode !== null || child.signalCode !== null) return;
-      process.stderr.write("OpenClaw did not stop after 10 seconds, so it and what it started were ended by force. A program may still be running.\n");
+      writeTextLine("OpenClaw did not stop after 10 seconds, so it and what it started were ended by force. A program may still be running.");
       killProcessTree(child.pid, { graceMs: 500 });
     }, GRACE_BEFORE_KILL_MS);
   };

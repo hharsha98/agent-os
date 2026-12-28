@@ -37,7 +37,6 @@ import { getHelperSetup, installLines } from "./helper-setup.js";
 import { COMPUTER_TASK_LOCK_MESSAGE, setComputerTaskWorking, UNCONFIRMED_LOCK_MESSAGE, usesScreen } from "./lock.js";
 import {
   buildNotes,
-  cleanHelperBlock,
   cleanHelperLine,
   failureMayHandOn,
   handedOnSentence,
@@ -53,6 +52,7 @@ import {
   strayTools,
   timeLeftMs
 } from "./hand-on.js";
+import { markHidden } from "../agents/visible-marks.js";
 import { LEFTOVER_ENDED_LINE, LEFTOVER_STUCK_LINE, LEFTOVER_UNCHECKED_LINE } from "../agents/openclaw-leftover-lines.js";
 import { NOT_CLEAN_SENTENCE } from "./clean-stop.js";
 import { createPermissionFiles, dropChatPairings } from "./permission-files.js";
@@ -378,9 +378,22 @@ export function programsLeftIn(events, agent = "hermes", meta = null) {
   let more = 0;
   let unchecked = false;
   let ended = [];
-  if (agent === "openclaw") {
-    // OpenClaw's task runner (openclaw-task-runner.mjs) ends the programs OpenClaw left running and says so on stderr, in fixed
-    // sentences. Only OpenClaw's own run is read this way: on a Hermes run such a line is just text.
+  // Both helpers' runners tell what they found as events with data (leftover / pid / start, leftoverUnchecked, endedProgram,
+  // moreCouldNotEnd). OpenClaw's text is never read for it, except in a run stored by an older version (no marker, no new event).
+  const data = events.filter((event) => event?.type === "system" && event.data && typeof event.data === "object").map((event) => event.data);
+  const hasNew = data.some((one) => typeof one.leftover === "string" || one.leftoverUnchecked === true || typeof one.endedProgram === "string" || one.moreCouldNotEnd !== undefined);
+  for (const one of data) {
+    if (typeof one.leftover === "string") {
+      const exact = Number.isInteger(one.pid);
+      // A wrapper (the shell around a command) is kept for the later Stop, but never worded.
+      found.push({ command: oneLine(one.leftover, 60), ...(exact ? { pid: one.pid, start: String(one.start ?? "") } : {}), ...(exact && one.wrapper === true ? { wrapper: true } : {}) });
+    }
+    if (typeof one.endedProgram === "string") ended.push(oneLine(one.endedProgram, 60));
+    if (Number.isInteger(one.moreCouldNotEnd) && one.moreCouldNotEnd > 0) more += one.moreCouldNotEnd;
+  }
+  unchecked = data.some((one) => one.leftoverUnchecked === true);
+  if (agent === "openclaw" && !hasNew && meta?.structuredEvents !== true) {
+    // A run stored by an older version: OpenClaw's task runner said it on stderr, in fixed sentences.
     const lines = events.filter((event) => event?.type === "line" && typeof event.text === "string").map((event) => event.text);
     for (const line of lines.filter((text) => text.startsWith(LEFTOVER_STUCK_LINE))) {
       const rest = line.slice(LEFTOVER_STUCK_LINE.length).trim();
@@ -394,15 +407,6 @@ export function programsLeftIn(events, agent = "hermes", meta = null) {
     }
     unchecked = lines.some((line) => line.trim() === LEFTOVER_UNCHECKED_LINE);
     ended = lines.filter((line) => line.startsWith(LEFTOVER_ENDED_LINE)).map((line) => oneLine(line.slice(LEFTOVER_ENDED_LINE.length), 60));
-  } else {
-    for (const event of events) {
-      if (event?.type === "system" && typeof event.data?.leftover === "string") {
-        const exact = Number.isInteger(event.data.pid);
-        // A wrapper (the shell around a command) is kept for the later Stop, but never worded.
-        found.push({ command: oneLine(event.data.leftover, 60), ...(exact ? { pid: event.data.pid, start: String(event.data.start ?? "") } : {}), ...(exact && event.data.wrapper === true ? { wrapper: true } : {}) });
-      }
-    }
-    unchecked = events.some((event) => event?.type === "system" && event.data?.leftoverUnchecked === true);
   }
   // A log that was cut (the run manager's size limit) may have lost exactly the lines that matter: nothing is known then.
   if (meta?.truncated === true) unchecked = true;
@@ -733,7 +737,13 @@ export function createTaskManager(deps = {}) {
     if (typeof id !== "string" || id.length < 1 || id.length > STEP_ID_MAX || /[\u0000-\u001f\u007f]/.test(id)) return null;
     if (event.kind !== "command" && event.kind !== "app") return null;
     if (typeof event.text !== "string") return null;
-    const text = cleanHelperBlock(event.text, STEP_TEXT_MAX);
+    // Hidden characters become visible marks (the one shared function), and a text over the limit is never cut: it is not a question.
+    // A command is cut as before (the runner already says No to one over 4,000); an app question is never cut: it is not a question.
+    let text = markHidden(event.text).replace(/[ ]+\n/g, "\n").trim();
+    if (text.length > STEP_TEXT_MAX) {
+      if (event.kind === "app") return null;
+      text = `${text.slice(0, STEP_TEXT_MAX - 1)}…`;
+    }
     if (!text) return null;
     // The app's name is used in a sentence on the page ("wants to use <app>"), so it must look like a plain app name.
     const app = event.kind === "app" ? cleanAppName(event.app) : null;
@@ -757,8 +767,9 @@ export function createTaskManager(deps = {}) {
     if (by === "nobody_there") return "Nobody answered the last two questions, so Agent OS did not wait for more: this step was not done.";
     if (by === "other_step") return `${who} went on with another step, so this question ended and the step was not done.`;
     if (by === "stopped") return "The task was stopped, so this step was not done.";
-    // These two come from the runner WITHOUT an ask event before them: the step is counted and this is the last one shown.
+    // These come from the runner WITHOUT an ask event before them: the step is counted and this is the last one shown.
     if (by === "no_time") return `${who} waits too short for an answer (approvals.timeout in its settings), so Agent OS could not ask you: this step was not done.`;
+    if (by === "no_look") return `Agent OS could not look at what ${who} has running, so it could not tell whether to ask you: this step was not done.`;
     if (by === "too_long") return "The command was too long to show you completely, so this step was not done.";
     if (by === "limit") return `${who} asked about more than 10 steps in this task, so this step was not done.`;
     return null;
@@ -770,6 +781,8 @@ export function createTaskManager(deps = {}) {
     if (event?.type === "ask") {
       if (record.stepQuestion) return; // one question at a time: the one the person sees stays
       const question = cleanQuestion(event);
+      // A question that can't be shown whole is No at once, not left to run out.
+      if (!question && typeof event.id === "string" && typeof event.text === "string" && event.kind === "app" && markHidden(event.text).length > STEP_TEXT_MAX) sendStepAnswer(record, event.id, false);
       if (!question || seen.has(question.id)) return;
       seen.add(question.id);
       const askedMs = now();

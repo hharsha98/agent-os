@@ -50,6 +50,8 @@ function descendantsOf(rows, rootPid) {
 }
 
 // ---- terminals ----------------------------------------------------------------------------------------------------------
+// The program of a command line is iTerm2's server (iTermServer-3.5.0 and the like), judged by the executable's own name.
+export const isITermServer = (command) => /(^|\/)iTermServer(-[\d.]+)?(\s|$)/.test(String(command || ""));
 const APP_PROGRAM = /\/([^/]+)\.app\/Contents\/MacOS\//;
 export function createTerminalWatch() {
   let baseline = null; // keys of everything under a terminal app at the first look
@@ -59,6 +61,8 @@ export function createTerminalWatch() {
     for (const row of rows) {
       const name = APP_PROGRAM.exec(row.command)?.[1];
       if (name && fullAppGroup(name) === "terminal") roots.push({ name, row });
+      // iTerm2 runs its shells under its own server program, which may lie outside the app and not below it: what is below it is iTerm2's.
+      else if (isITermServer(row.command)) roots.push({ name: "iTerm2", row });
     }
     return roots;
   }
@@ -106,44 +110,73 @@ export function isShell(command) {
   return SHELLS.has(first.split("/").pop().replace(/^-/, ""));
 }
 
-// `gate` is { pid, start }: the screen gate, which is excluded with everything below it (its driver) by EXACT pid and start time,
-// never by name. Everything else under OpenClaw counts.
-export function createChildrenWatch({ rootPid }) {
-  let gate = null;
-  let snapshot = null;
+// OpenClaw's own start-up helpers that may already run below it when the gate says hello: EXACT command lines (the program and every argument), never a
+// name. Empty: they could not be told from reading OpenClaw's code (they depend on its build and its settings), so by default only the gate and what
+// started the gate are explained. Anything else below OpenClaw at that moment makes every question No. A live test shows what to add here.
+export const OPENCLAW_OWN_HELPERS = Object.freeze([]);
+
+// The commands OpenClaw runs while a question is open. `baseline(rows, gate)` at the gate's FIRST hello only: everything below OpenClaw then is
+// OpenClaw's own, if it can be explained (the gate and what is below it, what started the gate, or an exact entry of `ownHelpers`); anything else
+// there taints the baseline and every question is No. After that every program below OpenClaw that is not in the baseline (pid AND start) is
+// a command, whatever it is called and whoever its parent is (also a new child of a baseline program). The gate and what is below it are left out
+// by exact pid and start time.
+export function createChildrenWatch({ rootPid, ownHelpers = OPENCLAW_OWN_HELPERS }) {
+  let baseKeys = null; // null: no first hello yet (or its look failed)
+  let tainted = false;
+  let gates = []; // { pid, start }: the first gate, and the gate that asks now
+  let opened = false;
+  const startOf = (rows, pid) => rows.find((row) => row.pid === pid)?.start ?? null;
   const counted = (rows) => {
-    const below = descendantsOf(rows, rootPid);
     const excluded = new Set();
-    const gateRow = gate && rows.find((row) => row.pid === gate.pid && row.start === gate.start);
-    if (gateRow) {
+    for (const gate of gates) {
+      const gateRow = rows.find((row) => row.pid === gate.pid && row.start === gate.start);
+      if (!gateRow) continue;
       excluded.add(gateRow.pid);
       for (const row of descendantsOf(rows, gateRow.pid)) excluded.add(row.pid);
     }
-    return below.filter((row) => !excluded.has(row.pid));
+    return descendantsOf(rows, rootPid).filter((row) => !excluded.has(row.pid));
   };
+  const exactHelper = (row) => ownHelpers.some((known) => normal(known) === normal(row.command));
   return {
+    // -> { ok: true } or { ok: false, why }. Only the first call counts.
+    baseline(rows, gateIdentity) {
+      if (baseKeys !== null || tainted) return { ok: baseKeys !== null && !tainted };
+      if (!Array.isArray(rows)) {
+        tainted = true;
+        return { ok: false, why: "the processes could not be looked at" };
+      }
+      const gate = gateIdentity && Number.isInteger(gateIdentity.pid) ? { pid: gateIdentity.pid, start: gateIdentity.start ?? startOf(rows, gateIdentity.pid) } : null;
+      if (gate) gates = [gate];
+      const parents = new Set(gate ? ancestorsBelow(rows, gate.pid, rootPid) : []);
+      const below = counted(rows);
+      baseKeys = new Set(below.map(keyOf));
+      for (const row of below) if (!parents.has(row.pid) && !exactHelper(row)) tainted = true;
+      return tainted ? { ok: false, why: "something other than OpenClaw's own helpers ran before the first question" } : { ok: true };
+    },
     // The question opens: -> { ok: true } or { ok: false, why }.
     open(rows, gateIdentity) {
+      if (baseKeys === null) return { ok: false, why: "the first look at what OpenClaw started was never made" };
+      if (tainted) return { ok: false, why: "something other than OpenClaw's own helpers ran before the first question" };
       if (!Array.isArray(rows)) return { ok: false, why: "the processes could not be looked at" };
-      gate = gateIdentity;
-      const list = counted(rows);
-      const byPid = new Map(rows.map((row) => [row.pid, row]));
-      const shellAbove = (row) => {
-        for (let parent = byPid.get(row.ppid); parent && parent.pid !== rootPid; parent = byPid.get(parent.ppid)) if (isShell(parent.command)) return true;
-        return false;
-      };
-      const command = list.find((row) => isShell(row.command) || shellAbove(row));
-      snapshot = new Set(list.map(keyOf));
-      return command ? { ok: false, why: "a command of the helper is still running" } : { ok: true };
+      if (gateIdentity && Number.isInteger(gateIdentity.pid)) gates = [...gates.slice(0, 1), { pid: gateIdentity.pid, start: gateIdentity.start ?? startOf(rows, gateIdentity.pid) }];
+      opened = true;
+      return counted(rows).some((row) => !baseKeys.has(keyOf(row))) ? { ok: false, why: "a command of the helper is running" } : { ok: true };
     },
     // Every 250 ms and once more right before a Yes is passed on.
     check(rows) {
-      if (snapshot === null) return { ok: false, why: "no question is open" };
+      if (!opened) return { ok: false, why: "no question is open" };
       if (!Array.isArray(rows)) return { ok: false, why: "the processes could not be looked at" };
-      const fresh = counted(rows).find((row) => !snapshot.has(keyOf(row)));
-      return fresh ? { ok: false, why: "the helper started something else" } : { ok: true };
+      return counted(rows).some((row) => !baseKeys.has(keyOf(row))) ? { ok: false, why: "the helper started something else" } : { ok: true };
     }
   };
+}
+
+// The programs between OpenClaw (`rootPid`) and the program `pid`: what started it (exclusive of both ends).
+function ancestorsBelow(rows, pid, rootPid) {
+  const parent = new Map(rows.map((row) => [row.pid, row.ppid]));
+  const out = [];
+  for (let current = parent.get(pid); current && current !== rootPid && current > 1 && !out.includes(current); current = parent.get(current)) out.push(current);
+  return out;
 }
 
 // ---- the program of a Hermes task that runs with its own settings ---------------------------------------------------------------

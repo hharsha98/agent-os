@@ -210,14 +210,14 @@ test("taskFeaturesFromHelp: --config-override and --timeout are found in the hel
 // ---- the runner's small pure parts ----------------------------------------------------------------------------
 
 test("runner: the job line is checked, the stop time is the budget plus 30 s, and the exit code is openclaw's", () => {
-  assert.deepEqual(parseJobLine(JSON.stringify({ openclawPath: "/x/oc", args: ["a"], prompt: "p", cwd: "/c", budgetSeconds: 60 })), {
+  assert.deepEqual(parseJobLine(JSON.stringify({ openclawPath: "/x/oc", args: ["a"], prompt: "p", cwd: "/c", budgetSeconds: 60, eventWord: "0123456789abcdef0123456789abcdef" })), {
     ok: true,
-    job: { openclawPath: "/x/oc", args: ["a"], prompt: "p", cwd: "/c", budgetSeconds: 60 }
+    job: { openclawPath: "/x/oc", args: ["a"], prompt: "p", cwd: "/c", budgetSeconds: 60, eventWord: "0123456789abcdef0123456789abcdef" }
   });
   for (const bad of ["not json", "[]", "null", JSON.stringify({ args: [], prompt: "p", cwd: "/c", budgetSeconds: 1 }),
-    JSON.stringify({ openclawPath: "/x", args: "no", prompt: "p", cwd: "/c", budgetSeconds: 1 }),
-    JSON.stringify({ openclawPath: "/x", args: [], prompt: 5, cwd: "/c", budgetSeconds: 1 }),
-    JSON.stringify({ openclawPath: "/x", args: [], prompt: "p", cwd: "/c", budgetSeconds: "soon" })]) {
+    JSON.stringify({ eventWord: "0123456789abcdef0123456789abcdef", openclawPath: "/x", args: "no", prompt: "p", cwd: "/c", budgetSeconds: 1 }),
+    JSON.stringify({ eventWord: "0123456789abcdef0123456789abcdef", openclawPath: "/x", args: [], prompt: 5, cwd: "/c", budgetSeconds: 1 }),
+    JSON.stringify({ eventWord: "0123456789abcdef0123456789abcdef", openclawPath: "/x", args: [], prompt: "p", cwd: "/c", budgetSeconds: "soon" })]) {
     assert.equal(parseJobLine(bad).ok, false, bad);
   }
   assert.equal(STOP_AFTER_EXTRA_SECONDS, 30);
@@ -297,7 +297,7 @@ ${body}
   await chmod(fake, 0o755);
   return fake;
 }
-const job = (fake, dir, extra = {}) => `${JSON.stringify({ openclawPath: fake, args: ["agent", "exec", "--json"], prompt: "PROMPT-TEXT", cwd: dir, budgetSeconds: 600, ...extra })}\n`;
+const job = (fake, dir, extra = {}) => `${JSON.stringify({ eventWord: "0123456789abcdef0123456789abcdef", openclawPath: fake, args: ["agent", "exec", "--json"], prompt: "PROMPT-TEXT", cwd: dir, budgetSeconds: 600, ...extra })}\n`;
 function startRunner(line) {
   const child = spawn(process.execPath, [RUNNER_PATH], { stdio: ["pipe", "pipe", "pipe"] });
   const seen = { out: "", err: "", code: undefined };

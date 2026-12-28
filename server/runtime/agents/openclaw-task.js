@@ -11,7 +11,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findScreenDriver } from "./openclaw-screen.js";
-import { ASK_EVENT_PREFIX, askEventFromLine } from "./openclaw-ask-line.js";
+import { LEFTOVER_UNCHECKED_LINE } from "./openclaw-leftover-lines.js";
+import { readEventLine } from "./openclaw-ask-line.js";
 
 // How long the work may take, in minutes. The same numbers as Hermes's (TASK_LIMIT_MINUTES in hermes.js); a test keeps
 // the two equal. hermes.js is not imported: it does not export them, and the two adapters should not depend on each other.
@@ -205,8 +206,12 @@ export function buildTaskRun(
   const seconds = Number.isFinite(budgetSeconds) && budgetSeconds > 0 ? Math.min(limit, Math.floor(budgetSeconds)) : limit;
   // The runner starts OpenClaw. Its job (the one line on its stdin) holds everything, including the task text, so none
   // of it is ever in the arguments of either program.
+  // A random word per run, in the job line ONLY: not in argv, not in the environment, not in the gate's file or token. OpenClaw never gets it,
+  // so no text of OpenClaw can pass as one of the runner's event lines (see openclaw-ask-line.js).
+  const eventWord = crypto.randomBytes(16).toString("hex");
   const job = {
     openclawPath: detected.path,
+    eventWord,
     args: [
       "agent", "exec", "--message-file", "-", "--json",
       "--cwd", runDir,
@@ -237,22 +242,30 @@ export function buildTaskRun(
     gracefulStopMs: 15000,
     // A little over OpenClaw's own --timeout, so it reports "timeout" itself before the manager kills it.
     timeoutMs: seconds * 1000 + 60 * 1000,
-    ...withAskLines(makeParser(taskEventsFromDocument))
+    // The run's record says its lines are structured events: a sentence in OpenClaw's text then never counts as "a program was left".
+    meta: { structuredEvents: true },
+    ...withAskLines(makeParser(taskEventsFromDocument), eventWord)
   };
 }
 
-// OpenClaw's stdout is its own document, so the runner writes its questions as ONE line on stderr: `AGENT_OS_EVENT <json>`.
-// Only the two kinds (ask, asked) are read; anything else in such a line is ignored. Every other line is the parser's as before.
-function withAskLines(parser) {
+// OpenClaw's stdout is its own document, so the runner writes its lines on stderr: `AGENT_OS_EVENT <word> <json>`. Only a line with this run's
+// word is read (ask, asked, notes, what is left running); a line that holds the word but can't be read is DROPPED (never stored: the run's log
+// is readable by OpenClaw) and counts as "could not check"; every other line is OpenClaw's own text, a fake prefix removed.
+function withAskLines(parser, word) {
   const inner = parser.parseLine;
+  let unreadable = false;
   return {
     ...parser,
     parseLine(line, stream) {
-      if (stream === "stderr" && line.startsWith(ASK_EVENT_PREFIX)) {
-        const event = askEventFromLine(line);
-        return event ? [event] : false; // an unreadable or unknown event line is dropped, not shown
+      const read = readEventLine(line, word);
+      if (read.kind === "event" && stream === "stderr") return [read.event];
+      if (read.kind !== "plain") {
+        if (unreadable) return false;
+        unreadable = true;
+        return [{ type: "system", text: LEFTOVER_UNCHECKED_LINE, data: { leftoverUnchecked: true } }];
       }
-      return inner ? inner(line, stream) : null;
+      const parsed = inner ? inner(read.text, stream) : null;
+      return (parsed === null || parsed === undefined) && read.text !== line ? [{ type: "line", text: read.text }] : parsed;
     }
   };
 }

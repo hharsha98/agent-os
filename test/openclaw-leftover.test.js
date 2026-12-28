@@ -54,7 +54,7 @@ ${body}
   await chmod(fake, 0o755);
   return fake;
 }
-const job = (fake, dir) => `${JSON.stringify({ openclawPath: fake, args: ["agent", "exec", "--json"], prompt: "P", cwd: dir, budgetSeconds: 600 })}\n`;
+const job = (fake, dir) => `${JSON.stringify({ eventWord: "0123456789abcdef0123456789abcdef", openclawPath: fake, args: ["agent", "exec", "--json"], prompt: "P", cwd: dir, budgetSeconds: 600 })}\n`;
 function startRunner(line, env = process.env) {
   const child = spawn(process.execPath, [RUNNER_PATH], { stdio: ["pipe", "pipe", "pipe"], env });
   const seen = { out: "", err: "", code: undefined };
@@ -73,6 +73,10 @@ const readPid = (file) => waitFor(async () => {
   }
 });
 const lines = (text) => text.split("\n").filter(Boolean);
+// What the runner said to Agent OS: its event lines (`AGENT_OS_EVENT <word> <json>`) as objects.
+const WORD = "0123456789abcdef0123456789abcdef";
+const eventsOf = (text) => lines(text).filter((l) => l.startsWith(`AGENT_OS_EVENT ${WORD} `)).map((l) => JSON.parse(l.slice(`AGENT_OS_EVENT ${WORD} `.length)));
+const ended = (command) => ({ type: "system", data: { endedProgram: command } });
 
 test("the three line beginnings are plain constants", () => {
   assert.equal(LEFTOVER_ENDED_LINE, "Agent OS ended a program that OpenClaw left running: ");
@@ -94,7 +98,7 @@ process.exit(7);`);
     await closed;
     assert.equal(seen.code, 7);
     assert.equal(seen.out, "OUT-LINE\n", "program output is untouched");
-    assert.deepEqual(lines(seen.err), [`${LEFTOVER_ENDED_LINE}sleep 4711`]);
+    assert.deepEqual(eventsOf(seen.err), [ended("sleep 4711")]);
     assert.equal(alive(kidPid), false);
   });
 });
@@ -117,7 +121,7 @@ process.exit(0);`);
     const kidPid = await readPid(path.join(dir, "kid.pid"));
     await closed;
     assert.equal(seen.code, 0);
-    assert.deepEqual(lines(seen.err), [`${LEFTOVER_ENDED_LINE}sleep 4712`]);
+    assert.deepEqual(eventsOf(seen.err), [ended("sleep 4712")]);
     assert.equal(alive(kidPid), false);
   });
 });
@@ -128,7 +132,7 @@ test("nothing left: no line, and the run is not made slower", { skip, timeout: 3
     const { seen, closed } = startRunner(job(fake, dir));
     await closed;
     assert.equal(seen.code, 3);
-    assert.equal(seen.err, "");
+    assert.equal(seen.err, "", "no line at all");
     const left = seen.ended - Number(await readFile(path.join(dir, "t.txt"), "utf8"));
     assert.ok(left < 600, `the run took ${left} ms after OpenClaw ended`);
   });
@@ -149,8 +153,8 @@ process.exit(0);`);
       const { seen, closed } = startRunner(job(fake, dir));
       const kidPid = await readPid(path.join(dir, "kid.pid"));
       await closed;
-      assert.deepEqual(lines(seen.err).length, 1);
-      assert.ok(seen.err.startsWith(LEFTOVER_ENDED_LINE), seen.err);
+      assert.deepEqual(eventsOf(seen.err).length, 1);
+      assert.ok(typeof eventsOf(seen.err)[0].data.endedProgram === "string", seen.err);
       assert.equal(alive(kidPid), false);
       assert.equal(alive(unrelated.pid), true, "an unrelated program is never touched");
     } finally {
@@ -169,11 +173,11 @@ await sleep(1500);
 process.exit(0);`);
     const { seen, closed } = startRunner(job(fake, dir));
     await closed;
-    for (const line of lines(seen.err)) {
-      assert.ok(line.startsWith(LEFTOVER_ENDED_LINE), line);
-      assert.ok(line.length <= LEFTOVER_ENDED_LINE.length + 60, line);
+    for (const event of eventsOf(seen.err)) {
+      assert.ok(event.data.endedProgram.length <= 60, event.data.endedProgram);
+      assert.ok(!event.data.endedProgram.includes("\n"));
     }
-    assert.ok(lines(seen.err).length >= 1);
+    assert.ok(eventsOf(seen.err).length >= 1);
   });
 });
 
@@ -183,7 +187,7 @@ test("without ps on the PATH the run goes on and one line says nothing could be 
     const { seen, closed } = startRunner(job(fake, dir), { ...process.env, PATH: dir });
     await closed;
     assert.equal(seen.code, 5);
-    assert.deepEqual(lines(seen.err), [LEFTOVER_UNCHECKED_LINE]);
+    assert.deepEqual(eventsOf(seen.err), [{ type: "system", data: { leftoverUnchecked: true } }]);
   });
 });
 
@@ -193,14 +197,14 @@ test("cleanUpLeftovers: a remembered program with a different start time is neve
     const real = await readStartTime(other.pid);
     assert.equal(real.state, "ok");
     const written = [];
-    await cleanUpLeftovers([{ pid: other.pid, start: "Mon Jan  1 00:00:00 2001", command: "sleep 4716" }], { write: (line) => written.push(line) });
+    await cleanUpLeftovers([{ pid: other.pid, start: "Mon Jan  1 00:00:00 2001", command: "sleep 4716" }], { writeEvent: (event) => written.push(event) });
     assert.equal(alive(other.pid), true, "the process survives");
     assert.deepEqual(written, []);
     // and with the right start time it is ended
-    await cleanUpLeftovers([{ pid: other.pid, start: real.start, command: "sleep 4716" }], { write: (line) => written.push(line) });
+    await cleanUpLeftovers([{ pid: other.pid, start: real.start, command: "sleep 4716" }], { writeEvent: (event) => written.push(event) });
     await waitFor(() => !alive(other.pid), 3000);
     assert.equal(alive(other.pid), false);
-    assert.deepEqual(written, [`${LEFTOVER_ENDED_LINE}sleep 4716\n`]);
+    assert.deepEqual(written, [ended("sleep 4716")]);
   } finally {
     other.kill("SIGKILL");
   }
@@ -211,7 +215,7 @@ test("cleanUpLeftovers: the identity is read again right before each signal, and
   const written = [];
   let reads = 0;
   const deps = {
-    write: (line) => written.push(line),
+    writeEvent: (event) => written.push(event),
     kill: (pid, signal) => signals.push([pid, signal]),
     sleep: async () => {},
     now: (() => { let t = 0; return () => (t += 1500); })(),
@@ -224,13 +228,13 @@ test("cleanUpLeftovers: the identity is read again right before each signal, and
   await cleanUpLeftovers([{ pid: 4242, start: "S", command: "stubborn" }], deps);
   assert.deepEqual(signals, [[4242, "SIGTERM"], [4242, "SIGKILL"]]);
   assert.ok(reads >= 3, `identity read before each signal (${reads})`);
-  assert.deepEqual(written, [`${LEFTOVER_STUCK_LINE}stubborn [pid 4242, S]\n`]); // changed: the line now ends with pid and start time
+  assert.deepEqual(written, [{ type: "system", data: { leftover: "stubborn", pid: 4242, start: "S" } }]);
   // a start time that cannot be read: nothing is signalled, "could not end"
   signals.length = 0;
   written.length = 0;
   await cleanUpLeftovers([{ pid: 4243, start: "S", command: "mystery" }], { ...deps, readStart: async () => ({ state: "unknown" }) });
   assert.deepEqual(signals, []);
-  assert.deepEqual(written, [`${LEFTOVER_STUCK_LINE}mystery [pid 4243, S]\n`]);
+  assert.deepEqual(written, [{ type: "system", data: { leftover: "mystery", pid: 4243, start: "S" } }]);
   // never pid <= 1 or the runner itself
   signals.length = 0;
   written.length = 0;
@@ -244,16 +248,15 @@ test("every program that could not be ended gets its own line (up to 20), then o
   const lines = [];
   let clock = 0;
   await cleanUpLeftovers(entries, {
-    write: (line) => lines.push(line),
+    writeEvent: (event) => lines.push(event),
     kill: () => {}, // nothing ends
     readStart: async () => ({ state: "ok", start: "Mon Dec 28 10:00:00 2026" }),
     now: () => (clock += 1000),
     sleep: async () => {}
   });
-  const stuck = lines.filter((l) => l.startsWith(LEFTOVER_STUCK_LINE));
-  assert.equal(stuck.length, 21);
-  assert.match(stuck[0], /sleep 0 \[pid 5000, Mon Dec 28 10:00:00 2026\]\n$/);
-  assert.equal(stuck[20], `${LEFTOVER_STUCK_LINE}… and 3 more\n`);
+  assert.equal(lines.length, 21);
+  assert.deepEqual(lines[0], { type: "system", data: { leftover: "sleep 0", pid: 5000, start: "Mon Dec 28 10:00:00 2026" } });
+  assert.deepEqual(lines[20], { type: "system", data: { moreCouldNotEnd: 3 } });
 });
 
 test("K: a leftover that starts a NEW program while it is being ended (and lingers a moment): the new one is found and ended too", { skip, timeout: 40000 }, async () => {
@@ -284,10 +287,10 @@ process.exit(0);`);
       assert.ok(secondPid > 1, "the leftover started a new program when it was ended");
       assert.equal(alive(firstPid), false);
       assert.equal(alive(secondPid), false, "the program it started on its way out is ended too");
-      const said = lines(seen.err);
-      assert.ok(said.some((l) => l === `${LEFTOVER_ENDED_LINE}sleep 4713`), `a line for the new program: ${said.join(" | ")}`);
-      assert.equal(said.filter((l) => l.startsWith(LEFTOVER_ENDED_LINE)).length, 2, "one line for the leftover and one for the program it started");
-      assert.ok(!said.some((l) => l.startsWith(LEFTOVER_STUCK_LINE)));
+      const said = eventsOf(seen.err);
+      assert.ok(said.some((e) => e.data.endedProgram === "sleep 4713"), `a line for the new program: ${seen.err}`);
+      assert.equal(said.filter((e) => e.data.endedProgram).length, 2, "one line for the leftover and one for the program it started");
+      assert.ok(!said.some((e) => e.data.leftover));
     } finally {
       if (secondPid && alive(secondPid)) process.kill(secondPid, "SIGKILL"); // my own sleep, in case the test failed
       if (firstPid && alive(firstPid)) process.kill(firstPid, "SIGKILL");

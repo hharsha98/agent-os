@@ -20,6 +20,7 @@ import { bearerToken } from "../sessions/hooks.js";
 import { TASK_ID_PATTERN } from "./store.js";
 import { getTaskManager } from "./manager.js";
 import { computerTaskLockBody, isComputerTaskWorking } from "./lock.js";
+import { onChatPairingsDropped } from "./permission-files.js";
 
 const CONFIG_FILE = "chat-answer.json";
 const KEY_PREFIX = "aos_chat_";
@@ -78,6 +79,11 @@ export function createChatAnswer({ now = Date.now } = {}) {
   const pairings = []; // timestamps, for the "6 in 10 minutes" limit
   const shown = new Map(); // task id -> when a chat showed it
   const listeners = new Set();
+
+  // After a full task changed the pairings' file (permission-files.js) every pairing is dropped, the waiting one too.
+  onChatPairingsDropped(() => {
+    pending = null;
+  });
 
   const pendingNow = () => {
     if (pending && now() - pending.createdAt >= PENDING_MS) pending = null;

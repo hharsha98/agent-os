@@ -196,6 +196,14 @@ test("the alert frame replaces SP3's raw one; a frame of any other shape is igno
   assert.equal(ss.parseServerFrame(JSON.stringify({ t: "alert", kind: "turn_done", text: "" })), null, "turn_done travels in the state frame");
 });
 
+test("the notice frame: one plain line for the person; control characters go, an empty or odd one is ignored", () => {
+  assert.deepEqual(ss.parseServerFrame(JSON.stringify({ t: "notice", text: "Typing is off while a helper has full access to this Mac." })), { t: "notice", text: "Typing is off while a helper has full access to this Mac." });
+  assert.deepEqual(ss.parseServerFrame(JSON.stringify({ t: "notice", text: "a\u001b[2Jb\r\nc" })), { t: "notice", text: "a [2Jb  c" }, "no escape sequence reaches the terminal");
+  assert.equal(ss.parseServerFrame(JSON.stringify({ t: "notice", text: "   " })), null);
+  assert.equal(ss.parseServerFrame(JSON.stringify({ t: "notice", text: 5 })), null);
+  assert.equal(ss.parseServerFrame(JSON.stringify({ t: "notice", text: "x".repeat(500) })).text.length, 200);
+});
+
 test("the browser message: once per session that newly needs you; nothing on the first read or for new words", () => {
   const before = [session({ id: "a" }), session({ id: "b", ...hermes })];
   assert.equal(alerts.alertToast(null, [waiting("Wants to use Bash", { id: "a" })]), null, "the first read is not news");

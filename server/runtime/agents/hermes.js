@@ -526,6 +526,7 @@ export function taskPrompt({ task, access, apps = [], notes, handOn = false } = 
     const first = names[0] || "the app you need";
     lines.push(
       "You may use the web, files, commands and the screen of this Mac. Pick the quickest that works: a file or a command before the screen, the screen only when nothing else does.",
+      `The person's home folder is ${os.homedir()}. You start in an empty folder of your own, so use full paths for the person's files.`,
       "In your answer, say which files you changed and which web pages you used.",
       "Delete or overwrite something only if the task asks for exactly that.",
       "Never open or print keychains, password stores, .env files, SSH keys, tokens or browser logins.",
@@ -635,8 +636,9 @@ async function buildTaskRun({ taskId, task, access, apps = [], notes, handOn = f
     toolsets: TASK_TOOLSETS[access],
     prompt: taskPrompt({ task, access, apps, notes, handOn }),
     title,
-    // A full task works in the person's home folder, as the person's own account; the others in their own empty folder.
-    cwd: access === "full" ? os.homedir() : runDir,
+    // Every task works in its own empty folder, a full one too (it names the home folder in its prompt and may go there by
+    // full path). So a relative path, or no path, is never judged from the home folder (secret-places.js).
+    cwd: runDir,
     agentOsHome: runtimePaths().root,
     budgetSeconds: seconds,
     access,
@@ -648,7 +650,7 @@ async function buildTaskRun({ taskId, task, access, apps = [], notes, handOn = f
     title,
     command: process.execPath,
     args: [TASK_RUNNER],
-    cwd: access === "full" ? os.homedir() : runDir,
+    cwd: runDir,
     env: home ? { HERMES_HOME: home } : {},
     stdin: `${JSON.stringify(job)}\n`,
     keepStdinOpen: true,

@@ -1,11 +1,12 @@
 // Fakes for the handed-task tests: a run manager that never starts a program, adapters that only say what they would
 // do, and a task manager wired to them. Nothing here starts a real agent or opens a real app.
 // A helper, not a test file: the runner only runs test/*.test.js.
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 import { createTaskManager } from "../../server/runtime/tasks/manager.js";
+import { createPermissionFiles } from "../../server/runtime/tasks/permission-files.js";
 import { createTaskStore } from "../../server/runtime/tasks/store.js";
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -152,7 +153,10 @@ export function fakeAdapter(id, label, { installed = true, support = () => ({ ok
 // A task manager on fakes. `env` is changed by a test to change what the person's Agent OS says.
 export async function makeTaskStack(overrides = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "agent-os-tasks-"));
-  const env = { level: 1, allowStart: true, machine: true, offs: 0, clock: Date.now(), alerts: [], locks: [] };
+  const env = { level: 1, allowStart: true, machine: true, offs: 0, clock: Date.now(), alerts: [], locks: [], restartDrops: 0 };
+  // The permission files a full task holds steady live in this folder, never in the real Agent OS folder.
+  const configDir = path.join(dir, "config");
+  await mkdir(configDir, { recursive: true });
   const runManager = fakeRunManager();
   const hermes = fakeAdapter("hermes", "Hermes Agent");
   // `openclawTasks: true`: OpenClaw can be handed tasks (like the real one: not for the screen). Off by default.
@@ -170,6 +174,7 @@ export async function makeTaskStack(overrides = {}) {
     sneaky: { name: "Sneaky", path: "/Applications/Sneaky.app", realName: "Terminal" }
   };
   const helperSetup = fakeHelperSetup();
+  const permissionFiles = createPermissionFiles({ configDir });
   const manager = createTaskManager({
     helperSetup,
     runManager,
@@ -187,9 +192,13 @@ export async function makeTaskStack(overrides = {}) {
     makeRunDir: async () => mkdtemp(path.join(dir, "run-")),
     controlCheckMs: 20,
     stopWaitMs: 500,
+    permissionFiles,
+    restartDrop: async () => {
+      env.restartDrops += 1;
+    },
     ...managerOverrides
   });
-  return { dir, env, runManager, hermes, openclaw, apps, manager, helperSetup };
+  return { dir, configDir, permissionFiles, env, runManager, hermes, openclaw, apps, manager, helperSetup };
 }
 
 // Both helpers can take a task: the way a hand-on is set up in the tests.

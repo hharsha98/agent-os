@@ -10,6 +10,12 @@ import { fileURLToPath } from "node:url";
 
 // server/runtime/store.js
 import { AsyncLocalStorage } from "node:async_hooks";
+
+// server/runtime/tasks/permission-files.js
+var PERMISSION_FILES = Object.freeze(["execution-gate.json", "mcp-access.json", "chat-answer.json", "connections.local.json", "scheduler.jobs.json"]);
+var UNREADABLE = Symbol("unreadable");
+
+// server/runtime/store.js
 var RUNTIME_VERSION = "0.4.3";
 var runtimeContext = new AsyncLocalStorage();
 var realSetTimeout = globalThis.setTimeout;

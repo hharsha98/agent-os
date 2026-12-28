@@ -128,3 +128,15 @@ test("search_files: the home folder or above, or no folder from the home folder,
   assert.equal(hit("tool_call", { name: "search_files", arguments: { path: "/", pattern: "x" } }), WHOLE);
   assert.equal(hit("read_file", { path: "/" }), "", "reading is not searching");
 });
+
+// A full task now starts in its own empty run folder (hermes.js), so a relative path and "no path" are judged from there, not from home.
+test("from the run folder: a relative path or no path is not the home folder; a full path to a secret place still is", () => {
+  const run = { home: "/Users/someone", agentOsHome: "/Users/someone/.hermes-agent-os", cwd: "/private/tmp/agent-os-run-1" };
+  assert.equal(secretPlace("search_files", { pattern: "x" }, run), "", "no path: the run folder");
+  assert.equal(secretPlace("search_files", { pattern: "x", path: "." }, run), "");
+  assert.equal(secretPlace("read_file", { path: ".ssh/id_rsa" }, run), "", "relative: inside the run folder, not ~/.ssh");
+  assert.equal(secretPlace("read_file", { path: "../../../Users/someone/.ssh/id_rsa" }, run), "~/.ssh", "a way out by .. still lands on the secret place");
+  assert.equal(secretPlace("read_file", { path: "~/.ssh/id_rsa" }, run), "~/.ssh");
+  assert.equal(secretPlace("read_file", { path: "/Users/someone/.aws/credentials" }, run), "~/.aws");
+  assert.equal(secretPlace("terminal", { command: "cat ~/.ssh/id_rsa" }, run), "~/.ssh");
+});

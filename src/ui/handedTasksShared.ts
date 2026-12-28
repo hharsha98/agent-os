@@ -455,6 +455,9 @@ const ENDED_FALLBACK: Record<string, string> = {
 };
 export const LOCK_HELD_TEXT =
   "Until this is settled, no other task can start and nothing can be opened wider in Agent OS. Press Stop again, or look at the app yourself: when nothing moves there any more, press “It has stopped”.";
+// A task that is done, but a program it started still runs: the answer is already with the asking app; only the lock stays.
+export const LOCK_HELD_PROGRAM_TEXT =
+  "The answer is already with the app that asked. Until the program is ended, no other task can start and nothing can be opened wider in Agent OS. Press Stop to end it.";
 export const NOT_CONFIRMED_TEXT = "Hermes has not confirmed that it stopped. It may still be working, so look at it yourself.";
 
 export function resultView(task: TaskView): ResultView {

@@ -450,6 +450,22 @@ test("rule 9+10: the full lock stays through the whole hand-on, in both directio
   }
 });
 
+test("a listed command or an unchecked list: STUCK does not start a second helper, and the full lock stays", async () => {
+  for (const data of [{ leftover: "npm run dev" }, { leftoverUnchecked: true }]) {
+    const s = await stack();
+    const task = await begin(s, { agent: "hermes", access: "full", task: `Tidy ${Object.keys(data)[0]}` });
+    s.runManager.emit(firstRun(s).id, { type: "system", text: "Hermes started working.", sessionId: "sess1" });
+    s.runManager.emit(firstRun(s).id, { type: "system", text: "A program it started is still running", data });
+    s.runManager.finish(firstRun(s).id, "succeeded", [{ type: "system", text: "Hermes confirmed the work has ended." }, ...ok("Half done.\nSTUCK: I cannot finish")]);
+    const view = await settle(s, task.id);
+    assert.equal(view.state, "failed");
+    assert.equal(view.holdsLock, true, JSON.stringify(data));
+    assert.equal(s.locks.at(-1)[0], task.id, "the lock was kept");
+    assert.match(view.note, /said it is stuck/);
+    assert.match(view.note, /still running|could not check whether a program/);
+  }
+});
+
 test("rule 9: an OpenClaw talk or web task that used a tool outside its access fails, and nothing is handed on", async () => {
   assert.deepEqual(strayTools("talk", [{ type: "tool", name: "ToolSearch" }]), []);
   assert.deepEqual(strayTools("web", ["web_search", "web_fetch", "WebSearch", "mcp__openclaw__web_fetch", "ToolSearch"].map((name) => ({ type: "tool", name }))), []);

@@ -55,6 +55,10 @@ export const FULL_TASK_ALLOW = [
   { what: "Turn the Yes in the chat off", method: "DELETE", path: path(`/api/chat-answer`) },
   { what: "The page's own sign-in", method: "POST", path: path(`/api/session/claim`) },
   { what: "The page's own sign-in (plug-in)", method: "POST", path: path(`/api/session/claim-open`) },
+  // Claude Code's own hook posts (sessions/hooks.js): a token of its own per run, and what they say is only a hint. Checked one
+  // by one: no hook answers a permission or starts anything (onHook and onStatusLine only set an alert, the meter, a label).
+  { what: "Claude Code's hints about a session", method: "POST", path: path(`/hooks/sessions/${ID}`) },
+  { what: "Claude Code's status line copy", method: "POST", path: path(`/hooks/sessions/${ID}/status`) },
   { what: "MCP: only looking and stopping", method: "POST", path: path(`/mcp`), body: mcpAllowed, limit: "1mb" },
   { what: "MCP: end a connection", method: "DELETE", path: path(`/mcp`) }
 ];

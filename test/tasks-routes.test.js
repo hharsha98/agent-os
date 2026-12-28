@@ -41,7 +41,7 @@ async function withApp(build, fn) {
   } finally {
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
-    await rm(s.dir, { recursive: true, force: true });
+    await rm(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 }
 

@@ -72,8 +72,9 @@ async function withStack(fn, { stackOptions = {}, tasks } = {}) {
   } finally {
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
-    await rm(s.dir, { recursive: true, force: true });
-    await rm(home, { recursive: true, force: true });
+    // The manager may still be saving the last change of a task: wait and try again instead of failing the clean-up.
+    await rm(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     if (before === undefined) delete process.env.AGENT_OS_HOME;
     else process.env.AGENT_OS_HOME = before;
     if (beforeGate === undefined) delete process.env.HERMES_AGENT_OS_ENABLE_EXEC;
@@ -393,7 +394,7 @@ test("when the client hangs up while get_task waits, the wait stops and the task
     await until(() => seen.signal.aborted === true);
     assert.equal((await stack.manager.get(given.task.id)).state, "waiting_for_yes", "the task itself goes on");
   }, { tasks });
-  await rm(stack.dir, { recursive: true, force: true });
+  await rm(stack.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
 test("a computer task: access and apps reach the card with the warnings; a refused app never does", async () => {
@@ -497,7 +498,7 @@ test("real server: the MCP key cannot reach /api/tasks; the launch token can rea
         child.once("exit", () => { clearTimeout(timer); resolve(); });
       });
     }
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 

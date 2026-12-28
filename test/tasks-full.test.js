@@ -103,8 +103,10 @@ test("an unconfirmed full task keeps the lock after a restart; computer's store 
 });
 
 test("result notes for full: a leftover program is said, a stop never claims it is clean", () => {
-  assert.match(resultNote({ state: "done", access: "full", leftover: "npm run dev" }), /A program it started is still running: npm run dev\./);
-  assert.match(resultNote({ state: "done", access: "full", leftoverUnchecked: true }), /Agent OS could not check whether a program it started is still running\./);
+  assert.match(resultNote({ state: "done", access: "full", leftover: "npm run dev" }), /It is done, but a program it started is still running: npm run dev\. Press Stop to end it\./);
+  assert.match(resultNote({ state: "done", access: "full", leftoverUnchecked: true }), /It is done, but Agent OS could not check whether a program it started is still running\. Press Stop to end it\./);
+  assert.match(resultNote({ state: "failed", access: "full", leftover: "npm run dev" }), /A program it started is still running: npm run dev\. Press Stop to end it\./);
+  assert.doesNotMatch(resultNote({ state: "done", access: "web", leftover: "npm run dev" }), /still running/, "only a full task lists programs");
   assert.equal(resultNote({ state: "done", access: "full" }), "Agent OS did not check this answer itself.");
   for (const state of ["stopped", "timed_out", "interrupted"]) {
     assert.match(resultNote({ state, access: "full" }), /A program that detached itself may still be running\./);
@@ -113,18 +115,75 @@ test("result notes for full: a leftover program is said, a stop never claims it 
   assert.doesNotMatch(resultNote({ state: "stopped", access: "web" }), /detached/);
 });
 
-test("a finished full task shows the leftover program in its note", async () => {
+// A full task whose run ended normally while Hermes lists a command as running (or could not be asked).
+async function endedWithProgram(data) {
   const s = await makeTaskStack();
   const { task } = await s.manager.ask(FULL);
   await yes(s, task);
   const runId = (await s.manager.get(task.id)).runId;
-  s.runManager.emit(runId, { type: "system", text: "A program it started is still running: npm run dev", data: { leftover: "npm run dev" } });
-  s.runManager.finish(runId, "succeeded", [{ type: "result", text: "All tidy.", data: { outcome: "completed" } }]);
+  s.runManager.emit(runId, { type: "system", text: "Hermes started working.", sessionId: "sess1" });
+  s.runManager.emit(runId, { type: "system", text: "A program it started is still running: npm run dev", data });
+  s.runManager.finish(runId, "succeeded", [{ type: "system", text: "Hermes confirmed the work has ended." }, { type: "result", text: "All tidy.", data: { outcome: "completed" } }]);
   const done = await until(async () => {
     const view = await s.manager.get(task.id);
     return view.state === "done" ? view : null;
   });
-  assert.match(done.note, /A program it started is still running: npm run dev\./);
+  return { s, task, done };
+}
+
+test("a finished full task with a listed command: the answer goes out at once, the lock stays, the card says what to press", async () => {
+  const { s, task, done } = await endedWithProgram({ leftover: "npm run dev" });
+  assert.equal(done.answer, "All tidy.");
+  assert.equal(done.holdsLock, true);
+  assert.equal(done.unconfirmed, true);
+  assert.equal(isFullTaskHolding(), true);
+  assert.match(done.note, /It is done, but a program it started is still running: npm run dev\. Press Stop to end it\./);
+  assert.equal((await yes(s, (await s.manager.ask({ ...FULL, task: "another" })).task)).error, "computer_task_working");
+  // Stop runs the process.stop path (interruptTask with the full access) and, when Hermes says it is over, the lock opens
+  let asked = null;
+  s.hermes.interruptTask = async (args) => {
+    asked = args;
+    return { ended: true };
+  };
+  const view = await s.manager.stop(task.id, { byPerson: true });
+  assert.equal(asked.access, "full");
+  assert.equal(asked.sessionId, "sess1");
+  assert.equal(view.holdsLock, false);
+  assert.equal(view.state, "done");
+  assert.equal(isFullTaskHolding(), false);
+  assert.match(view.note, /The programs it started were ended\./);
+});
+
+test("a listed command that Stop could not end keeps the lock; 'It has stopped' passes Hermes's own check or is refused", async () => {
+  const { s, task } = await endedWithProgram({ leftover: "npm run dev" });
+  s.hermes.interruptTask = async () => ({ ended: false });
+  assert.equal((await s.manager.stop(task.id, { byPerson: true })).holdsLock, true);
+  assert.equal((await s.manager.acceptEnd(task.id)).refused.code, "hermes_still_working");
+  assert.equal(isFullTaskHolding(), true);
+  s.hermes.interruptTask = async () => ({ ended: true });
+  assert.equal((await s.manager.acceptEnd(task.id)).holdsLock, false);
+  assert.equal(isFullTaskHolding(), false);
+});
+
+test("a full task that could not be checked for programs keeps the lock the same way", async () => {
+  const { done } = await endedWithProgram({ leftoverUnchecked: true });
+  assert.equal(done.holdsLock, true);
+  assert.match(done.note, /It is done, but Agent OS could not check whether a program it started is still running\. Press Stop to end it\./);
+  assert.equal(done.answer, "All tidy.");
+});
+
+test("a task that is done and lists nothing does not keep the lock", async () => {
+  const s = await makeTaskStack();
+  const { task } = await s.manager.ask(FULL);
+  await yes(s, task);
+  const runId = (await s.manager.get(task.id)).runId;
+  s.runManager.finish(runId, "succeeded", [{ type: "system", text: "Hermes confirmed the work has ended." }, { type: "result", text: "ok", data: { outcome: "completed" } }]);
+  const done = await until(async () => {
+    const view = await s.manager.get(task.id);
+    return view.state === "done" ? view : null;
+  });
+  assert.equal(done.holdsLock, false);
+  assert.equal(isFullTaskHolding(), false);
 });
 
 // ---- "It has stopped" -------------------------------------------------------------------------------------------
@@ -159,8 +218,24 @@ test("'It has stopped' for full: released when Hermes says it is over; refused w
   assert.equal(isFullTaskHolding(), false);
 
   const gone = await unconfirmedFull({ ended: false, error: "x", noGateway: true });
-  assert.equal((await gone.s.manager.acceptEnd(gone.task.id)).holdsLock, false);
+  const goneView = await gone.s.manager.acceptEnd(gone.task.id);
+  assert.equal(goneView.holdsLock, false);
+  assert.match(goneView.note, /Hermes is not running, so Agent OS could not check\. Programs it started may still be running\./);
   assert.equal(isFullTaskHolding(), false);
+});
+
+test("'It has stopped': a Hermes that detect() calls 'not installed' does NOT release (it may still run); it is not asked to stop either", async () => {
+  const s = await unconfirmedFull({ ended: true });
+  s.s.hermes.detected = { installed: false };
+  let asked = 0;
+  s.s.hermes.interruptTask = async () => {
+    asked += 1;
+    return { ended: true };
+  };
+  const refused = await s.s.manager.acceptEnd(s.task.id);
+  assert.equal(refused.refused.message, "Hermes did not answer, so Agent OS can't tell. Quit Hermes, then press this again.");
+  assert.equal(isFullTaskHolding(), true);
+  assert.equal(asked, 0);
 });
 
 // ---- the lock refuses every change except a short list --------------------------------------------------------
@@ -217,7 +292,9 @@ test("while a full task holds the lock: Yes by window, Yes by chat, pairing, gat
       ["POST", `/mcp`, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "start_run", arguments: {} } }],
       ["POST", `/mcp`, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "open_agent_os", arguments: {} } }],
       ["POST", `/mcp`, { jsonrpc: "2.0", id: 1, method: "agent-os/open-page" }],
-      ["POST", `/hooks/sessions/abc`, {}],
+      ["POST", `/hooks/sessions/abc/other`, {}],
+      ["POST", `/hooks/anything`, {}],
+      ["PUT", `/hooks/sessions/abc`, {}],
       ["POST", `/API/TASKS/${TASK}/answer`, { answer: "yes" }],
       ["POST", `/api/tasks/${TASK}/answer`, "not json"]
     ]) {
@@ -253,6 +330,8 @@ test("while a full task holds the lock: Stop, No, switching things off and the p
       ["POST", `/api/session/claim`, {}],
       ["POST", `/api/session/claim-open`, {}],
       ["DELETE", `/mcp`],
+      ["POST", `/hooks/sessions/abc`, { hook_event_name: "Stop" }],
+      ["POST", `/hooks/sessions/abc_1/status`, { model: {} }],
       ...["initialize", "ping", "tools/list", "notifications/initialized"].map((method) => ["POST", "/mcp", { jsonrpc: "2.0", id: 1, method }]),
       ...["get_task", "stop_task", "stop_run", "list_agents", "get_safety_level", "list_runs", "get_run"].map((name) => ["POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name } }])
     ]) {
@@ -318,4 +397,23 @@ test("tool definitions: give_task offers full, with its help sentence, and apps 
   assert.match(give.inputSchema.properties.access.description, /Choose the least that is enough/);
   assert.match(give.inputSchema.properties.apps.description, /Optional for full/);
   assert.equal(ONE_TASK_FULL_TEXT("Hermes").includes("30 minutes at most"), true);
+});
+
+// ---- Claude Code's hints (/hooks) pass; nothing that answers or starts does ---------------------------------------
+
+test("hooks: only the two hint posts are in the table, and nothing a hook does can answer a permission or start something", () => {
+  const hooks = FULL_TASK_ALLOW.filter((entry) => /hooks/.test(entry.path.source));
+  assert.equal(hooks.length, 2);
+  const router = readFileSync(path.resolve("server/runtime/sessions/hooks.js"), "utf8");
+  assert.deepEqual([...router.matchAll(/router\.(post|get|put|delete|patch|all)\("([^"]+)"/g)].map((m) => `${m[1]} ${m[2]}`), ["post /sessions/:id", "post /sessions/:id/status"]);
+  const manager = readFileSync(path.resolve("server/runtime/sessions/manager.js"), "utf8");
+  for (const name of ["onHook", "onStatusLine"]) {
+    const from = manager.indexOf(`  function ${name}(`);
+    const body = manager.slice(from, manager.indexOf("\n  }\n", from));
+    assert.ok(body.length > 100, name);
+    for (const bad of ["typeInto", "write(", "startRun", "answer(", "create(", "resume(", "restart(", "spawn", "exec"]) assert.ok(!body.includes(bad), `${name} must not call ${bad}`);
+  }
+  // the mapped events only carry signals, a label, a limit hint and a few flags
+  const mapped = readFileSync(path.resolve("server/runtime/sessions/hooks.js"), "utf8");
+  assert.ok(!/typeInto|startRun|\.answer\(/.test(mapped));
 });

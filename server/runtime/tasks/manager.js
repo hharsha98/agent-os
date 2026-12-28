@@ -44,6 +44,7 @@ import {
   strayTools,
   timeLeftMs
 } from "./hand-on.js";
+import { createPermissionFiles, dropChatPairings } from "./permission-files.js";
 import { createTaskStore, holdsLock, isOpenState, TASK_ID_PATTERN } from "./store.js";
 
 export const TASK_AGENTS = ["hermes", "openclaw"];
@@ -126,7 +127,12 @@ export const NOTES = {
   longInstall: "The install took longer than 10 minutes. This task controls an app, so Agent OS asks again before it starts.",
   longInstallFull: "The install took longer than 10 minutes. This task has full access to this Mac, so Agent OS asks again before it starts.",
   detached: "A program that detached itself may still be running.",
+  keysPutBack: "A program changed Agent OS's own permission files during this task. Agent OS put them back.",
+  hermesAbsent: "Hermes is not running, so Agent OS could not check. Programs it started may still be running.",
+  programsEnded: "The programs it started were ended.",
   programUnchecked: "Agent OS could not check whether a program it started is still running.",
+  programUncheckedHold: "Agent OS could not check whether a program it started is still running. Press Stop to end it.",
+  programRunning: (command) => `a program it started is still running: ${command}. Press Stop to end it.`,
   noModel: "Hermes is installed but has no AI model yet. Choose one in Setup, then answer Yes.",
   cut: `\n\n[Agent OS cut this answer at ${MAX_ANSWER_CHARS} characters.]`
 };
@@ -254,21 +260,25 @@ const COMPUTER_TOOL = /computer/i;
 // The one honest sentence or two about how a task ended. From the event log, never from the helper's own word.
 export function resultNote({ state, access, toolsUsed = [], unconfirmed = false, stoppedByPerson = false, leftover = null, leftoverUnchecked = false }) {
   const parts = [];
+  // A full task: a command it started that still runs is said, never ended by Agent OS by itself (the task may have asked for it).
+  // While it is listed, the lock stays; the person reads what to do (Stop ends it).
+  const programs = access === "full" && typeof leftover === "string" ? NOTES.programRunning(leftover) : access === "full" && leftoverUnchecked ? NOTES.programUncheckedHold : "";
   if (state === "done") {
     parts.push(NOTES.notChecked);
-    // A full task: a command it started that still runs is said, never stopped (the task may have asked for it).
-    if (access === "full" && typeof leftover === "string") parts.push(`A program it started is still running: ${leftover}.`);
-    else if (access === "full" && leftoverUnchecked) parts.push(NOTES.programUnchecked);
+    if (programs) parts.push(`It is done, but ${programs}`);
     if (access === "web" && !toolsUsed.some((tool) => WEB_TOOL.test(tool.name))) parts.push(NOTES.noWeb);
     if (access === "computer" && !toolsUsed.some((tool) => COMPUTER_TOOL.test(tool.name))) parts.push(NOTES.noScreen);
   } else if (state === "failed") {
     parts.push("The helper did not finish, so there is no answer to rely on.");
+    if (programs) parts.push(programs.charAt(0).toUpperCase() + programs.slice(1));
   } else if (state === "stopped") {
     if (stoppedByPerson) parts.push(NOTES.personStopped);
     // "Stopped" is said only when it is known. Otherwise the sentence about the missing confirmation follows below.
     parts.push(unconfirmed ? "Agent OS told the helper to stop." : "The helper was stopped before it finished. Whatever it did before that may still be there.");
+    if (programs) parts.push(programs.charAt(0).toUpperCase() + programs.slice(1));
   } else if (state === "timed_out") {
     parts.push(unconfirmed ? "The helper ran out of time." : "The helper ran out of time and was stopped. Whatever it did before that may still be there.");
+    if (programs) parts.push(programs.charAt(0).toUpperCase() + programs.slice(1));
   } else if (state === "interrupted") {
     parts.push("Agent OS was closed while the helper worked. The work may be unfinished, so check it yourself before relying on it.");
   }
@@ -276,6 +286,16 @@ export function resultNote({ state, access, toolsUsed = [], unconfirmed = false,
   // Hermes's list does not show a program that detached itself (nohup, setsid), so the end is never claimed to be clean.
   if (access === "full" && (["stopped", "timed_out", "interrupted", "failed"].includes(state) || (state === "done" && unconfirmed))) parts.push(NOTES.detached);
   return parts.join(" ");
+}
+
+// A full task's run: the command Hermes still lists as running when the run ended (or that this could not be checked).
+// Only Hermes lists them; OpenClaw reports nothing of the kind, and nothing is invented for it.
+export function programsLeftIn(events) {
+  const left = events.find((event) => event?.type === "system" && typeof event.data?.leftover === "string");
+  return {
+    leftover: left ? oneLine(left.data.leftover, 60) : null,
+    leftoverUnchecked: events.some((event) => event?.type === "system" && event.data?.leftoverUnchecked === true)
+  };
 }
 
 // Did the work in Hermes really end? The helper program ending proves nothing: Hermes works in its own background program.
@@ -341,6 +361,17 @@ export function createTaskManager(deps = {}) {
       }
     });
   const pluginRefusal = deps.pluginRefusal || (() => getPluginHost()?.refusal() ?? null);
+  // The files that decide who may answer or what may start are held steady while a full task holds the lock (permission-files.js).
+  let defaultPermission = null;
+  const permission = () => {
+    if (deps.permissionFiles) return deps.permissionFiles;
+    const configDir = runtimePaths().config;
+    if (!defaultPermission || (defaultPermission.configDir !== configDir && !defaultPermission.isHeld())) defaultPermission = createPermissionFiles({ configDir });
+    return defaultPermission;
+  };
+  // After a restart of Agent OS during a full task the files may already hold a program's changes. So what lets others in is
+  // closed: every chat pairing goes (syncLock) and "let apps start" is switched off (here).
+  const restartDrop = deps.restartDrop || (() => setMcpAllowStart(false));
 
   const records = new Map(); // id -> plain record (what the store keeps)
   const lives = new Map(); // id -> things that must not be saved: timers, flags, the "ended" promise
@@ -372,7 +403,7 @@ export function createTaskManager(deps = {}) {
         .list()
         .then((all) => {
           for (const record of all) if (!records.has(record.id)) records.set(record.id, record);
-          syncLock();
+          syncLock({ restart: true });
         })
         .catch(() => {});
     }
@@ -385,8 +416,14 @@ export function createTaskManager(deps = {}) {
     return records.get(id) || (await store.get(id));
   }
 
-  // The flag lock.js keeps: set while a computer task is working, and after that until its end is certain.
-  function syncLock() {
+  // THE ONE PLACE the lock (lock.js) is set, and so the one place it can open. Every change of a task goes through update(),
+  // and update() ends here. A full task that holds the lock keeps Agent OS's permission files steady; right BEFORE the lock
+  // opens they are compared and put back (permission-files.js). When something can't be put back, the lock stays.
+  // `restart`: the very first look after Agent OS started. If a full task still holds then, the chat pairings are dropped first
+  // and what is left is remembered, so a key written after the restart does not outlive the lock either.
+  let fullHolderId = null; // the last full task that held: it gets the note when something was put back
+  let retryTimer = null;
+  function syncLock({ restart = false } = {}) {
     const working = [];
     const unconfirmed = [];
     for (const record of records.values()) {
@@ -396,7 +433,35 @@ export function createTaskManager(deps = {}) {
     // A full task that holds the lock decides what the lock refuses (lock.js), so it comes first.
     const isFull = (record) => record.access === "full";
     const holder = working.find(isFull) || unconfirmed.find(isFull) || working[0] || unconfirmed[0] || null;
+    let touched = null;
+    if (holder && isFull(holder)) {
+      fullHolderId = holder.id;
+      if (!permission().isHeld()) {
+        if (restart) dropChatPairings(permission().configDir);
+        permission().remember();
+        if (restart) void Promise.resolve(restartDrop()).catch(() => {});
+      }
+    } else if (permission().isHeld()) {
+      const result = permission().release();
+      if (!result.ok) {
+        // Something could not be put back: the lock stays (closed when unsure), and this is tried again soon.
+        lock(fullHolderId, { unconfirmed: true, access: "full" });
+        if (!retryTimer) {
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            syncLock();
+          }, 2000);
+          retryTimer.unref?.();
+        }
+        return null;
+      }
+      if (result.changed.length) {
+        touched = records.get(fullHolderId) || null;
+        if (touched) touched.note = [touched.note, NOTES.keysPutBack].filter(Boolean).join(" ");
+      }
+    }
     lock(holder?.id ?? null, { unconfirmed: holder !== null && !working.includes(holder), access: holder?.access });
+    return touched;
   }
 
   // The one place a record changes. Mutates now, then saves and tells whoever waits.
@@ -408,13 +473,15 @@ export function createTaskManager(deps = {}) {
       clearTimeout(live.expiryTimer);
       live.expiryTimer = null;
     }
-    syncLock();
+    const touched = syncLock();
     if (!isOpenState(record.state)) {
       if (live.controlTimer) clearInterval(live.controlTimer);
       live.controlTimer = null;
       live.resolveEnded();
     }
     if (record.state !== before) for (const listener of [...listeners]) listener(record);
+    // The note about put-back files may belong to another task than the one that changed (the last full one).
+    if (touched && touched !== record) void store.save(touched).catch(() => {});
     return store.save(record).catch(() => {});
   }
 
@@ -1174,7 +1241,7 @@ export function createTaskManager(deps = {}) {
   // ---- the end of a run: finish the task, or hand it on ------------------------------------
 
   // Why a hand-on may NOT happen now (null: it may). Every "no" here is a rule of the brief; when unsure, the answer is no.
-  async function handOnBlocker(record, live, meta, events, unconfirmed) {
+  async function handOnBlocker(record, live, meta, events, unconfirmed, programsHeld = false) {
     if (record.state !== "working") return "not working";
     if (record.handOn || !record.handOnTo) return "no hand-on planned or already used";
     // The person pressed Stop (task or "Hold to stop all"), or app control was switched off: a hand-on would undo that.
@@ -1185,6 +1252,8 @@ export function createTaskManager(deps = {}) {
     if (events.some((event) => event?.type === "approval" && event.allowed === false)) return "a step was refused";
     // Two helpers at once must never happen.
     if (unconfirmed) return "the first helper's end is not confirmed";
+    // A command the first helper started is still listed as running: a second helper now would be two at once.
+    if (programsHeld) return "a program the first helper started is still running";
     try {
       const gate = await getGate();
       if (!gate || gate.level < 1) return "the safety level no longer allows running";
@@ -1218,7 +1287,11 @@ export function createTaskManager(deps = {}) {
 
   async function finishOrHandOn(record, live, meta, events, unconfirmed) {
     const here = agentOf(record);
-    let outcome = { ...outcomeOf(record, live, meta, events, unconfirmed), unconfirmed };
+    // A full task whose run ended while Hermes still lists a command (or could not be asked): the answer goes out at once, but
+    // the lock stays until Stop ends the command or "It has stopped" passes Hermes's own check (item "programs" of the lock).
+    const programs = record.access === "full" ? programsLeftIn(events) : { leftover: null, leftoverUnchecked: false };
+    const programsHeld = programs.leftover !== null || programs.leftoverUnchecked;
+    let outcome = { ...outcomeOf(record, live, meta, events, unconfirmed), unconfirmed: unconfirmed || programsHeld, programsHeld };
     // OpenClaw used a tool its access does not allow: the answer can't be relied on, and nothing is handed on.
     if (here === "openclaw") {
       const stray = strayTools(record.access, events);
@@ -1242,7 +1315,7 @@ export function createTaskManager(deps = {}) {
       const failure = failureMayHandOn({ agent: here, meta, events });
       if (failure.may) why = failure.why;
     }
-    if (why && !(await handOnBlocker(record, live, meta, events, unconfirmed))) {
+    if (why && !(await handOnBlocker(record, live, meta, events, unconfirmed, programsHeld))) {
       const to = otherHelper(here);
       const earlier = answerSoFar(outcome, events);
       const notes = buildNotes({ helper: here, why, answer: earlier, activity: lastActivity(events, 30) });
@@ -1254,7 +1327,7 @@ export function createTaskManager(deps = {}) {
     }
     // No hand-on. A helper that said it was stuck did not do the task, even though its run ended well.
     if (stuckSaid) {
-      outcome = { ...outcome, state: "failed", note: `${helperName(here)} said it is stuck: ${why.replace(/[.\s]+$/, "")}. ${resultNote({ state: "failed", access: record.access, toolsUsed: outcome.toolsUsed, unconfirmed })}` };
+      outcome = { ...outcome, state: "failed", note: `${helperName(here)} said it is stuck: ${why.replace(/[.\s]+$/, "")}. ${resultNote({ state: "failed", access: record.access, toolsUsed: outcome.toolsUsed, unconfirmed, ...programs })}` };
     }
     await update(record, withHandOnWords(record, outcome, events));
   }
@@ -1290,9 +1363,7 @@ export function createTaskManager(deps = {}) {
   function outcomeOf(record, live, meta, events, unconfirmed) {
     const toolsUsed = toolsUsedFrom(events);
     // A full task: what the runner found still running when it ended (events with data.leftover / data.leftoverUnchecked).
-    const left = events.find((event) => event?.type === "system" && typeof event.data?.leftover === "string");
-    const leftover = left ? oneLine(left.data.leftover, 60) : null;
-    const leftoverUnchecked = events.some((event) => event?.type === "system" && event.data?.leftoverUnchecked === true);
+    const { leftover, leftoverUnchecked } = programsLeftIn(events);
     const base = { endedAt: iso(), activity: lastActivity(events), toolsUsed, answer: null };
     const status = meta?.status;
     const result = [...events].reverse().find((event) => event?.type === "result");
@@ -1301,13 +1372,13 @@ export function createTaskManager(deps = {}) {
     const finish = (state, note) => ({ ...base, state, note });
     if (status === "succeeded") {
       if (!result || !text || (outcome !== undefined && outcome !== "completed")) {
-        return finish("failed", resultNote({ state: "failed", access: record.access, toolsUsed, unconfirmed }));
+        return finish("failed", resultNote({ state: "failed", access: record.access, toolsUsed, unconfirmed, leftover, leftoverUnchecked }));
       }
       return { ...finish("done", resultNote({ state: "done", access: record.access, toolsUsed, unconfirmed, leftover, leftoverUnchecked })), answer: cutAnswer(text) };
     }
     if (live.controlLost) return finish("stopped", unconfirmed ? `${NOTES.controlLostOnly} ${NOTES.unconfirmed}` : NOTES.controlLost);
     const state = ["stopped", "timed_out", "interrupted"].includes(status) ? status : "failed";
-    const note = resultNote({ state, access: record.access, toolsUsed, unconfirmed, stoppedByPerson: live.stoppedByPerson });
+    const note = resultNote({ state, access: record.access, toolsUsed, unconfirmed, stoppedByPerson: live.stoppedByPerson, leftover, leftoverUnchecked });
     // Why it failed (for example: it looked at another app, so Agent OS stopped it) comes first.
     const why = state === "failed" ? oneLine([...events].reverse().find((event) => event?.type === "error")?.text, 300) : "";
     return finish(state, why ? `${why} ${note}` : note);
@@ -1364,7 +1435,9 @@ export function createTaskManager(deps = {}) {
       // A full helper can do much more than click, so the person's word is not enough: Hermes is asked again first.
       const verdict = await askAboutFullEnd(record);
       if (verdict.refused) return { refused: verdict.refused };
-      await update(record, { endAccepted: true, ...(verdict.confirmed ? { unconfirmed: false, note: NOTES.laterConfirmed } : {}) });
+      // Hermes itself said it is not running (F1's noGateway): the lock opens, but nothing was checked, and the note says so.
+      const absent = !verdict.confirmed ? { note: [record.note, NOTES.hermesAbsent].filter(Boolean).join(" ") } : {};
+      await update(record, { endAccepted: true, ...(verdict.confirmed ? { unconfirmed: false, programsHeld: false, note: NOTES.laterConfirmed } : absent) });
       return toView(record);
     }
     if (holdsLock(record)) await update(record, { endAccepted: true });
@@ -1384,7 +1457,9 @@ export function createTaskManager(deps = {}) {
     if (typeof adapter?.interruptTask !== "function") return { ended: false, error: "no answer" };
     try {
       const detected = await adapter.detect();
-      if (!detected?.installed) return { ended: false, noGateway: true };
+      // "Not installed" proves nothing: Hermes may still run. Only Hermes's own "gateway absent" (noGateway, from the
+      // interrupt) or its own "ended" opens the lock.
+      if (!detected?.installed) return { ended: false, error: "no answer" };
       return (await adapter.interruptTask({ detected, sessionId, access: "full" })) || { ended: false, error: "no answer" };
     } catch {
       return { ended: false, error: "no answer" };
@@ -1462,9 +1537,9 @@ export function createTaskManager(deps = {}) {
         : record.note?.startsWith(NOTES.controlLostOnly)
           ? NOTES.controlLost
           : record.state === "done"
-          ? resultNote({ state: "done", access: record.access, toolsUsed: record.toolsUsed })
+          ? `${resultNote({ state: "done", access: record.access, toolsUsed: record.toolsUsed })}${record.programsHeld ? ` ${NOTES.programsEnded}` : ""}`
           : `${by}${NOTES.laterConfirmed}`;
-    await update(record, { unconfirmed: false, note });
+    await update(record, { unconfirmed: false, programsHeld: false, note });
   }
 
   // For list_agents: could a helper that is not on this computer be installed after the person's Yes? Remembered for a

@@ -42,7 +42,7 @@ import {
   pageKeyFromSubprotocols,
   parseHostHeader
 } from "../local-session.js";
-import { isFullTaskHolding } from "../tasks/lock.js";
+import { fullLockNumber, isFullTaskHolding } from "../tasks/lock.js";
 import { isSessionId } from "./errors.js";
 
 // ws closes a socket that sends a bigger message (close code 1009).
@@ -190,8 +190,20 @@ function closeWord(reason) {
   return typeof reason === "string" && Object.hasOwn(CLOSE_CODES, reason) ? reason : "attach_failed";
 }
 
+// The one line a terminal window shows when its typing is dropped because a helper has full access.
+export const TYPING_OFF_LINE = "Typing is off while a helper has full access to this Mac.";
+
+// Typing (an "in" frame) is dropped while a full task holds the lock. `seen` is the lock number this window was last told
+// about, so the line is shown once per lock, not once per key. -> { drop, notice (text or null), seen }.
+export function typingFilter(frame, seen) {
+  if (frame?.t !== "in" || !isFullTaskHolding()) return { drop: false, notice: null, seen };
+  const number = fullLockNumber();
+  return { drop: true, notice: seen === number ? null : TYPING_OFF_LINE, seen: number };
+}
+
 function serveAttachment(ws, sessionId, manager) {
   const attachmentId = crypto.randomUUID();
+  let noticedLock = 0;
   let detach = null;
   let closed = false;
 
@@ -242,7 +254,12 @@ function serveAttachment(ws, sessionId, manager) {
     const frame = parseClientFrame(data, isBinary);
     if (!frame) return;
     // A helper with full access could type into a terminal session through here: while one holds the lock, nothing is typed.
-    if (isFullTaskHolding() && frame.t === "in") return;
+    const typing = typingFilter(frame, noticedLock);
+    if (typing.drop) {
+      noticedLock = typing.seen;
+      if (typing.notice) attachment.send({ t: "notice", text: typing.notice });
+      return;
+    }
     ready.then((ok) => {
       if (ok && !closed) dispatch(manager, sessionId, attachmentId, frame);
     });

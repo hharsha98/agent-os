@@ -51,6 +51,15 @@ test("a task that keeps the lock shows even after a reload, says so when done to
   assert.equal(h.trackTasks(h.EMPTY_TRACK, [{ ...held, holdsLock: false }], NOW).results.length, 0, "settled: not shown after a reload");
 });
 
+test("a task that is done but a program it started still runs: shown as a warning with the server's words, answer available", () => {
+  const view = h.resultView(task({ state: "done", unconfirmed: true, holdsLock: true, answer: "4", note: "It is done, but a program it started is still running: npm run dev. Press Stop to end it." }));
+  assert.equal(view.tone, "warn");
+  assert.equal(view.text, "It is done, but a program it started is still running: npm run dev. Press Stop to end it.");
+  assert.equal(view.canShowAnswer, true);
+  assert.match(h.LOCK_HELD_PROGRAM_TEXT, /already with the app that asked/);
+  assert.match(h.LOCK_HELD_PROGRAM_TEXT, /Press Stop to end it/);
+});
+
 test("a result that is not confirmed stays until it is dismissed, and changes when Hermes confirms later", () => {
   const id = task().id;
   let state = h.trackTasks(h.EMPTY_TRACK, [task({ id, state: "working" })], NOW);

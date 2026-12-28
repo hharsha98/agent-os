@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import os from "node:os";
 import path from "node:path";
+import { heldBytes, noteOwnWrite } from "./tasks/permission-files.js";
 
 export const RUNTIME_VERSION = "0.4.3";
 const runtimeContext = new AsyncLocalStorage();
@@ -95,6 +96,16 @@ export async function ensureRuntimeStore() {
 }
 
 export async function readJson(filePath, fallback = null) {
+  // While a helper has full access, a few permission files are held steady: what Agent OS remembered wins over the disk
+  // (see tasks/permission-files.js).
+  const remembered = heldBytes(filePath);
+  if (remembered !== undefined) {
+    try {
+      return remembered === null ? fallback : JSON.parse(remembered.toString("utf8"));
+    } catch {
+      return fallback;
+    }
+  }
   try {
     return JSON.parse(await fs.readFile(filePath, "utf8"));
   } catch {
@@ -108,8 +119,12 @@ export async function writeJson(filePath, data) {
     path.dirname(filePath),
     `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`
   );
-  await fs.writeFile(tempPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+  const text = `${JSON.stringify(data, null, 2)}\n`;
+  await fs.writeFile(tempPath, text, { mode: 0o600 });
   try {
+    // Agent OS's own write while a full task holds the lock is what is remembered from now on. Before the rename: if the lock
+    // opens in between, the person's change (switching something off) must not be taken for a program's and put back.
+    noteOwnWrite(filePath, text);
     await renameOver(tempPath, filePath);
   } catch (error) {
     await fs.rm(tempPath, { force: true }).catch(() => {});

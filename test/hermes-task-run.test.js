@@ -1751,7 +1751,11 @@ test("full: apps that were named are opened first; the lists, prompt and plan ar
   assert.deepEqual(job.toolsets, TOOL_GROUPS.full);
   assert.equal(job.budgetSeconds, 1800);
   assert.equal(plan.timeoutMs, 30 * 60 * 1000);
-  assert.equal(job.cwd, (await import("node:os")).homedir());
+  // A full task works in its own empty folder, not the home folder; the prompt names the home folder.
+  assert.equal(job.cwd, "/tmp/rundir");
+  assert.equal(plan.cwd, "/tmp/rundir");
+  assert.ok(job.prompt.includes(`The person's home folder is ${(await import("node:os")).homedir()}.`));
+  assert.ok(!taskPrompt({ task: "x", access: "web", apps: [] }).includes("home folder"));
   assert.ok(job.agentOsHome);
   assert.ok(!JSON.stringify(TOOL_GROUPS.full).match(/browser|memory|cron|messag|delegate|mcp/));
   assert.equal((await hermes.buildTaskRun({ taskId: "t", task: "x", access: "web", apps: [], detected: { path: "/h" }, runDir: "/tmp/rundir" })).timeoutMs, 600000);

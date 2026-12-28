@@ -27,6 +27,7 @@ import {
   helperName,
   dataWarnings,
   dismissResult,
+  LOCK_HELD_PROGRAM_TEXT,
   LOCK_HELD_TEXT,
   guardLeftMs,
   activityView,
@@ -305,11 +306,11 @@ function ResultRow({ task, onPin, onDismiss, onChanged }: { task: TaskView; onPi
       </div>
       {task.holdsLock ? (
         <>
-          <p className="os-handed__quiet">{LOCK_HELD_TEXT}</p>
+          <p className="os-handed__quiet">{task.state === "done" ? LOCK_HELD_PROGRAM_TEXT : LOCK_HELD_TEXT}</p>
           <div className="os-handed__settle">
             <button type="button" className="os-btn os-btn--secondary" disabled={busy !== ""} onClick={() => void settle("stop")}>
               <Square size={14} aria-hidden="true" />
-              {busy === "stop" ? "Stopping…" : "Stop again"}
+              {busy === "stop" ? "Stopping…" : task.state === "done" ? "Stop" : "Stop again"}
             </button>
             <button type="button" className="os-btn os-btn--ghost" disabled={busy !== ""} onClick={() => void settle("ended")}>
               It has stopped

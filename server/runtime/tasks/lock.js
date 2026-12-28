@@ -13,6 +13,8 @@
 let workingTaskId = null;
 let workingAccess = null;
 let endIsUnconfirmed = false;
+// Counts the times a full task took the lock (not held -> held). A terminal window says "Typing is off" once per number.
+let fullLockEpoch = 0;
 
 // The kinds of task that use the screen (and so take the lock): app control, and full access.
 export function usesScreen(access) {
@@ -26,9 +28,16 @@ export const UNCONFIRMED_LOCK_MESSAGE =
   "Hermes has not confirmed that it stopped, so it may still be controlling this Mac. Open the warning in the Agent OS window first: press Stop again, or say there that it has stopped.";
 
 export function setComputerTaskWorking(id, { unconfirmed = false, access = "computer" } = {}) {
+  const wasFull = workingTaskId !== null && workingAccess === "full";
   workingTaskId = typeof id === "string" && id ? id : null;
   workingAccess = workingTaskId ? access : null;
   endIsUnconfirmed = workingTaskId !== null && unconfirmed === true;
+  if (!wasFull && workingTaskId !== null && workingAccess === "full") fullLockEpoch += 1;
+}
+
+// Which full lock this is (0 = none yet). Changes each time a full task takes the lock anew.
+export function fullLockNumber() {
+  return fullLockEpoch;
 }
 
 export function isComputerTaskWorking() {

@@ -104,7 +104,10 @@ A key is like a password. Claude Code and Cursor keep it readable in their setti
 - A brake on secret places: a file tool or command that names `~/.ssh`, `~/.aws`, keychains, browser logins, `.env` files, password databases or Agent OS's own data stops the task.
 - Stop ends the work, then the commands Hermes started in the background, and says "stopped" only when Hermes confirms that none is listed as running.
 - While a full task works (or is not confirmed as stopped), Agent OS refuses every change over its own web address except Stop, No and switching things off. So the helper cannot say Yes for you, raise the safety level or hand itself another task through Agent OS.
-- You press "It has stopped" only after Agent OS asked Hermes again: if Hermes says it still works, or does not answer, the lock stays.
+- A full task that ended normally keeps that lock while Hermes still lists a command it started (or the list could not be read): the answer reaches the asking app at once, the card says "It is done, but a program it started is still running" and Stop ends the command.
+- You press "It has stopped" only after Agent OS asked Hermes again: if Hermes says it still works, or does not answer (also when Hermes seems not to be installed), the lock stays.
+- Agent OS's own permission files (safety level, connection key, start switch, chat pairings, connections, scheduler jobs) are held steady meanwhile: what a program wrote into them during the task is put back before the lock opens, and the card says so.
+- The task works in its own empty folder; the prompt names your home folder.
 
 **What is only told to the AI** (instructions to the model, not a lock)
 

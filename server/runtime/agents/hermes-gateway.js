@@ -64,12 +64,39 @@ export function parseAttach(stdout) {
   return { url, protocols };
 }
 
+// Hermes ends `gateway attach` without a gateway with a verdict line "gateway <state>: <reason>" (state: absent, starting,
+// draining, inaccessible, incompatible or conflict). With --json it goes to stderr and, as "message", into the JSON on
+// stdout; the exit code is 5 for absent AND for starting, so only the word says which. "absent" is the one state that
+// means nothing holds the gateway's lock. -> true only for a line that starts with "gateway absent".
+export function saysGatewayAbsent(stdout, stderr) {
+  const lines = [];
+  for (const text of [stderr, stdout]) {
+    for (const line of String(text ?? "").split(/\r?\n/)) {
+      lines.push(line);
+      if (line.trim().startsWith("{")) {
+        try {
+          const message = JSON.parse(line)?.message;
+          if (typeof message === "string") lines.push(...message.split(/\r?\n/));
+        } catch {
+          // not JSON: the plain line was already added
+        }
+      }
+    }
+  }
+  return lines.some((line) => /^gateway absent(?::|\s|$)/.test(line.trim()));
+}
+
+// `noGateway` is set only on positive proof: the command ended by itself (an exit code, not a timeout, a signal or a
+// missing program) AND said "gateway absent". Anything else may be a slow or busy Hermes that still works.
 function runAttach(hermesPath, args, env, timeoutMs) {
   return new Promise((resolve, reject) => {
-    execFile(hermesPath, args, { env, timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout) => {
+    execFile(hermesPath, args, { env, timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
       // The error's own text can hold the command's output, so it is never passed on.
-      if (error) reject(plainError("Hermes could not attach to its gateway.", { attachFailed: true }));
-      else resolve(String(stdout));
+      if (error) {
+        const endedByItself = typeof error.code === "number" && !error.killed && !error.signal;
+        const noGateway = endedByItself && saysGatewayAbsent(stdout, stderr);
+        reject(plainError("Hermes could not attach to its gateway.", { attachFailed: true, ...(noGateway ? { noGateway: true } : {}) }));
+      } else resolve(String(stdout));
     });
   });
 }
@@ -321,8 +348,8 @@ export async function interruptHermesSession({ hermesPath, env, sessionId, timeo
     const result = await interruptSession(gateway, sessionId, { waitMs: Math.max(1000, timeoutMs - 1000), processes });
     return { ended: result.ended };
   } catch (error) {
-    // `noGateway`: attaching failed and none was started, so no gateway answers: nothing of Hermes runs (best reading of a failed attach).
-    return { ended: false, error: String(error?.message || "Hermes could not be interrupted."), ...(error?.attachFailed === true ? { noGateway: true } : {}) };
+    // `noGateway`: Hermes itself said "gateway absent" (see runAttach); a slow, busy or failing attach proves nothing.
+    return { ended: false, error: String(error?.message || "Hermes could not be interrupted."), ...(error?.noGateway === true ? { noGateway: true } : {}) };
   } finally {
     gateway?.close();
   }

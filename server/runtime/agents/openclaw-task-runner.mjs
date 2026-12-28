@@ -41,7 +41,7 @@ import {
   readStartTime,
   rememberDescendants
 } from "./process-watch.js";
-import { ASK_TIMEOUT_MS, createQuestionDesk } from "./step-questions.js";
+import { ASK_TIMEOUT_MS, createQuestionDesk, createQuietLog } from "./step-questions.js";
 
 // How long after OpenClaw's own limit (budgetSeconds) this program stops it by itself, if OpenClaw has not ended.
 export const STOP_AFTER_EXTRA_SECONDS = 30;
@@ -88,6 +88,8 @@ export function parseJobLine(line) {
   const out = { openclawPath, args, prompt, cwd, budgetSeconds, eventWord };
   // A full task: programs started under a terminal are reported (never ended).
   if (job.terminals === true) out.terminals = true;
+  // "Don't ask me during a full task": only an exact false counts, and only with the screen (without it there is nothing to ask about).
+  if (job.askSteps === false && job.gate !== undefined) out.askSteps = false;
   // A full task with the screen: where the question channel is. The folder is the runner's to create; the socket lies inside it.
   if (job.gate !== undefined) {
     const g = job.gate;
@@ -221,7 +223,9 @@ function tokenFits(given, token) {
 }
 
 // -> { desk, close() }. `desk` answers/asks; the server listens on gate.socket.
-export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = ASK_TIMEOUT_MS, rootPid = null, list = listProcesses, everyMs = 250, ownHelpers = undefined } = {}) {
+export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = ASK_TIMEOUT_MS, rootPid = null, list = listProcesses, everyMs = 250, ownHelpers = undefined, askSteps = true } = {}) {
+  // The person's switch (job.askSteps === false): the gate sends a note for each step it allowed, and each becomes one line. Never otherwise.
+  const quiet = askSteps === false ? createQuietLog(write) : null;
   // While a question is open what OpenClaw runs is watched: the look at the gate's FIRST hello is the baseline (OpenClaw's own helpers); at the
   // opening, every 250 ms, and once more right before a Yes is passed on, every program below OpenClaw that is not in the baseline is a command, and
   // makes the question No ("other_step"). No hello, a look that fails, or something unexplained before the hello is No too. A command that starts and
@@ -305,6 +309,7 @@ export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = 
         }
         if (message.kind === "note") {
           if (typeof message.terminalUsed === "string") write({ type: "system", data: { terminalUsed: message.terminalUsed.slice(0, 80) } });
+          if (quiet && typeof message.withoutAsking === "string") quiet.note(message.withoutAsking.slice(0, 4000));
           socket.end();
           continue;
         }
@@ -385,7 +390,7 @@ function startOpenclaw(job, { exit }) {
   let channel = null;
   if (job.gate) {
     try {
-      channel = openQuestionChannel(job.gate, { rootPid: child.pid });
+      channel = openQuestionChannel(job.gate, { rootPid: child.pid, askSteps: job.askSteps });
     } catch (error) {
       writeTextLine(`Could not open the question channel: ${error?.message || error}`);
     }

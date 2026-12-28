@@ -60,6 +60,7 @@ import Banner from "./Banner";
 import { CopyButton, SnippetTabs } from "./ConnectSnippets";
 import type { Snippet } from "./ConnectSnippets";
 import SafetyAlwaysReady from "./SafetyAlwaysReady";
+import SafetyStepQuestions from "./SafetyStepQuestions";
 import SetupModal from "./SetupModal";
 
 // These are small local reads and writes, like the rest of the Safety page.
@@ -331,6 +332,8 @@ export default function SafetyConnectedApps() {
           {status?.notCleanStop === true && !switchChecked(status) ? (
             <p className="os-saf-mcp__note" role="status" data-testid="not-clean-stop">{NOT_CLEAN_STOP_TEXT}</p>
           ) : null}
+
+          <SafetyStepQuestions />
 
           {chat ? (
             <div className="os-saf-mcp__block" role="group" aria-labelledby="os-saf-mcp-chat-title" data-testid="chat-answer-block">

@@ -4,6 +4,9 @@
 //
 //   GET  /              { tasks: TaskView[], chatAnswer }  newest first, waiting and working ones first, at most 30; chatAnswer is
 //                       { allowed, pending: { code } | null } (the Yes in the chat, ./chat-answer.js) or null if it cannot be read
+//   GET  /step-questions   -> { ask: boolean }   "Don't ask me during a full task" (tasks/step-questions.js); ask false = the helper does not ask
+//   PUT  /step-questions   { ask: true|false } -> 200 { ask } | 400 | 403 { error:"window_only" } (turning questions OFF only from the window itself);
+//                       refused 409 while a full task holds the lock (full-lock-guard.js: deny by default, not in its table)
 //   POST /:id/answer    (a "yes" only from the window's own page, not with the launch token alone) { answer: "yes"|"no", fingerprint } -> 200 { task } | 400 | 404 { error:"not_found" } | 409 { error, message }
 //   POST /:id/step      (a "Yes" only from the window) { questionId, allow: true|false } -> 200 { task } | 400 | 403 | 404 | 409 { error, message }
 //                       the person's answer to a risky step the helper of a FULL task asked about (stepQuestion on the task)
@@ -13,6 +16,7 @@ import express from "express";
 import { TASK_ID_PATTERN } from "./store.js";
 import { getChatAnswer } from "./chat-answer.js";
 import { getTaskManager } from "./manager.js";
+import { getAskSteps, setAskSteps } from "./step-questions.js";
 
 // `isWindow(req)` says whether a request comes from the Agent OS window itself (not a script holding the launch token).
 // It is asked for every "yes". With none given, a "yes" is refused: this fails closed.
@@ -33,6 +37,33 @@ export function createTasksRouter({ manager, isWindow, chatStatus = () => getCha
         .then(() => chatStatus())
         .catch(() => null);
       res.json({ tasks: list, chatAnswer: chatAnswer ?? null });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // Before every "/:id" route, so an id can never swallow it (those are all POST today; this keeps it so).
+  router.get("/step-questions", async (_req, res, next) => {
+    try {
+      res.json({ ask: await getAskSteps() });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.put("/step-questions", async (req, res, next) => {
+    try {
+      const ask = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body.ask : undefined;
+      if (typeof ask !== "boolean") {
+        res.status(400).json({ error: "invalid_ask", message: "Send ask: true or false." });
+        return;
+      }
+      // Like a Yes: the more open way (no questions) is only for the person at the window, never a script with the launch token.
+      if (ask === false && !(typeof isWindow === "function" && isWindow(req) === true)) {
+        res.status(403).json({ error: "window_only", message: "Only the Agent OS window can turn the questions off." });
+        return;
+      }
+      res.json(await setAskSteps(ask));
     } catch (error) {
       next(error);
     }

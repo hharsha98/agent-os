@@ -7,6 +7,10 @@ import { LEFTOVER_ENDED_LINE, LEFTOVER_STUCK_LINE, LEFTOVER_UNCHECKED_LINE } fro
 export const ASK_EVENT_NAME = "AGENT_OS_EVENT";
 export const ASK_EVENT_PREFIX = `${ASK_EVENT_NAME} `;
 export const ASKED_BY = ["person", "timeout", "stopped", "too_late", "nobody_there", "other_step", "too_long", "limit", "no_time", "no_look"];
+// "Don't ask me during a full task": one line per step that was allowed without a question (see agents/step-questions.js), and the one line
+// that says more were done. The fixed words are checked here, so no other text can pass as one of these lines.
+export const QUIET_PREFIX = "Did this without asking (your setting): ";
+export const QUIET_MORE_LINE = "More steps like this are not listed.";
 export const isEventWord = (word) => typeof word === "string" && /^[0-9a-f]{32}$/.test(word);
 
 export function askEventLine(event, word) {
@@ -63,13 +67,19 @@ export function askEventFromObject(evt) {
     if (!id || typeof evt.allowed !== "boolean" || !ASKED_BY.includes(evt.by)) return null;
     return { type: "asked", id, allowed: evt.allowed, by: evt.by };
   }
-  if (evt.type === "system" && evt.data && typeof evt.data === "object") return systemEvent(evt.data);
+  if (evt.type === "system" && evt.data && typeof evt.data === "object") return systemEvent(evt.data, evt.text);
   return null;
 }
 
 // What the runner found still running, or ended, or could not check; and a terminal the helper used. Field by field, nothing else passes.
-function systemEvent(data) {
+function systemEvent(data, text) {
   const cut = (value, max) => String(value).replace(/\s+/g, " ").trim().slice(0, max);
+  if (data.withoutAsking === true) {
+    return typeof text === "string" && text.startsWith(QUIET_PREFIX) && text.length > QUIET_PREFIX.length
+      ? { type: "system", text: cut(text, 300), data: { withoutAsking: true } }
+      : null;
+  }
+  if (data.withoutAskingMore === true) return text === QUIET_MORE_LINE ? { type: "system", text: QUIET_MORE_LINE, data: { withoutAskingMore: true } } : null;
   if (typeof data.terminalUsed === "string") {
     const out = { terminalUsed: data.terminalUsed.slice(0, 80) };
     if (typeof data.program === "string") out.program = data.program.slice(0, 60);

@@ -8,6 +8,7 @@
 
 import crypto from "node:crypto";
 import { markHidden } from "./visible-marks.js";
+import { QUIET_MORE_LINE, QUIET_PREFIX } from "./openclaw-ask-line.js";
 
 export const ASK_TIMEOUT_MS = 270000;
 export const MAX_APP_TEXT_CHARS = 2000;
@@ -35,6 +36,25 @@ export function oneLine(text, max = 300) {
 
 // An app question as one line, marks shown. Never cut: ask() refuses a longer one before it is shown.
 const appText = (text) => oneLine(text, Infinity);
+
+// "Don't ask me during a full task": a step that would have been a question is allowed at once and written down, one line each.
+// At most 200 lines per task, then ONE line that says more were done. The text of the question is cut so a line is 300 characters at most.
+export const MAX_QUIET_LINES = 200;
+export { QUIET_MORE_LINE, QUIET_PREFIX };
+export const quietLineText = (text) => `${QUIET_PREFIX}${oneLine(text, 300)}`.slice(0, 300);
+// -> a counter; note(text) writes the event through out() and says true (the step is allowed).
+export function createQuietLog(out) {
+  let count = 0;
+  return {
+    note(text) {
+      count += 1;
+      if (count <= MAX_QUIET_LINES) out({ type: "system", text: quietLineText(text), data: { withoutAsking: true } });
+      else if (count === MAX_QUIET_LINES + 1) out({ type: "system", text: QUIET_MORE_LINE, data: { withoutAskingMore: true } });
+      return true;
+    },
+    count: () => count
+  };
+}
 
 // `out(object)` writes an event. -> { ask({kind, text, app}) -> Promise<boolean>, answer(object) -> boolean, stop() }.
 export function createQuestionDesk({ out, timeoutMs = ASK_TIMEOUT_MS, now = Date.now, newId = newQuestionId } = {}) {

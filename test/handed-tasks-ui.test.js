@@ -363,3 +363,11 @@ test("full access: OpenClaw with the screen reads like Hermes's card", () => {
   assert.match(h.accessText(task({ agent: "openclaw", access: "full" })).text, /Not the screen/, "an older server says nothing: the old words");
   assert.equal(h.accessText(task({ agent: "hermes", access: "full" })).text, "This whole Mac: the web, your files, commands, screen, mouse and keyboard.");
 });
+
+test("a working full task whose questions are off says so on its card; nothing else does", () => {
+  assert.equal(h.NO_QUESTIONS_NOTE, "Works without asking (your setting)");
+  assert.equal(h.noQuestionsText(task({ state: "working", access: "full", noQuestions: true })), "Works without asking (your setting)");
+  for (const over of [{ noQuestions: false }, {}, { noQuestions: true, access: "web" }, { noQuestions: true, state: "done" }, { noQuestions: "true" }]) {
+    assert.equal(h.noQuestionsText(task({ state: "working", access: "full", ...over })), null, JSON.stringify(over));
+  }
+});

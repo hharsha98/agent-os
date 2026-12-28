@@ -521,7 +521,7 @@ test('a key another chat saved meanwhile is used: no pairing, and the yes carrie
 
 const FULL_WARNINGS = [
   'This lets Hermes use this whole Mac for this one task, until it ends (30 minutes at most): the web, your files, commands, and the screen, mouse and keyboard.',
-  'It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. When Hermes asks about a dangerous command, Agent OS asks you.',
+  'It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. Hermes decides itself which commands are dangerous, and may delete files without asking. When it does ask, Agent OS asks you.',
   "It can't use password apps or Agent OS itself. It asks you before it uses a terminal window, another AI app or System Settings.",
   'The helper controls the mouse, so these questions protect against its mistakes, not against a program that wants to get around them.',
   'What it reads, in files and on the screen, goes to the AI model Hermes uses.',

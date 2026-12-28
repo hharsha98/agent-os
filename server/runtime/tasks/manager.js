@@ -25,6 +25,7 @@ import { makeRunDir as defaultMakeRunDir } from "../agents/routes.js";
 import path from "node:path";
 import { getExecutionGateStatus, isMachineControlActive, machineControlSwitchedOffCount, setExecutionGateStatus } from "../execution-gate.js";
 import { getMcpAccessStatus, setMcpAllowStart } from "../mcp-access.js";
+import { getAskSteps } from "./step-questions.js";
 import { getPluginHost, isPluginStarted } from "../plugin-host.js";
 import { readJson, runtimePaths, writeJson } from "../store.js";
 import { getRunManager } from "../runs/run-manager.js";
@@ -209,9 +210,9 @@ function cardWarnings(record, { firstCard = record.firstTime === true, screenOf 
   return [
     ...(firstCard ? [FIRST_TIME_WARNING] : []),
     ...(record.install ? record.install.lines : []),
-    ...warningsFor({ agent: record.agent, access: record.access, apps: record.appsResolved, screen: screenOf(record.agent) }),
+    ...warningsFor({ agent: record.agent, access: record.access, apps: record.appsResolved, screen: screenOf(record.agent), askSteps: record.askSteps !== false }),
     ...(record.handOnTo
-      ? [handOnWarning({ from: record.agent, to: record.handOnTo, access: record.access, fromScreen: screenOf(record.agent), toScreen: screenOf(record.handOnTo) })]
+      ? [handOnWarning({ from: record.agent, to: record.handOnTo, access: record.access, fromScreen: screenOf(record.agent), toScreen: screenOf(record.handOnTo), askSteps: record.askSteps !== false })]
       : []),
     ...(record.follows ? [followLine()] : [])
   ];
@@ -235,22 +236,30 @@ const allowsOneTaskControl = (record) =>
 
 // The sentence that says what the helper can't use and what it asks about first: the same for both helpers.
 export const FULL_APPS_LINE = "It can't use password apps or Agent OS itself. It asks you before it uses a terminal window, another AI app or System Settings.";
+// "Don't ask me during a full task" is on (the person's own switch in Safety): this one sentence takes the place of the two above and of the
+// sentence about Hermes's questions. Part of the card, so part of the fingerprint: the Yes is given for what it says.
+export const NO_QUESTIONS_LINE =
+  "It will not ask you again: it can delete files, run dangerous commands, change System Settings and use terminals and other AI apps on its own. You turned the questions off in Safety. It can't use password apps or Agent OS itself.";
+// Hermes decides itself which commands are dangerous (live test 2026-12-28: its own check let `rm -rf` of a folder through), so the card says so.
+export const HERMES_ASKS_LINE = "Hermes decides itself which commands are dangerous, and may delete files without asking. When it does ask, Agent OS asks you.";
 // The honest limit of those questions (also on the question itself, in the page): they are a brake, not a wall.
 export const FULL_LIMIT_LINE = "The helper controls the mouse, so these questions protect against its mistakes, not against a program that wants to get around them.";
 
 // The sentences the card shows about where the task's content goes. Written here and only here, and part of the
 // fingerprint, so the window cannot show a softer text than the one the Yes was given for.
-export function warningsFor({ agent, access, apps = [], screen = hasScreenFor(agent) }) {
+// `askSteps === false`: the questions are off (only a full task; an OpenClaw without the screen has no such questions anyway).
+export function warningsFor({ agent, access, apps = [], screen = hasScreenFor(agent), askSteps = true }) {
   const name = agentName(agent);
   if (access === "web") return [`The task goes to the AI model ${name} uses and to its web search service.`];
   if (access === "full") {
+    const quiet = askSteps === false && !(agent === "openclaw" && !screen);
     const lines = [
       fullTextFor(agent, screen),
       agent === "openclaw"
         ? "It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. It does not check commands for danger first, and nothing stops it from opening places that hold keys or passwords. When it is done, Agent OS ends the programs it left running, even if the task asked to keep one."
-        : "It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. When Hermes asks about a dangerous command, Agent OS asks you.",
+        : `It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it.${quiet ? "" : ` ${HERMES_ASKS_LINE}`}`,
       // An OpenClaw without the screen has neither the app questions nor a mouse: its card says only what is true for it.
-      ...(agent === "openclaw" && !screen ? [] : [FULL_APPS_LINE, FULL_LIMIT_LINE]),
+      ...(agent === "openclaw" && !screen ? [] : quiet ? [NO_QUESTIONS_LINE] : [FULL_APPS_LINE, FULL_LIMIT_LINE]),
       `What it reads, in files and on ${agent === "openclaw" && !screen ? "web pages" : "the screen"}, goes to the AI model ${name} uses.`
     ];
     for (const app of apps) {
@@ -292,6 +301,8 @@ export function activityLine(event) {
   if (event.type === "tool") return oneLine(event.text || event.name || "", ACTIVITY_CHARS);
   if (event.type === "approval") return oneLine(`${event.allowed ? "Allowed" : `Refused${event.why ? ` (${event.why})` : ""}`}: ${event.text || ""}`, ACTIVITY_CHARS);
   if (event.type === "text") return oneLine(event.text, ACTIVITY_CHARS);
+  // A step done without a question (the person's switch in Safety); the runner wrote the whole line, at most 300 characters.
+  if (event.type === "system" && (event.data?.withoutAsking === true || event.data?.withoutAskingMore === true)) return oneLine(event.text, 300);
   if (event.type === "ask") return oneLine(`Asked you about a step: ${cleanHelperLine(event.text, 120)}`, ACTIVITY_CHARS);
   if (event.type === "asked") {
     if (event.by === "person") return event.allowed ? "You allowed a step." : "You said No to a step.";
@@ -466,6 +477,8 @@ export function createTaskManager(deps = {}) {
   const now = deps.now || (() => Date.now());
   const getGate = deps.gate || getExecutionGateStatus;
   const getAccess = deps.access || getMcpAccessStatus;
+  // "Don't ask me during a full task": true = the helper asks (the public default). Read when the card is made and again when a helper starts.
+  const readAskSteps = deps.askSteps || getAskSteps;
   const machineControlActive = deps.machineControl || isMachineControlActive;
   const switchedOffCount = deps.machineControlSwitchedOffCount || machineControlSwitchedOffCount;
   const resolveApp = deps.resolveApp || defaultResolveApp;
@@ -977,6 +990,8 @@ export function createTaskManager(deps = {}) {
       // Why the last question ended without the step being done, in a plain sentence (null when nothing like that happened).
       stepEnded: record.state === "working" ? record.stepEnded || null : null,
       // Whether this helper can use the screen in a full task (the card's words depend on it). Null for the other kinds of access.
+      // True: the helper that works now does not ask about risky steps (the person's switch in Safety was off when it started).
+      noQuestions: record.access === "full" && record.noQuestions === true,
       hasScreen: record.access === "full" ? (record.screens?.[agentOf(record)] ?? hasScreen(agentOf(record))) === true : null,
       blockedBy
     };
@@ -1145,6 +1160,8 @@ export function createTaskManager(deps = {}) {
     }
     // One hand-on at most, and only to a helper that is installed and can do this access. A hand-on never installs anything.
     const handOnTo = await handOnTarget(agent, access);
+    // The person's switch, as it is now: it goes on the card (and into the fingerprint) and is kept on the record. Only a full task has such questions.
+    const quiet = access === "full" && (await Promise.resolve().then(readAskSteps).catch(() => true)) === false;
     // From here to the end there is no await: the count of waiting questions and the new one can never race.
     await ensureLoaded();
     const reasonText = typeof reason === "string" ? reason : "";
@@ -1159,6 +1176,7 @@ export function createTaskManager(deps = {}) {
         (record.follows ? record.whatWasWrong : null) === (followed ? whatWasWrong.trim() : null) &&
         Boolean(record.install) === Boolean(install) &&
         (record.firstTime === true) === firstCard &&
+        (record.askSteps === false) === quiet &&
         record.appsResolved.map((app) => app.path).join("\n") === resolved.map((app) => app.path).join("\n")
     );
     if (same) {
@@ -1195,6 +1213,7 @@ export function createTaskManager(deps = {}) {
           }
         : {}),
       ...(firstCard ? { firstTime: true } : {}),
+      ...(quiet ? { askSteps: false } : {}),
       activity: [],
       runId: null,
       answer: null,
@@ -1310,6 +1329,11 @@ export function createTaskManager(deps = {}) {
       }
       runDir = await makeRunDir(agent);
       const left = handOn ? timeLeftMs({ access: record.access, startedMs: Date.parse(record.startedAt), nowMs: now() }) : null;
+      // Questions are off for this helper only when the card said so AND the switch is still off now (turning them on again always wins).
+      const noQuestions =
+        record.access === "full" && record.askSteps === false && (await Promise.resolve().then(readAskSteps).catch(() => true)) === false;
+      const quietHere = noQuestions && (agent === "hermes" || hasScreen(agent) === true);
+      if ((record.noQuestions === true) !== quietHere) await update(record, { noQuestions: quietHere });
       const plan = await adapter.buildTaskRun({
         taskId: record.id,
         task: record.task,
@@ -1319,6 +1343,7 @@ export function createTaskManager(deps = {}) {
         notes: handOn ? handOn.notes : record.notes,
         // Only the first helper may say STUCK, and only when somebody could take over.
         handOn: !handOn && Boolean(record.handOnTo),
+        ...(noQuestions ? { askSteps: false } : {}),
         ...(handOn ? { budgetSeconds: Math.max(1, Math.floor(left / 1000)) } : {}),
         detected,
         runDir

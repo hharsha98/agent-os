@@ -659,8 +659,8 @@ test("the hand-on sentence of a full task follows what each helper can do: with 
   assert.equal(to(false), "If Hermes can't start, OpenClaw does the task instead. It can't use the screen, and it does not check commands for danger first.");
   assert.equal(to(true), "If Hermes can't start, OpenClaw does the task instead. It does not check commands for danger first.");
   const back = (fromScreen) => handOnWarning({ from: "openclaw", to: "hermes", access: "full", fromScreen });
-  assert.equal(back(false), "If OpenClaw gets stuck, Hermes goes on with the same task. Hermes can also use the screen, mouse and keyboard, and when Hermes asks about a dangerous command, Agent OS asks you.");
-  assert.equal(back(true), "If OpenClaw gets stuck, Hermes goes on with the same task. When Hermes asks about a dangerous command, Agent OS asks you.");
+  assert.equal(back(false), "If OpenClaw gets stuck, Hermes goes on with the same task. Hermes can also use the screen, mouse and keyboard. Hermes decides itself which commands are dangerous, and may delete files without asking. When it does ask, Agent OS asks you.");
+  assert.equal(back(true), "If OpenClaw gets stuck, Hermes goes on with the same task. Hermes decides itself which commands are dangerous, and may delete files without asking. When it does ask, Agent OS asks you.");
   for (const text of [to(false), to(true), back(false), back(true)]) assert.doesNotMatch(text, /says No/);
   assert.equal(handOnWarning({ from: "hermes", to: "openclaw", access: "web" }), "If Hermes gets stuck, OpenClaw goes on with the same task and the same limits.");
 });

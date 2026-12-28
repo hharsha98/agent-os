@@ -5,6 +5,8 @@
 import { ApiError, request } from "./api";
 import { usableChatAnswer } from "./ui/chatAnswerShared";
 import { withTimeout } from "./ui/homeShared";
+import { usableStepAnswer } from "./ui/stepQuestionsShared";
+import type { StepQuestionsStatus } from "./ui/stepQuestionsShared";
 
 export type TaskState =
   | "waiting_for_yes"
@@ -88,6 +90,8 @@ export interface TaskView {
   stepEnded?: { id: string; text: string } | null;
   // Whether this helper can use the screen in a full task (the card's words). Missing on an older server.
   hasScreen?: boolean | null;
+  // True: the helper that works now does not ask about risky steps (the person's switch in Safety was off when it started). Missing = false.
+  noQuestions?: boolean;
 }
 
 // A risky step the helper of a FULL task asks about. `text` is the helper's own words (the whole command, up to 4000 characters):
@@ -202,4 +206,21 @@ export function taskProblem(error: unknown): string {
   if (error instanceof Error && error.message === "Agent OS did not answer in time.") return error.message;
   if (error instanceof Error && error.message === UNREADABLE) return UNREADABLE;
   return "Couldn't reach Agent OS.";
+}
+
+// "Don't ask me during a full task" (Safety). null = the server does not know the switch (an older one) or sent something odd: the page then hides it.
+export async function getStepQuestions(): Promise<StepQuestionsStatus | null> {
+  try {
+    return usableStepAnswer(await withTimeout(request<unknown>("/api/tasks/step-questions"), TASK_LIMITS_MS.list));
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+// ask:false turns the questions off: only the confirmation of the Safety page sends it. A refusal throws (409 while a full task works).
+export async function setStepQuestions(ask: boolean): Promise<StepQuestionsStatus> {
+  const answer = usableStepAnswer(await withTimeout(request<unknown>("/api/tasks/step-questions", { method: "PUT", body: JSON.stringify({ ask }) }), TASK_LIMITS_MS.list));
+  if (!answer) throw new Error(UNREADABLE);
+  return answer;
 }

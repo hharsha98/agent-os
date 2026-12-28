@@ -69,7 +69,8 @@ export function splitStuck(text) {
 
 // The sentence on the question (and so part of what the Yes is tied to). Said only when a hand-on is really possible.
 // `fromScreen` / `toScreen`: whether each helper can use the screen in a full task (the manager asks the helper programs).
-export function handOnWarning({ from, to, access, fromScreen = from !== "openclaw", toScreen = to !== "openclaw" }) {
+const HERMES_DECIDES = "Hermes decides itself which commands are dangerous, and may delete files without asking.";
+export function handOnWarning({ from, to, access, fromScreen = from !== "openclaw", toScreen = to !== "openclaw", askSteps = true }) {
   const a = helperName(from);
   const b = helperName(to);
   if (access !== "full") return `If ${a} gets stuck, ${b} goes on with the same task and the same limits.`;
@@ -78,9 +79,15 @@ export function handOnWarning({ from, to, access, fromScreen = from !== "opencla
       ? `If ${a} can't start, ${b} does the task instead. It does not check commands for danger first.`
       : `If ${a} can't start, ${b} does the task instead. It can't use the screen, and it does not check commands for danger first.`;
   }
+  // The person's switch "Don't ask me during a full task" is off: the second helper does not ask either, and the sentence says so.
+  if (askSteps === false) {
+    return fromScreen
+      ? `If ${a} gets stuck, ${b} goes on with the same task, and it will not ask you either (your setting).`
+      : `If ${a} gets stuck, ${b} goes on with the same task. ${b} can also use the screen, mouse and keyboard, and it will not ask you before a dangerous command or System Settings (your setting).`;
+  }
   return fromScreen
-    ? `If ${a} gets stuck, ${b} goes on with the same task. When ${b} asks about a dangerous command, Agent OS asks you.`
-    : `If ${a} gets stuck, ${b} goes on with the same task. ${b} can also use the screen, mouse and keyboard, and when ${b} asks about a dangerous command, Agent OS asks you.`;
+    ? `If ${a} gets stuck, ${b} goes on with the same task. ${HERMES_DECIDES} When it does ask, Agent OS asks you.`
+    : `If ${a} gets stuck, ${b} goes on with the same task. ${b} can also use the screen, mouse and keyboard. ${HERMES_DECIDES} When it does ask, Agent OS asks you.`;
 }
 
 // What the person and the asking app read when a task changed hands.

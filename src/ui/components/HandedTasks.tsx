@@ -26,6 +26,7 @@ import {
   cardKey,
   controllingText,
   handedOnText,
+  noQuestionsText,
   helperName,
   dataWarnings,
   dismissResult,
@@ -334,6 +335,7 @@ function WorkingRow({ task, now, lost, onStopped }: { task: TaskView; now: numbe
           <p className="os-handed__workline">{lost ? lostContactText(task) : installing ? installingText(task, now) : workingText(task, now)}</p>
           {answeredInText(task) ? <p className="os-handed__quiet">{answeredInText(task)}</p> : null}
           {handedOnText(task) ? <p className="os-handed__quiet">{visibleText(handedOnText(task) ?? "")}</p> : null}
+          {noQuestionsText(task) ? <p className="os-handed__quiet">{noQuestionsText(task)}</p> : null}
           {lost ? null : <p className="os-handed__activity">{visibleText(activity.text)}</p>}
           {activity.detail && !lost ? (
             <details className="os-handed__details">

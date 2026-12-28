@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 // server/runtime/tasks/permission-files.js
-var PERMISSION_FILES = Object.freeze(["execution-gate.json", "mcp-access.json", "chat-answer.json", "connections.local.json", "scheduler.jobs.json"]);
+var PERMISSION_FILES = Object.freeze(["execution-gate.json", "mcp-access.json", "chat-answer.json", "connections.local.json", "scheduler.jobs.json", "step-questions.json"]);
 var UNREADABLE = Symbol("unreadable");
 
 // server/runtime/store.js

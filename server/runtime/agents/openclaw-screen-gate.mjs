@@ -95,7 +95,7 @@ export function rowsOfView(content) {
 // cancel(by) }. `notify(obj)` tells the runner something without a question. Everything else is for tests.
 export function createGate({
   toClient, toDriver, ask, notify = () => {}, judge = createAppJudge({ remember: false }),
-  listWindows = defaultWindowList, listProcesses = defaultProcessList, ownPid = process.pid, platform = process.platform
+  listWindows = defaultWindowList, listProcesses = defaultProcessList, ownPid = process.pid, platform = process.platform, askSteps = true
 }) {
   const pending = new Map(); // id -> { kind, args }
   const approved = new Set(); // "ask" apps the person said Yes to (lower-case name)
@@ -109,7 +109,11 @@ export function createGate({
   const openIds = new Set(); // ids of calls that arrived and are not finished
   const keyOf = (name) => String(name).toLowerCase().replace(/\.app$/, "").replace(/[\s._-]+/g, "");
 
-  async function askPerson(name, group, why) {
+  // "Don't ask me during a full task" (the person's own switch; only an exact `false` turns the questions off). The ONE place of the decision:
+  // what would be a question is allowed at once, and its words wait in `quietNotes` until the call has passed every other check (a refused call
+  // leaves no "did this" line). The limits of questions (too long to read, one at a time) do not apply.
+  const asking = askSteps !== false;
+  async function askPerson(name, group, why, quietNotes) {
     const key = keyOf(name);
     // Opening System Settings changes nothing yet: only a call with actions (`why`) is a change.
     const changes = group === "settings" && Boolean(why);
@@ -120,6 +124,11 @@ export function createGate({
         : group === "terminal"
           ? `The helper wants to use ${name}. Anything open in it can be controlled too, also Claude Code or Codex.`
           : `The helper wants to use the app ${name} on the screen.`;
+    if (!asking) {
+      quietNotes.push(changes || group !== "settings" ? text : `The helper wants to open ${name} and look at it.`);
+      approved.add(key);
+      return true;
+    }
     const open = ask({ kind: "app", app: name, group: group === "settings" && !changes ? "other" : group || "other", text });
     question = open;
     try {
@@ -136,6 +145,8 @@ export function createGate({
   // -> null (go on) or the sentence for the error result.
   async function judgeTarget({ pid = null, name = null }, { acting, actions }) {
     const target = { pid, app: name };
+    const quietNotes = [];
+    const flush = () => quietNotes.splice(0).forEach((words) => notify({ withoutAsking: words }));
     const found = await judge.classify(target);
     const shown = found.name || name || "that app";
     if (found.rule === "never") return appRefusedMessage(shown);
@@ -146,9 +157,9 @@ export function createGate({
       if (group === "settings" && actions) {
         // System Settings: looking after one Yes, but every call that changes something is its own question.
         const words = actionsInWords(actions, viewRows);
-        if (words.length > MAX_WORDS) return "That step is too long for the person to read. Send fewer actions.";
-        if (!(await askPerson(shown, "settings", words))) return `The person did not allow this step in ${shown}.`;
-      } else if (!approved.has(key) && !(await askPerson(shown, group, ""))) {
+        if (asking && words.length > MAX_WORDS) return "That step is too long for the person to read. Send fewer actions.";
+        if (!(await askPerson(shown, "settings", words, quietNotes))) return `The person did not allow this step in ${shown}.`;
+      } else if (!approved.has(key) && !(await askPerson(shown, group, "", quietNotes))) {
         return `The person did not allow the helper to use ${shown}.`;
       }
     }
@@ -160,11 +171,13 @@ export function createGate({
       // The window check is the LAST one: a question can take minutes, and the windows change meanwhile.
       const front = await frontProblem(pid);
       if (front) return front;
+      flush();
       if (found.rule === "ask" && fullAppGroup(found.name || name || "") === "terminal" && !terminalsTold.has(keyOf(shown))) {
         terminalsTold.add(keyOf(shown));
         notify({ terminalUsed: shown });
       }
     }
+    flush();
     return null;
   }
 
@@ -387,7 +400,9 @@ function main() {
     toClient: write(process.stdout),
     toDriver: (object) => { try { driver.stdin.write(`${JSON.stringify(object)}\n`); } catch { gate.driverGone(); } },
     ask: (question) => askRunner(socketPath, token, { ...question, pid: process.pid }),
-    notify: (note) => { const open = askRunner(socketPath, token, { kind: "note", ...note }); open.answer.catch(() => {}); }
+    notify: (note) => { const open = askRunner(socketPath, token, { kind: "note", ...note }); open.answer.catch(() => {}); },
+    // The person's switch, told by the plan through the gate's environment: only the exact "1" turns the questions off.
+    askSteps: process.env.AGENT_OS_GATE_QUIET !== "1"
   });
 
   // The first thing the gate does: tell the runner it is up (and which process it is). What runs below OpenClaw at that moment is OpenClaw's own.

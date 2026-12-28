@@ -294,6 +294,12 @@ export function handedOnText(task: Pick<TaskView, "handedOn" | "state">): string
   return start;
 }
 
+// The card of a running full task whose questions are off ("Don't ask me during a full task" in Safety).
+export const NO_QUESTIONS_NOTE = "Works without asking (your setting)";
+export function noQuestionsText(task: Pick<TaskView, "state" | "access" | "noQuestions">): string | null {
+  return task.state === "working" && task.access === "full" && task.noQuestions === true ? NO_QUESTIONS_NOTE : null;
+}
+
 export function workingText(task: TaskView, now: number): string {
   const who = task.handedOn ? helperName(task.handedOn.to) : task.agentLabel;
   return `${who} is working for ${askerName(task)} · ${elapsedText(liveSeconds(task, now))}`;

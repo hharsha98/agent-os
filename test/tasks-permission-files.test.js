@@ -64,7 +64,7 @@ const doneView = async (s, id) => until(async () => {
 });
 
 test("the list: every file that decides who may answer or what may start, and nothing outside the config folder", () => {
-  assert.deepEqual([...PERMISSION_FILES].sort(), ["chat-answer.json", "connections.local.json", "execution-gate.json", "mcp-access.json", "scheduler.jobs.json"]);
+  assert.deepEqual([...PERMISSION_FILES].sort(), ["chat-answer.json", "connections.local.json", "execution-gate.json", "mcp-access.json", "scheduler.jobs.json", "step-questions.json"]);
   for (const name of PERMISSION_FILES) assert.equal(path.basename(name), name);
 });
 

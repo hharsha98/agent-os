@@ -23,7 +23,7 @@ import { createAppJudge, defaultPsComm } from "./app-judge.js";
 import { connectGateway, interruptHermesSession, interruptSession, listProcesses, listProcessesSurely, workState } from "./hermes-gateway.js";
 import { TOOL_GROUPS } from "./hermes-task-tools.js";
 import { secretPlace } from "./secret-places.js";
-import { ASK_TIMEOUT_MS, createQuestionDesk } from "./step-questions.js";
+import { ASK_TIMEOUT_MS, createQuestionDesk, createQuietLog } from "./step-questions.js";
 import { ancestorsOf, defaultProcessList, findAiInside, plainRole } from "./screen-guards.js";
 import { markHidden } from "./visible-marks.js";
 import { cleanUpLeftovers, createTerminalWatch, createWorkerWatch, listProcesses as listProcessesWithStart } from "./process-watch.js";
@@ -701,7 +701,12 @@ export function startTask(job, io, deps = {}) {
     }
     return answerLimit;
   }
+  // "Don't ask me during a full task" (the person's own switch, in the job only for a full task): every step that would be a question
+  // is allowed at once and written down. The ONE place of this decision; the limits of questions (10, unanswered, other_step ...) are not met.
+  const asking = !(full && job.askSteps === false);
+  const quiet = createQuietLog(out);
   async function askPerson(question) {
+    if (!asking) return quiet.note(question.text);
     const limit = await answerLimitMs();
     if (limit === 0) return desk.refuse("no_time"); // Hermes itself would give up before the person could answer
     return desk.ask({ ...question, timeoutMs: limit });
@@ -756,7 +761,7 @@ export function startTask(job, io, deps = {}) {
           app: name,
           // Opening System Settings changes nothing yet: every input there is its own question (below).
           group: fullAppGroup(name) === "settings" ? "other" : fullAppGroup(name) || "other",
-          text: fullAppGroup(name) === "settings" ? `The helper wants to open ${name} and look at it. Every change there needs its own Yes.` : `The helper wants to use the app ${name} on the screen.`
+          text: fullAppGroup(name) === "settings" ? `The helper wants to open ${name} and look at it.${asking ? " Every change there needs its own Yes." : ""}` : `The helper wants to use the app ${name} on the screen.`
         }).then(async (yes) => {
           if (yes) {
             approvedApps.add(key);
@@ -989,23 +994,29 @@ export function startTask(job, io, deps = {}) {
     if (full && verdict.dangerous && !stopping && !violation) {
       // A command of this task that is still running (Hermes's own list; with its own settings: a shell below the worker) means the helper has
       // gone on: No at once. A look that fails asks the person.
-      let running = false;
-      let blind = false;
-      if (opened.length > 0) {
-        running = true; // a screen action of Hermes is still open: it has gone on, whatever it is waiting for
-      } else if (watching) {
-        const rows = await freshRows();
-        workerWatch.look(rows);
-        running = workerWatch.commandRunning(rows) === true;
+      let yes;
+      if (!asking) {
+        // The person's own switch: no question, so nothing about running commands or unreadable lists applies (those only keep an answer meaningful).
+        yes = await askPerson({ kind: "command", text: command });
       } else {
-        // Hermes's own list. A list that can't be read, also not after one more try, is No: nobody can tell whether the helper has gone on.
-        // (Hermes saying the call is not there for a session with its own settings is handled above, through `watching`.)
-        let listed = await listProcesses(gateway, sessionId, { timeoutMs: 2000 }).catch(() => ({ ok: false }));
-        if (!listed.ok && !listed.unsupported) listed = await listProcesses(gateway, sessionId, { timeoutMs: 2000 }).catch(() => ({ ok: false }));
-        running = listed.ok && listed.running.length > 0;
-        blind = !listed.ok && !listed.unsupported;
+        let running = false;
+        let blind = false;
+        if (opened.length > 0) {
+          running = true; // a screen action of Hermes is still open: it has gone on, whatever it is waiting for
+        } else if (watching) {
+          const rows = await freshRows();
+          workerWatch.look(rows);
+          running = workerWatch.commandRunning(rows) === true;
+        } else {
+          // Hermes's own list. A list that can't be read, also not after one more try, is No: nobody can tell whether the helper has gone on.
+          // (Hermes saying the call is not there for a session with its own settings is handled above, through `watching`.)
+          let listed = await listProcesses(gateway, sessionId, { timeoutMs: 2000 }).catch(() => ({ ok: false }));
+          if (!listed.ok && !listed.unsupported) listed = await listProcesses(gateway, sessionId, { timeoutMs: 2000 }).catch(() => ({ ok: false }));
+          running = listed.ok && listed.running.length > 0;
+          blind = !listed.ok && !listed.unsupported;
+        }
+        yes = blind ? desk.refuse("no_look") : running ? desk.refuse("other_step") : await askPerson({ kind: "command", text: command });
       }
-      const yes = blind ? desk.refuse("no_look") : running ? desk.refuse("other_step") : await askPerson({ kind: "command", text: command });
       verdict = yes ? { allow: true, why: "the person said Yes to this step" } : { allow: false, why: "the person was asked and did not say Yes" };
     }
     // An input into a terminal or an editor (an "ask" app the person said Yes to): refused while an AI works inside it, or
@@ -1018,11 +1029,15 @@ export function startTask(job, io, deps = {}) {
         // The question is built from the call's own arguments, never from Hermes's short command (it shortens). Missing, unreadable or not
         // matching the command's action = No. Too long = No (the desk refuses it, never cuts it).
         const step = settingsStepText(call?.args, command, state.elements);
+        const windowMoved = async () => POINTER_COMMAND.test(command) && isMac && !windowsStayed(state.places, await approvedPlaces(), state.target?.windowId);
         let yes = false;
-        if (step !== null) {
+        if (!asking) {
+          // No question to read, so the words only go into the line that is written down. A window that moved is still refused, before that line.
+          if (!(await windowMoved())) yes = await askPerson({ kind: "app", app: found.name, group: "settings", text: `The helper wants to change something in ${found.name}: ${step ?? command}` });
+        } else if (step !== null) {
           yes = await askPerson({ kind: "app", app: found.name, group: "settings", text: `The helper wants to change something in ${found.name}: ${step}` });
           // The person took time: a window that moved meanwhile is refused for a click.
-          if (yes && POINTER_COMMAND.test(command) && isMac && !windowsStayed(state.places, await approvedPlaces(), state.target?.windowId)) yes = false;
+          if (yes && (await windowMoved())) yes = false;
         }
         if (!yes) verdict = { allow: false, why: "the person did not allow this step in System Settings" };
       } else if (group === "terminal") {

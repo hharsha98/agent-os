@@ -512,7 +512,7 @@ var TASK_ACCESS_HELP = {
   talk: "talk: the helper only thinks and answers. It reads nothing outside the task text and uses no tools.",
   web: "web: the helper may search the web and read web pages. It cannot touch files or apps.",
   computer: "computer: the helper may look at and control the apps named in apps on this Mac, with the screen, mouse and keyboard.",
-  full: "full: the helper may use the web, the person's files, commands and the whole screen of this Mac together. Choose it when the task needs files or commands, or more than one of these."
+  full: "full: the normal choice for every task that is more than thinking or reading the web: the helper may use this whole Mac, the web, files, commands, screen, mouse and keyboard. A full task locks Agent OS until it is done (only Stop and No work meanwhile). It works only on a Mac: on another system it is refused and the answer says so."
 };
 var TASK_OUTPUT_SCHEMA = {
   type: "object",
@@ -638,7 +638,7 @@ var TOOLS = [
         access: {
           type: "string",
           enum: ["talk", "web", "computer", "full"],
-          description: `What the helper may use. Choose the least that is enough. ${TASK_ACCESS_HELP.talk} ${TASK_ACCESS_HELP.web} ${TASK_ACCESS_HELP.computer} ${TASK_ACCESS_HELP.full}`
+          description: `What the helper may use. Choose full for everything that is not a pure question or pure reading on the web; choose talk, web or computer only when that is clearly enough, or the person asked for less. ${TASK_ACCESS_HELP.talk} ${TASK_ACCESS_HELP.web} ${TASK_ACCESS_HELP.computer} ${TASK_ACCESS_HELP.full}`
         },
         apps: {
           type: "array",

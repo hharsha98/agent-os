@@ -651,3 +651,27 @@ test("a full question for OpenClaw never speaks of the screen or the mouse, in t
   assert.equal(lines.filter((line) => /screen|mouse/.test(line)).join(), lines.find((line) => line.includes("It can't use the screen, mouse or keyboard.")), "only the line that says it can't");
   assert.equal(warningsFor({ agent: "hermes", access: "full", apps: [] }).at(-1), "What it reads, in files and on the screen, goes to the AI model Hermes uses.");
 });
+
+// ---- Brief G2: the screen for both helpers, and the person's answers to risky steps -------------------------------------
+
+test("the hand-on sentence of a full task follows what each helper can do: with the screen it loses 'can't use the screen'", () => {
+  const to = (toScreen) => handOnWarning({ from: "hermes", to: "openclaw", access: "full", toScreen });
+  assert.equal(to(false), "If Hermes can't start, OpenClaw does the task instead. It can't use the screen, and it does not check commands for danger first.");
+  assert.equal(to(true), "If Hermes can't start, OpenClaw does the task instead. It does not check commands for danger first.");
+  const back = (fromScreen) => handOnWarning({ from: "openclaw", to: "hermes", access: "full", fromScreen });
+  assert.equal(back(false), "If OpenClaw gets stuck, Hermes goes on with the same task. Hermes can also use the screen, mouse and keyboard, and when Hermes asks about a dangerous command, Agent OS asks you.");
+  assert.equal(back(true), "If OpenClaw gets stuck, Hermes goes on with the same task. When Hermes asks about a dangerous command, Agent OS asks you.");
+  for (const text of [to(false), to(true), back(false), back(true)]) assert.doesNotMatch(text, /says No/);
+  assert.equal(handOnWarning({ from: "hermes", to: "openclaw", access: "web" }), "If Hermes gets stuck, OpenClaw goes on with the same task and the same limits.");
+});
+
+test("a step the person (or Agent OS) said No to is never handed on, and a question counts as a tool that ran", async () => {
+  const { stepRefused, toolRan } = await import("../server/runtime/tasks/hand-on.js");
+  assert.equal(stepRefused([{ type: "asked", id: "q", allowed: false, by: "person" }]), true);
+  assert.equal(stepRefused([{ type: "asked", id: "q", allowed: false, by: "timeout" }]), true);
+  assert.equal(stepRefused([{ type: "approval", allowed: false }]), true);
+  assert.equal(stepRefused([{ type: "asked", id: "q", allowed: true, by: "person" }]), false);
+  assert.equal(toolRan([{ type: "ask", id: "q", kind: "command", text: "x" }]), true);
+  const events = [{ type: "asked", id: "q", allowed: false, by: "person" }, { type: "error", text: "x", code: "crashed" }];
+  assert.deepEqual(failureMayHandOn({ agent: "hermes", meta: { status: "failed" }, events }), { may: false });
+});

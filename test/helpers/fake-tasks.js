@@ -29,6 +29,13 @@ export function fakeRunManager() {
     started: [],
     stopped: [],
     failNext: null,
+    // What the server wrote to a runner's open input (sendToRun). `sendResult` false (or a function) makes the pipe fail.
+    sent: [],
+    sendResult: true,
+    sendToRun(id, object) {
+      api.sent.push([id, object]);
+      return typeof api.sendResult === "function" ? api.sendResult(id, object) : api.sendResult;
+    },
     async startRun(plan) {
       if (api.failNext) {
         const error = api.failNext;
@@ -171,7 +178,11 @@ export async function makeTaskStack(overrides = {}) {
     mail: { name: "Mail", path: "/Applications/Mail.app", realName: "Mail" },
     maps: { name: "Maps", path: "/Applications/Maps.app", realName: "Maps" },
     terminal: { name: "Terminal", path: "/System/Applications/Utilities/Terminal.app", realName: "Terminal" },
-    sneaky: { name: "Sneaky", path: "/Applications/Sneaky.app", realName: "Terminal" }
+    sneaky: { name: "Sneaky", path: "/Applications/Sneaky.app", realName: "Terminal" },
+    // For a full task: a password app (never), System Settings (asked about while it works), and a link that is really a password app.
+    "keychain access": { name: "Keychain Access", path: "/System/Applications/Utilities/Keychain Access.app", realName: "Keychain Access" },
+    "system settings": { name: "System Settings", path: "/System/Applications/System Settings.app", realName: "System Settings" },
+    sneakier: { name: "Sneakier", path: "/Applications/Sneakier.app", realName: "Passwords" }
   };
   const helperSetup = fakeHelperSetup();
   const permissionFiles = createPermissionFiles({ configDir });

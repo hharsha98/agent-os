@@ -73,7 +73,7 @@ import QuitQuestion, { useDesktopQuit } from "./components/QuitQuestion";
 import { SessionsListProvider, useLiveSessionCount, useSessionsList } from "./useSessionsList";
 import { UpdatesProvider, useUpdates } from "./useUpdates";
 import { useHandedTasks } from "./useHandedTasks";
-import { questionBadgeText, waitingTasks } from "./handedTasksShared";
+import { questionBadgeText, stepQuestionTasks, waitingTasks } from "./handedTasksShared";
 import { AGENTS_ORDER } from "./agentsShared";
 import { UPDATE_DOT_TIP, anyUpdateAvailable, firstAvailableAgent } from "./updatesShared";
 import { PALETTE_EVENT } from "./palette";
@@ -218,7 +218,8 @@ function ShellFrame({ page, onNavigate, demoPublic, children }: ShellProps) {
   const quitQuestion = useDesktopQuit();
   // Tasks that a connected app hands to Agent OS: the question card is on every page; the top bar badge brings it back.
   const handed = useHandedTasks(!demoPublic);
-  const handedQuestions = waitingTasks(handed.tasks).length;
+  // A new task's question and a risky step a working helper asks about count the same.
+  const handedQuestions = waitingTasks(handed.tasks).length + stepQuestionTasks(handed.tasks).length;
   const [handedShowTick, setHandedShowTick] = useState(0);
   // SP4 alerts from the shared sessions list (ruling R22). The badge counts agent sessions that wait for you (K22) and
   // opens the one that has waited longest; a list that could not be refreshed shows no badge, as the menu shows no count.

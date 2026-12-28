@@ -5,6 +5,8 @@
 //   GET  /              { tasks: TaskView[], chatAnswer }  newest first, waiting and working ones first, at most 30; chatAnswer is
 //                       { allowed, pending: { code } | null } (the Yes in the chat, ./chat-answer.js) or null if it cannot be read
 //   POST /:id/answer    (a "yes" only from the window's own page, not with the launch token alone) { answer: "yes"|"no", fingerprint } -> 200 { task } | 400 | 404 { error:"not_found" } | 409 { error, message }
+//   POST /:id/step      (a "Yes" only from the window) { questionId, allow: true|false } -> 200 { task } | 400 | 403 | 404 | 409 { error, message }
+//                       the person's answer to a risky step the helper of a FULL task asked about (stepQuestion on the task)
 //   POST /:id/stop      -> 200 { task } | 404   (on a task whose end Hermes has not confirmed: asks Hermes once more)
 //   POST /:id/ended     (window only, like a "yes") the person says that Hermes has stopped -> 200 { task } | 403 | 404
 import express from "express";
@@ -52,6 +54,36 @@ export function createTasksRouter({ manager, isWindow, chatStatus = () => getCha
         return;
       }
       const result = await tasks().answer(req.params.id, { answer, fingerprint, from: "window" });
+      if (result.ok) {
+        res.json({ task: result.task });
+      } else if (result.error === "not_found") {
+        res.status(404).json({ error: "not_found" });
+      } else {
+        res.status(409).json({ error: result.error, message: result.message });
+      }
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // The same checks as a task's Yes: a Yes only from the Agent OS window itself (not a script with the launch token), a No from
+  // anywhere that is let in. A connected app's MCP key opens /mcp and nothing here.
+  router.post("/:id/step", async (req, res, next) => {
+    try {
+      if (!TASK_ID_PATTERN.test(req.params.id)) {
+        res.status(404).json({ error: "not_found" });
+        return;
+      }
+      const { questionId, allow } = req.body || {};
+      if (typeof questionId !== "string" || !questionId || typeof allow !== "boolean") {
+        res.status(400).json({ error: "invalid_answer", message: "Send questionId and allow (true or false)." });
+        return;
+      }
+      if (allow === true && !(typeof isWindow === "function" && isWindow(req) === true)) {
+        res.status(403).json({ error: "window_only", message: "Only the Agent OS window can say Yes." });
+        return;
+      }
+      const result = await tasks().answerStep(req.params.id, { questionId, allow });
       if (result.ok) {
         res.json({ task: result.task });
       } else if (result.error === "not_found") {

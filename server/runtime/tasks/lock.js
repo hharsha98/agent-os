@@ -51,6 +51,12 @@ export function isFullTaskHolding() {
   return workingTaskId !== null && workingAccess === "full";
 }
 
+// Which task holds the full lock (null when none does). The one route that stays open for a full task's own risky-step
+// question (full-lock-guard.js) is open for this task only.
+export function fullTaskHolderId() {
+  return isFullTaskHolding() ? workingTaskId : null;
+}
+
 // The answer a route sends when it refuses because of the lock.
 export function computerTaskLockBody() {
   const message = endIsUnconfirmed ? UNCONFIRMED_LOCK_MESSAGE : isFullTaskHolding() ? FULL_TASK_LOCK_MESSAGE : COMPUTER_TASK_LOCK_MESSAGE;

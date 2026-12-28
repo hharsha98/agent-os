@@ -6,7 +6,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { cliCwd } from "../cli-cwd.js";
 import { runCommand } from "../safety.js";
-import { buildTaskRun as buildOpenclawTaskRun, taskSupport as openclawTaskSupport } from "./openclaw-task.js";
+import { buildTaskRun as buildOpenclawTaskRun, fullHasScreen as openclawFullHasScreen, taskSupport as openclawTaskSupport } from "./openclaw-task.js";
 import {
   cachedFeatures,
   openclawFallbackPaths,
@@ -583,7 +583,9 @@ function safetyAction(actionId, detected) {
 }
 
 // A task handed over by a connected app (logic in openclaw-task.js).
-const taskSupport = (detected, access) => openclawTaskSupport(detected, access);
+const taskSupport = (detected, access, env) => openclawTaskSupport(detected, access, env);
+// Does a full task get the screen from OpenClaw? Only when the screen program that Hermes installed is found.
+const fullHasScreen = (env) => openclawFullHasScreen(env);
 const buildTaskRun = async (args) => buildOpenclawTaskRun(args, wholeDocumentParser);
 
 export default {
@@ -597,6 +599,7 @@ export default {
   safetyStatus,
   buildRun,
   taskSupport,
+  fullHasScreen,
   buildTaskRun,
   parseLine,
   service,

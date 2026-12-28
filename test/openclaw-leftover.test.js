@@ -224,17 +224,73 @@ test("cleanUpLeftovers: the identity is read again right before each signal, and
   await cleanUpLeftovers([{ pid: 4242, start: "S", command: "stubborn" }], deps);
   assert.deepEqual(signals, [[4242, "SIGTERM"], [4242, "SIGKILL"]]);
   assert.ok(reads >= 3, `identity read before each signal (${reads})`);
-  assert.deepEqual(written, [`${LEFTOVER_STUCK_LINE}stubborn\n`]);
+  assert.deepEqual(written, [`${LEFTOVER_STUCK_LINE}stubborn [pid 4242, S]\n`]); // changed: the line now ends with pid and start time
   // a start time that cannot be read: nothing is signalled, "could not end"
   signals.length = 0;
   written.length = 0;
   await cleanUpLeftovers([{ pid: 4243, start: "S", command: "mystery" }], { ...deps, readStart: async () => ({ state: "unknown" }) });
   assert.deepEqual(signals, []);
-  assert.deepEqual(written, [`${LEFTOVER_STUCK_LINE}mystery\n`]);
+  assert.deepEqual(written, [`${LEFTOVER_STUCK_LINE}mystery [pid 4243, S]\n`]);
   // never pid <= 1 or the runner itself
   signals.length = 0;
   written.length = 0;
   await cleanUpLeftovers([{ pid: 1, start: "S", command: "init" }, { pid: 0, start: "S", command: "z" }, { pid: process.pid, start: "S", command: "me" }], deps);
   assert.deepEqual(signals, []);
   assert.deepEqual(written, []);
+});
+
+test("every program that could not be ended gets its own line (up to 20), then one line for the rest; each line ends with pid and start", { skip }, async () => {
+  const entries = Array.from({ length: 23 }, (_, i) => ({ pid: 5000 + i, start: "Mon Dec 28 10:00:00 2026", command: `sleep ${i}` }));
+  const lines = [];
+  let clock = 0;
+  await cleanUpLeftovers(entries, {
+    write: (line) => lines.push(line),
+    kill: () => {}, // nothing ends
+    readStart: async () => ({ state: "ok", start: "Mon Dec 28 10:00:00 2026" }),
+    now: () => (clock += 1000),
+    sleep: async () => {}
+  });
+  const stuck = lines.filter((l) => l.startsWith(LEFTOVER_STUCK_LINE));
+  assert.equal(stuck.length, 21);
+  assert.match(stuck[0], /sleep 0 \[pid 5000, Mon Dec 28 10:00:00 2026\]\n$/);
+  assert.equal(stuck[20], `${LEFTOVER_STUCK_LINE}… and 3 more\n`);
+});
+
+test("K: a leftover that starts a NEW program while it is being ended (and lingers a moment): the new one is found and ended too", { skip, timeout: 40000 }, async () => {
+  await inTempDir(async (dir) => {
+    // The leftover: runs on, and when it is told to end it starts another program (sleep 4713) on its way out.
+    const leftover = path.join(dir, "leftover.mjs");
+    await writeFile(leftover, `import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(dir)} + "/leftover.pid", String(process.pid));
+process.on("SIGTERM", () => {
+  const kid = spawn("sleep", ["4713"], { stdio: "ignore" });
+  kid.unref();
+  writeFileSync(${JSON.stringify(dir)} + "/second.pid", String(kid.pid));
+  setTimeout(() => process.exit(0), 700); // it takes a moment to leave, as a program that cleans up does
+});
+setInterval(() => {}, 1000);`);
+    const fake = await makeFake(dir, `
+const first = spawn(process.execPath, [${JSON.stringify(leftover)}], { detached: true, stdio: "ignore" });
+first.unref();
+await sleep(2200);
+process.exit(0);`);
+    const { seen, closed } = startRunner(job(fake, dir));
+    const firstPid = await readPid(path.join(dir, "leftover.pid"));
+    await closed;
+    const secondPid = await readPid(path.join(dir, "second.pid"));
+    try {
+      assert.equal(seen.code, 0);
+      assert.ok(secondPid > 1, "the leftover started a new program when it was ended");
+      assert.equal(alive(firstPid), false);
+      assert.equal(alive(secondPid), false, "the program it started on its way out is ended too");
+      const said = lines(seen.err);
+      assert.ok(said.some((l) => l === `${LEFTOVER_ENDED_LINE}sleep 4713`), `a line for the new program: ${said.join(" | ")}`);
+      assert.equal(said.filter((l) => l.startsWith(LEFTOVER_ENDED_LINE)).length, 2, "one line for the leftover and one for the program it started");
+      assert.ok(!said.some((l) => l.startsWith(LEFTOVER_STUCK_LINE)));
+    } finally {
+      if (secondPid && alive(secondPid)) process.kill(secondPid, "SIGKILL"); // my own sleep, in case the test failed
+      if (firstPid && alive(firstPid)) process.kill(firstPid, "SIGKILL");
+    }
+  });
 });

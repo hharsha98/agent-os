@@ -6,7 +6,7 @@
 // It is a BRAKE, NOT A LOCK: the event arrives as the tool starts, text is only searched (a script can build a path in
 // pieces, or reach it through a link), and a program that was already running is not looked at. It stops the plain and the
 // honest-mistake cases; it is not what keeps secrets safe.
-import { lstatSync, statSync, readlinkSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, statSync, readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 const PATH_TOOLS = new Set(["read_file", "write_file", "patch", "search_files", "vision_analyze"]);
@@ -90,6 +90,43 @@ function spellings(place) {
 
 const UNRESOLVED = "a place that could not be checked";
 
+// ---- one budget for a whole secretPlace call ----------------------------------------------------------------------------
+// secretPlace runs inside the runner, which has to react to Stop within half a second, so it must never be slow, however long or
+// strange a command is. Every look at the file system (lstat, stat, realpath, readlink, readdir) counts against ONE budget for the
+// whole call, covering every loop (cd, words, patterns, links): at most 400 looks, about 200 ms, and at most 64 KB of text. The
+// time counts only after the first 40 looks: on a busy computer one look can take long, and a plain `ls` must never be stopped for it.
+// What was looked at once is remembered for the call, so an ordinary long command (a 30 KB heredoc, 60 cd's) stays cheap and a
+// repeated folder costs nothing. Used up = a hit named "a place that could not be checked".
+export const MAX_LOOKS = 400;
+export const MAX_MS = 200;
+const FREE_LOOKS = 40;
+export const MAX_TEXT_CHARS = 65536;
+const OUT_OF_BUDGET = Symbol("out of budget");
+let budget = null; // set while a secretPlace call runs (it is synchronous, so there is never more than one)
+
+function look(kind, abs, fn) {
+  if (!budget) return fn(abs);
+  const key = `${kind}\0${abs}`;
+  const seen = budget.cache.get(key);
+  if (seen) {
+    if (seen.error) throw seen.error;
+    return seen.value;
+  }
+  if (budget.out || (budget.looks += 1) > MAX_LOOKS || (budget.looks > FREE_LOOKS && performance.now() - budget.start > MAX_MS)) {
+    budget.out = true;
+    throw OUT_OF_BUDGET;
+  }
+  try {
+    const value = fn(abs);
+    budget.cache.set(key, { value });
+    return value;
+  } catch (error) {
+    budget.cache.set(key, { error });
+    throw error;
+  }
+}
+const spent = () => budget?.out === true;
+
 // The real place of a path, links followed. A part that does not exist yet (a file about to be written) is kept as it is
 // after the nearest part that does; a link that points nowhere is followed to where it points. null = it could not be
 // resolved for another reason than "does not exist" (a loop of links, no permission): the caller treats that as a hit.
@@ -99,12 +136,13 @@ function realNearest(abs, depth = 0) {
   const rest = [];
   for (;;) {
     try {
-      return path.join(realpathSync(current), ...rest.reverse());
+      return path.join(look("real", current, realpathSync), ...rest.reverse());
     } catch (error) {
+      if (error === OUT_OF_BUDGET) return null;
       if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") return null;
       try {
-        if (lstatSync(current).isSymbolicLink()) {
-          const target = path.resolve(path.dirname(current), readlinkSync(current));
+        if (look("lstat", current, lstatSync).isSymbolicLink()) {
+          const target = path.resolve(path.dirname(current), look("link", current, readlinkSync));
           return realNearest(path.join(target, ...rest.reverse()), depth + 1);
         }
       } catch {
@@ -335,7 +373,7 @@ function wholeHomeInText(raw, ctx) {
 // workdir (or the own folder, or where the job runs): ".." and links are followed, so a way out is seen.
 function isLink(abs) {
   try {
-    return lstatSync(abs).isSymbolicLink();
+    return look("lstat", abs, lstatSync).isSymbolicLink();
   } catch {
     return false;
   }
@@ -343,14 +381,14 @@ function isLink(abs) {
 const WORKDIR_KEYS = ["workdir", "cwd", "working_dir", "working_directory", "workdirectory"];
 function isFile(abs) {
   try {
-    return statSync(abs).isFile();
+    return look("stat", abs, statSync).isFile();
   } catch {
     return false;
   }
 }
 function exists(abs) {
   try {
-    lstatSync(abs);
+    look("lstat", abs, lstatSync);
     return true;
   } catch {
     return false;
@@ -373,6 +411,28 @@ function relativePlace(word, ctx, base) {
   return real === abs ? "" : placeOfAbs(real, ctx);
 }
 
+// The links in the folder a wildcard word reaches (at most 100 entries looked at) -> the first secret place one of them leads to, or "".
+function wildcardLinks(word, base, ctx) {
+  const cut = word.lastIndexOf("/");
+  const folderPart = cut < 0 ? "." : word.slice(0, cut) || "/";
+  if (/[*?[]/.test(folderPart)) return ""; // a wildcard in the folder part itself is another matter (the text patterns look at it)
+  const folder = resolvePlace(folderPart, { home: ctx.home, cwd: base });
+  if (!folder) return "";
+  let names;
+  try {
+    names = look("dir", folder, readdirSync);
+  } catch {
+    return "";
+  }
+  for (const name of names.slice(0, 100)) {
+    const full = path.join(folder, name);
+    if (!isLink(full)) continue;
+    const hit = placeOfPath(full, ctx, base);
+    if (hit) return hit;
+  }
+  return "";
+}
+
 // Walks the command in order and follows each `cd` (also pushd/popd) the way a shell does: the base for what comes after it
 // moves, but not out of ( ), a pipe or a background job, and not when the folder does not exist (then only what follows with
 // && is judged from there). The target of a cd is itself judged as a place. A target that cannot be worked out ($VAR,
@@ -388,6 +448,7 @@ function pathsInText(raw, ctx, startBase) {
   const pushed = [];
   const parts = plainText(raw, ctx).split(/(&&|\|\||[;|\n()]|(?<![<>&])&(?![>&]))/);
   for (let at = 0; at < parts.length; at += 2) {
+    if (spent()) return UNRESOLVED; // the budget is used up: nothing more is looked at
     const before = parts[at - 1] || "";
     const after = parts[at + 1] || "";
     if (before === "(") {
@@ -428,7 +489,15 @@ function pathsInText(raw, ctx, startBase) {
       continue;
     }
     for (let word of words) {
+      if (spent()) return UNRESOLVED;
       if (/^[a-z][a-z0-9+.-]*:\/\//i.test(word) || word.includes("$")) continue;
+      // A wildcard (cat *, cat ./*.txt, cat ?nnocent): every link in that folder is judged, so a link that leads out of the own folder
+      // to a secret place is a hit even though the name is never written. Only the last part may hold the wildcard.
+      if (/[*?]/.test(word) && !/^-/.test(word)) {
+        const hit = wildcardLinks(word, base, ctx);
+        if (hit) return hit;
+        continue;
+      }
       const absolute = word.startsWith("/") || word.startsWith("~");
       if (!absolute && !known && !isFile(path.resolve(base, word))) continue;
       if (!word.includes("/")) {
@@ -455,7 +524,19 @@ function pathsInText(raw, ctx, startBase) {
 // Does this tool call name a place that holds keys or passwords? -> its plain name, or "".
 // `home` is the person's home folder, `agentOsHome` Agent OS's data folder, `cwd` where relative paths start, `ownDir` the
 // job's own folder (inside the data folder for a Hermes task): it, and only it, is not a hit for the data-folder rule.
-export function secretPlace(toolName, args, { home, agentOsHome = "", cwd, ownDir = "" } = {}) {
+export function secretPlace(toolName, args, options = {}) {
+  const own = !budget;
+  if (own) budget = { looks: 0, start: performance.now(), out: false, cache: new Map(), chars: 0 };
+  try {
+    const hit = secretPlaceInner(toolName, args, options);
+    // A hit that was found is the answer; a call that ran out of budget without one is "could not be checked".
+    return hit || (budget.out ? UNRESOLVED : "");
+  } finally {
+    if (own) budget = null;
+  }
+}
+
+function secretPlaceInner(toolName, args, { home, agentOsHome = "", cwd, ownDir = "" } = {}) {
   const name = String(toolName ?? "").replace(/^mcp__/, "");
   const homeClean = cleanHome(home);
   const agentOs = agentOsHome ? cleanHome(agentOsHome) : "";
@@ -479,7 +560,7 @@ export function secretPlace(toolName, args, { home, agentOsHome = "", cwd, ownDi
     for (const call of calls) {
       const inner = call?.arguments ?? call?.args ?? call?.parameters ?? {};
       if (typeof call?.name !== "string") continue;
-      const hit = secretPlace(call.name, typeof inner === "string" ? safeJson(inner) : inner, { home, agentOsHome, cwd, ownDir });
+      const hit = secretPlaceInner(call.name, typeof inner === "string" ? safeJson(inner) : inner, { home, agentOsHome, cwd, ownDir });
       if (hit) return hit;
     }
     return "";
@@ -497,6 +578,8 @@ export function secretPlace(toolName, args, { home, agentOsHome = "", cwd, ownDi
     return "";
   }
   if (TEXT_TOOLS.has(name)) {
+    // At most 64 KB of text is looked at: more than that cannot be checked in time.
+    if (allStrings(args).reduce((sum, text) => sum + text.length, 0) > MAX_TEXT_CHARS) return UNRESOLVED;
     for (const text of allStrings(args)) {
       const hit = placeInText(text, ctx);
       if (hit) return hit;

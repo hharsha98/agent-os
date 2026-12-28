@@ -136,7 +136,19 @@ test("D: a broken marker counts as not clean; a folder that was never used has n
     mkdirSync(path.join(fresh, "config"), { recursive: true });
     writeFileSync(marker(fresh), JSON.stringify({ version: 1, state: "running", running: [999999], at: "x" }));
     const result = await withRuntimeHome(fresh, () => checkStart({ platform: "darwin", isAlive: () => false }));
-    assert.equal(result.dropped, false, "no mcp-access.json: never used, nothing to drop");
+    assert.equal(result.dropped, true, "a marker that says running while mcp-access.json is gone is not 'never used'");
+  } finally {
+    rmSync(fresh, { recursive: true, force: true });
+  }
+  const never = tempHome();
+  try {
+    mkdirSync(path.join(never, "config"), { recursive: true });
+    const result = await withRuntimeHome(never, () => checkStart({ platform: "darwin", isAlive: () => false }));
+    assert.equal(result.dropped, false, "no marker and no mcp-access.json: never used, nothing to drop");
+  } finally {
+    rmSync(never, { recursive: true, force: true });
+  }
+  try {
   } finally {
     rmSync(fresh, { recursive: true, force: true });
   }
@@ -177,13 +189,15 @@ test("D: a second Agent OS on the same folder: no drop while the first lives; th
   try {
     await usedFolder(home);
     await withRuntimeHome(home, async () => {
-      await checkStart({ platform: "darwin", pid: 1001 });
+      const startOf = async (pid) => `start-${pid}`;
+      await checkStart({ platform: "darwin", pid: 1001, startOf });
       resetCleanStopForTest();
-      const second = await checkStart({ platform: "darwin", pid: 1002, isAlive: (pid) => pid === 1001 });
+      const second = await checkStart({ platform: "darwin", pid: 1002, isAlive: (pid) => pid === 1001, startOf });
       assert.equal(second.dropped, false, "the first one is alive: that is not a crash");
-      assert.deepEqual(readMarker(home).running.sort(), [1001, 1002]);
-      assert.equal(await markCleanStop({ pid: 1002 }), false, "the first is still there: only this one leaves the list");
-      assert.deepEqual(readMarker(home), { ...readMarker(home), state: "running", running: [1001] });
+      assert.deepEqual(readMarker(home).running.map((entry) => entry.pid).sort(), [1001, 1002]);
+      assert.deepEqual(readMarker(home).running.find((entry) => entry.pid === 1001), { pid: 1001, start: "start-1001" });
+      assert.equal(await markCleanStop({ pid: 1002, isAlive: (pid) => pid === 1001, startOf }), false, "the first is still there: only this one leaves the list");
+      assert.deepEqual(readMarker(home).running, [{ pid: 1001, start: "start-1001" }]);
     });
     // the first one is killed: the next start sees a listed pid that is dead
     resetCleanStopForTest();
@@ -324,5 +338,38 @@ test("D (real server): the plug-in host's own end (idle) is a normal end", { ski
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("D: an instance is its process number AND its start time; a number that now belongs to another program is dead and never blocks 'clean'", { skip: mac }, async () => {
+  const home = tempHome();
+  try {
+    await usedFolder(home);
+    await withRuntimeHome(home, async () => {
+      await checkStart({ platform: "darwin", pid: 1001, startOf: async () => "Mon Jan 1 10:00:00 2026" });
+      resetCleanStopForTest();
+      // 1001 is alive as a number, but it started later: another program has the number now. That is a crash.
+      const second = await checkStart({ platform: "darwin", pid: 1002, isAlive: () => true, startOf: async (pid) => (pid === 1001 ? "Tue Jan 2 11:00:00 2026" : "x") });
+      assert.equal(second.dropped, true);
+      // the dead entry was dropped from the list, so the last one out writes "clean"
+      assert.equal(await markCleanStop({ pid: 1002, isAlive: () => true, startOf: async () => "other" }), true);
+      assert.equal(readMarker(home).state, "clean");
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("D: a marker of the last version (numbers only) counts as alive only if that process is an Agent OS server", { skip: mac }, async () => {
+  for (const [server, dropped] of [[false, true], [true, false]]) {
+    const home = tempHome();
+    try {
+      await usedFolder(home);
+      writeFileSync(marker(home), JSON.stringify({ version: 1, state: "running", running: [4321], at: "x" }));
+      const result = await withRuntimeHome(home, () => checkStart({ platform: "darwin", pid: 9, isAlive: () => true, isServer: async () => server, startOf: async () => "s" }));
+      assert.equal(result.dropped, dropped, `server=${server}`);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   }
 });

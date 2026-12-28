@@ -521,7 +521,9 @@ test('a key another chat saved meanwhile is used: no pairing, and the yes carrie
 
 const FULL_WARNINGS = [
   'This lets Hermes use this whole Mac for this one task, until it ends (30 minutes at most): the web, your files, commands, and the screen, mouse and keyboard.',
-  'It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. If Hermes itself asks before a dangerous step, Agent OS says No.',
+  'It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. When Hermes asks about a dangerous command, Agent OS asks you.',
+  "It can't use password apps or Agent OS itself. It asks you before it uses a terminal window, another AI app or System Settings.",
+  'The helper controls the mouse, so these questions protect against its mistakes, not against a program that wants to get around them.',
   'What it reads, in files and on the screen, goes to the AI model Hermes uses.',
 ]
 const FULL: TaskView = { ...VIEW, access: 'full', apps: [], warnings: FULL_WARNINGS }
@@ -531,6 +533,13 @@ test('full shows its own sentence, with the apps only when some are named', () =
   expect(none).toContain('It may use this whole Mac: the web, your files, commands, and the screen, mouse and keyboard.')
   expect(none).not.toContain('It opens first')
   expect(questionText({ ...FULL, apps: ['Notes', 'Safari'] })).toContain('It may use this whole Mac: the web, your files, commands, and the screen, mouse and keyboard. It opens first: Notes, Safari.')
+})
+
+test('an OpenClaw with the screen is asked about like Hermes; without it (or on an older server) the line says it cannot', () => {
+  const claw = { ...FULL, agent: 'openclaw' }
+  expect(questionText({ ...claw, hasScreen: true })).toContain('It may use this whole Mac: the web, your files, commands, and the screen, mouse and keyboard.')
+  expect(questionText({ ...claw, hasScreen: false })).toContain("It can't use the screen.")
+  expect(questionText(claw)).toContain("It can't use the screen.")
 })
 
 test('full without apps is asked here; the question with all three warnings fits', () => {

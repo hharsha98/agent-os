@@ -23,6 +23,9 @@ import {
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
 const MAX_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 const ACTIVE_STATUSES = new Set(["queued", "running"]);
+// Kept when the log is full, within a reserve of their own (the log of a run is cut at its output limit).
+const KEEP_EVENT_TYPES = new Set(["ask", "asked", "result", "error"]);
+const KEEP_RESERVE_BYTES = 256 * 1024;
 // A run in any of these states will never change again.
 export const TERMINAL_RUN_STATUSES = new Set(["succeeded", "failed", "stopped", "timed_out", "interrupted"]);
 // How often waitForRun() re-checks as a safety net, in case the "end" event
@@ -181,12 +184,16 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
 
   async function appendEvent(state, partial) {
     return enqueue(state, async () => {
-      if (state.truncated) return null;
+      // The lines that matter are kept even when the log is full (a question to the person and how it ended, the answer, an
+      // error, a note that a terminal was used): losing them would hide what happened. They have a small reserve of their own.
+      const keep = KEEP_EVENT_TYPES.has(partial?.type) || Boolean(partial?.data?.terminalUsed || partial?.data?.leftover || partial?.data?.leftoverUnchecked);
+      if (state.truncated && !keep) return null;
       const event = { seq: state.nextSeq, t: new Date().toISOString(), ...partial };
       state.nextSeq += 1;
       const line = `${JSON.stringify(event)}\n`;
       const bytes = Buffer.byteLength(line);
-      if (state.storedBytes + bytes > maxOutputBytes) {
+      if (keep && state.storedBytes + bytes > maxOutputBytes + KEEP_RESERVE_BYTES) return null;
+      if (!keep && state.storedBytes + bytes > maxOutputBytes) {
         state.truncated = true;
         state.meta.truncated = true;
         const notice = {
@@ -518,6 +525,24 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
     return { ...meta };
   }
 
+  // Writes one JSON line on the open input pipe of a running run (how the server answers a question a runner asked).
+  // Only for a run that is still going AND kept its input open (plan.keepStdinOpen). Any trouble is false, never a crash.
+  function sendToRun(id, object) {
+    const state = runs.get(id);
+    if (!state || !ACTIVE_STATUSES.has(state.meta.status) || !state.plan?.keepStdinOpen) return false;
+    const child = state.child;
+    const pipe = child?.stdin;
+    if (!child || child.exitCode !== null || child.signalCode !== null || !pipe || pipe.destroyed || pipe.writableEnded) return false;
+    if (!object || typeof object !== "object" || Array.isArray(object)) return false;
+    try {
+      const line = `${JSON.stringify(object)}\n`;
+      pipe.write(line);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function stopRun(id) {
     const state = runs.get(id);
     if (!state) {
@@ -761,6 +786,7 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
   return {
     startRun,
     stopRun,
+    sendToRun,
     getRun,
     readPrompt,
     annotateRun,

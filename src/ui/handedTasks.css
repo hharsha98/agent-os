@@ -246,3 +246,23 @@
   gap: 8px;
   margin-top: 10px;
 }
+
+/* A risky step of a working full task: as clear as a new task's question (same card look, with a stronger warning border). */
+.os-handed__step {
+  display: grid;
+  gap: var(--os-sp-2);
+  margin-top: var(--os-sp-3);
+  padding: var(--os-sp-4);
+  border: 2px solid var(--os-warn);
+  border-radius: var(--os-r-md);
+  background: var(--os-surface-1);
+  color: var(--os-text-1);
+}
+.os-handed__step:focus-visible {
+  outline: 2px solid var(--os-accent-strong);
+  outline-offset: 2px;
+}
+.os-handed__command {
+  max-height: 14em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}

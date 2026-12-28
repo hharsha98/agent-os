@@ -82,6 +82,24 @@ export interface TaskView {
   whatWasWrong?: string | null;
   // A full task of Hermes that stopped, and OpenClaw may take it only through a NEW question: { to, why }.
   askAgain?: { to: "openclaw"; why: string } | null;
+  // The risky step a working full task waits for the person to answer. Null (or missing, on an older server) when none.
+  stepQuestion?: StepQuestion | null;
+  // Why the last question ended without the step being done, in one plain sentence (the server's own words).
+  stepEnded?: { id: string; text: string } | null;
+  // Whether this helper can use the screen in a full task (the card's words). Missing on an older server.
+  hasScreen?: boolean | null;
+}
+
+// A risky step the helper of a FULL task asks about. `text` is the helper's own words (the whole command, up to 4000 characters):
+// it is shown quoted in a box, never put inside one of Agent OS's sentences. `group`: "terminal" or "settings" for those apps.
+export interface StepQuestion {
+  id: string;
+  kind: "command" | "app";
+  text: string;
+  app: string | null;
+  group?: "terminal" | "settings" | null;
+  askedAt: string;
+  expiresAt: string;
 }
 
 export interface TaskHandedOn {
@@ -150,6 +168,17 @@ export function answerTask(id: string, answer: "yes" | "no", fingerprint: string
     request<{ task: TaskView }>(`/api/tasks/${encodeURIComponent(id)}/answer`, {
       method: "POST",
       body: JSON.stringify({ answer, fingerprint })
+    }),
+    TASK_LIMITS_MS.answer
+  );
+}
+
+// The person's answer to a risky step ("Yes, this once" or "No"). Needs the window's own session, like the Yes to a task.
+export function answerStep(id: string, questionId: string, allow: boolean): Promise<{ task: TaskView }> {
+  return withTimeout(
+    request<{ task: TaskView }>(`/api/tasks/${encodeURIComponent(id)}/step`, {
+      method: "POST",
+      body: JSON.stringify({ questionId, allow })
     }),
     TASK_LIMITS_MS.answer
   );

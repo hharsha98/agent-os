@@ -220,8 +220,9 @@ test("E: programsLeftIn reads the runner's three lines for OpenClaw only", () =>
     { type: "line", text: `${LEFTOVER_STUCK_LINE}node server.js` },
     { type: "line", text: LEFTOVER_UNCHECKED_LINE }
   ];
-  assert.deepEqual(programsLeftIn(lines, "openclaw"), { leftover: "node server.js", leftoverUnchecked: true, endedPrograms: ["sleep 100"] });
-  assert.deepEqual(programsLeftIn(lines, "hermes"), { leftover: null, leftoverUnchecked: false, endedPrograms: [] }, "Hermes's list is not read from lines");
+  const pick = ({ leftover, leftoverUnchecked, endedPrograms }) => ({ leftover, leftoverUnchecked, endedPrograms });
+  assert.deepEqual(pick(programsLeftIn(lines, "openclaw")), { leftover: "node server.js", leftoverUnchecked: true, endedPrograms: ["sleep 100"] });
+  assert.deepEqual(pick(programsLeftIn(lines, "hermes")), { leftover: null, leftoverUnchecked: false, endedPrograms: [] }, "Hermes's list is not read from lines");
   assert.match(resultNote({ state: "done", access: "full", agent: "openclaw", endedPrograms: ["sleep 100"] }), /Agent OS ended the programs OpenClaw left running: "sleep 100"\./);
 });
 

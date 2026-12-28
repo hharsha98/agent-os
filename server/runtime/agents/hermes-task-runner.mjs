@@ -19,10 +19,14 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
-import { appRefused } from "../tasks/apps.js";
+import { createAppJudge, defaultPsComm } from "./app-judge.js";
 import { connectGateway, interruptHermesSession, interruptSession, listProcesses, workState } from "./hermes-gateway.js";
 import { TOOL_GROUPS } from "./hermes-task-tools.js";
 import { secretPlace } from "./secret-places.js";
+import { ASK_TIMEOUT_MS, createQuestionDesk } from "./step-questions.js";
+import { ancestorsOf, defaultProcessList, findAiInside } from "./screen-guards.js";
+import { createTerminalWatch, listProcesses as listProcessesWithStart } from "./process-watch.js";
+import { fullAppGroup } from "../tasks/apps.js";
 
 export { secretPlace, TOOL_GROUPS };
 
@@ -242,14 +246,6 @@ export function readSteps(result) {
   return names.filter((name) => !LOOKING_STEPS.has(name)).length;
 }
 
-function defaultPsComm(pid) {
-  return new Promise((resolve) => {
-    execFile("/bin/ps", ["-o", "comm=", "-p", String(pid)], { windowsHide: true }, (error, stdout) => {
-      resolve(error ? "" : String(stdout).trim());
-    });
-  });
-}
-
 // Is this window one of the approved apps'? macOS shows an app under a translated name ("Rechner" for Calculator), so
 // the running program decides, not the name:
 //   - a process number known (on macOS): only the path counts. The program behind it must live inside an approved
@@ -303,48 +299,15 @@ export function createAppChecker({ apps, psComm = defaultPsComm, real = realpath
   };
 }
 
-// The checker of a FULL task: any app may be looked at and used, except the ones Agent OS never lets a helper use
-// (appRefused in tasks/apps.js). A program is known by the app folders in its path ("/Applications/Foo.app/Contents/...").
-// -> { usable, refused }, both async and taking { pid, app }:
-//   refused  true only when it is certain that the window belongs to a refused app. Used after an action, and when a
-//            window is only looked at: not knowing is not a violation.
-//   usable   true only when it is known AND not refused. Used before an input: unknown means no.
+// The checker of a FULL task: three classes of apps (fullAppRule in tasks/apps.js, judged in app-judge.js, the same judge the
+// OpenClaw screen gate uses). A program is known by the app folders in its path ("/Applications/Foo.app/Contents/...").
+// -> { classify, usable, refused }, all async and taking { pid, app }:
+//   classify  { rule: "free" | "ask" | "never" | "unknown", name }
+//   refused   true only when it is certain that the window belongs to a "never" app. Used after an action, and when a
+//             window is only looked at: not knowing is not a violation.
+//   usable    true only when it is known AND free. ("ask" apps need the person's Yes first; unknown means no.)
 export function createOpenChecker({ psComm = defaultPsComm, platform = process.platform, getWindows = () => [] } = {}) {
-  const cache = new Map();
-  const programRefused = (comm) => {
-    const bundles = [...String(comm).matchAll(/\/([^/]+)\.app(?=\/|$)/gi)].map((m) => m[1]);
-    return [...bundles, path.basename(String(comm))].some((name) => appRefused(name));
-  };
-  // -> "refused" | "fine" | "unknown"
-  async function pidState(pid) {
-    const number = Number(pid);
-    if (!Number.isInteger(number) || number <= 1) return "unknown";
-    if (!cache.has(number)) cache.set(number, Promise.resolve(psComm(number)).catch(() => ""));
-    const comm = await cache.get(number);
-    if (!comm) return "unknown";
-    return programRefused(comm) ? "refused" : "fine";
-  }
-  async function state({ pid = null, app = null } = {}) {
-    const hasName = typeof app === "string" && app.trim() !== "";
-    const hasPid = pid !== null && pid !== undefined && pid !== "";
-    if (hasName && appRefused(app)) return "refused";
-    // A process number that cannot be read is unknown, whatever name comes with it.
-    if (hasPid && platform === "darwin") return pidState(pid);
-    if (!hasName) return "unknown";
-    // A translated name: the latest list of windows says which programs carry it.
-    const key = app.trim().toLowerCase();
-    const seen = (getWindows() || []).filter((entry) => String(entry.app).trim().toLowerCase() === key);
-    if (platform === "darwin" && seen.length) {
-      const states = await Promise.all(seen.map((entry) => pidState(entry.pid)));
-      if (states.includes("refused")) return "refused";
-      return states.every((value) => value === "fine") ? "fine" : "unknown";
-    }
-    return "fine";
-  }
-  return {
-    refused: async (target) => (await state(target)) === "refused",
-    usable: async (target) => (await state(target)) === "fine"
-  };
+  return createAppJudge({ psComm, platform, getWindows });
 }
 
 // ---- where the windows are --------------------------------------------------------------------------------------
@@ -468,6 +431,18 @@ async function decideScreenStep({
   }
   if (POINTER_COMMAND.test(text) && !(await stayed())) return { allow: false, why: "the window moved after the helper looked at it" };
   return { allow: true, why: "an approved computer action" };
+}
+
+// A command that opens a terminal window by itself (open -a Terminal, a .command file, osascript "do script", tell application
+// "Terminal") -> the terminal's name, or null. A terminal that a command opened is as good as one the helper typed into.
+const TERMINAL_NAMES = "Terminal|iTerm2?|Warp|Ghostty|kitty|Alacritty|WezTerm|Hyper|Tabby|Rio|Termius";
+export function terminalOpenedBy(commandText) {
+  const text = String(commandText ?? "");
+  const named = new RegExp(`\\bopen\\b[^\\n|;&]*?-\\w*a\\w*\\s+["']?(${TERMINAL_NAMES})\\b`, "i").exec(text) ||
+    new RegExp(`tell\\s+application\\s+\\\\?["'](${TERMINAL_NAMES})\\\\?["']`, "i").exec(text);
+  if (named) return named[1];
+  if (/\bopen\b[^\n|;&]*\.(command|tool)\b/i.test(text) || /\bdo\s+script\b/i.test(text)) return "Terminal";
+  return null;
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -617,7 +592,82 @@ export function startTask(job, io, deps = {}) {
   const full = access === "full";
   // A computer task may use only its approved apps; a full task any app except the refused ones.
   const open = full ? createOpenChecker({ psComm: deps.psComm, platform: deps.platform, getWindows: () => state.windows }) : null;
-  const appAllowed = full ? open.usable : createAppChecker({ apps, psComm: deps.psComm, real: deps.realpath, platform: deps.platform, getWindows: () => state.windows });
+  // The person's questions (a dangerous command, an app that needs a Yes). One at a time; no answer in 4.5 minutes is No.
+  const desk = createQuestionDesk({ out, timeoutMs: deps.askTimeoutMs });
+  const psRows = deps.processList || defaultProcessList;
+  // How long the person has: the smaller of 4.5 minutes and Hermes's own approval time minus 20 s (Hermes gives up on its own
+  // question after approvals.timeout; unreadable counts as 300 s). Less than 60 s left = no question, No at once. Read once.
+  let answerLimit = null;
+  async function answerLimitMs() {
+    if (Number.isFinite(deps.askTimeoutMs)) return deps.askTimeoutMs;
+    if (answerLimit === null) {
+      const read = await readConfig("approvals.timeout").catch(() => null);
+      const seconds = read?.state === "value" && Number(read.value) > 0 ? Number(read.value) : 300;
+      answerLimit = seconds - 20 < 60 ? 0 : Math.min(ASK_TIMEOUT_MS, (seconds - 20) * 1000);
+    }
+    return answerLimit;
+  }
+  async function askPerson(question) {
+    const limit = await answerLimitMs();
+    if (limit === 0) return desk.refuse("timeout"); // Hermes itself would give up before the person could answer
+    return desk.ask({ ...question, timeoutMs: limit });
+  }
+  // Programs that were started under a terminal app during the task (a full task only): looked at once a second, reported at the end
+  // if they still run, NEVER ended (the person may be typing in their own terminal).
+  const terminalWatch = full ? createTerminalWatch() : null;
+  const psWithStart = deps.processWithStart || listProcessesWithStart;
+  let terminalTimer = null;
+  let terminalsReported = false;
+  if (terminalWatch) {
+    const lookOnce = () => Promise.resolve(psWithStart()).then((rows) => terminalWatch.look(rows)).catch(() => {});
+    lookOnce();
+    terminalTimer = setInterval(lookOnce, deps.terminalLookMs ?? 1000);
+    terminalTimer.unref?.();
+  }
+  async function reportTerminals() {
+    if (!terminalWatch || terminalsReported) return;
+    terminalsReported = true;
+    clearInterval(terminalTimer);
+    const rows = await Promise.resolve(psWithStart()).catch(() => null);
+    for (const found of terminalWatch.finish(rows)) toldTerminal(found.app, found.program);
+  }
+  const terminalsTold = new Set();
+  function toldTerminal(name, program) {
+    const key = `${String(name).toLowerCase()}|${program ? "program" : "typed"}`;
+    if (terminalsTold.has(key)) return;
+    terminalsTold.add(key);
+    out({ type: "system", text: `The helper used ${name}.`, data: { terminalUsed: name, ...(program ? { program: String(program).replace(/\s+/g, " ").slice(0, 60) } : {}) } });
+  }
+  // An app that needs a Yes ("ask": System Settings, AI apps) is asked about once per task and app, and what the person said
+  // stays for the rest of the task. After a Yes the app is free.
+  const appAnswers = new Map(); // app key -> Promise<boolean>
+  const approvedApps = new Set();
+  const appKeyOf = (name) => String(name).toLowerCase().replace(/\.app$/, "").replace(/[\s._-]+/g, "");
+  function askAboutApp(name) {
+    const key = appKeyOf(name);
+    if (!appAnswers.has(key)) {
+      appAnswers.set(
+        key,
+        askPerson({ kind: "app", app: name, group: fullAppGroup(name) || "other", text: `The helper wants to use the app ${name} on the screen.` }).then((yes) => {
+          if (yes) approvedApps.add(key);
+          return yes;
+        })
+      );
+    }
+    return appAnswers.get(key);
+  }
+  // For a full task: free is Yes, "ask" is the person's answer, anything else (never, unknown) is No.
+  const askingAllowed = async (target) => {
+    const found = await open.classify(target);
+    if (found.rule === "free") return true;
+    return found.rule === "ask" ? askAboutApp(found.name) : false;
+  };
+  // The same without ever asking: only what is free, or what the person already said Yes to.
+  const quietAllowed = async (target) => {
+    const found = await open.classify(target);
+    return found.rule === "free" || (found.rule === "ask" && approvedApps.has(appKeyOf(found.name)));
+  };
+  const appAllowed = full ? askingAllowed : createAppChecker({ apps, psComm: deps.psComm, real: deps.realpath, platform: deps.platform, getWindows: () => state.windows });
   const home = deps.home || os.homedir();
   const isMac = (deps.platform || process.platform) === "darwin";
   const windowPlaces = deps.windowPlaces || defaultWindowPlaces;
@@ -626,7 +676,7 @@ export function startTask(job, io, deps = {}) {
   async function approvedPlaces() {
     const all = await windowPlaces();
     if (!Array.isArray(all)) return null;
-    const passes = await Promise.all(all.map((entry) => appAllowed({ pid: entry.pid })));
+    const passes = await Promise.all(all.map((entry) => (full ? quietAllowed : appAllowed)({ pid: entry.pid })));
     return all.filter((entry, index) => passes[index]);
   }
   const approvedNames = apps.map(appName).filter(Boolean).join(", ") || "none";
@@ -659,6 +709,7 @@ export function startTask(job, io, deps = {}) {
   const requestStop = () => {
     if (stopping) return;
     stopping = true;
+    desk.stop(); // an open question is settled as "stopped" and answered No
     wakeStop();
     poke();
   };
@@ -669,6 +720,7 @@ export function startTask(job, io, deps = {}) {
   function stop(message) {
     if (violation) return;
     violation = message;
+    desk.stop();
     out({ type: "error", message });
     poke();
   }
@@ -699,6 +751,11 @@ export function startTask(job, io, deps = {}) {
       if (place) return stop(`The helper wanted to open a place that holds keys or passwords (${place}). Agent OS stopped it.`);
     }
     out({ type: "tool", name, preview: preview(payload.args) });
+    if (full && (name === "terminal" || name === "execute_code")) {
+      // A command that opens a terminal window by itself counts as using that terminal.
+      const opened = terminalOpenedBy(Object.values(args).filter((v) => typeof v === "string").join("\n"));
+      if (opened) toldTerminal(opened);
+    }
     if (name !== "computer_use") return;
     if (full && call.action === "capture") {
       // Any app, or the whole screen, may be looked at. Only an app Agent OS never lets a helper use is refused.
@@ -753,12 +810,14 @@ export function startTask(job, io, deps = {}) {
     if (acted > call.approvals) stop("Hermes acted without asking first, so Agent OS stopped it.");
   }
 
+  let openPromptId = null;
   async function onApproval(payload, gw) {
     const command = String(payload.command ?? payload.description ?? "");
+    openPromptId = payload.prompt_id;
     const opened = openComputerCalls();
     const call = opened.length === 1 ? opened[0] : null;
     if (call && (!full || command.startsWith("computer_use:"))) call.approvals += 1;
-    const verdict = await decideApproval({
+    let verdict = await decideApproval({
       access,
       apps,
       stopping: stopping || Boolean(violation),
@@ -770,6 +829,32 @@ export function startTask(job, io, deps = {}) {
       appAllowed,
       stayed: async () => !isMac || windowsStayed(state.places, await approvedPlaces(), state.target?.windowId)
     });
+    // A full task: a dangerous command is no longer refused at once. The PERSON is asked; Yes is "once", anything else No.
+    if (full && verdict.dangerous && !stopping && !violation) {
+      // A command of this task that is still running (Hermes's own list) means the helper has gone on: No at once.
+      const listed = await listProcesses(gateway, sessionId, { timeoutMs: 2000 }).catch(() => ({ ok: false }));
+      const yes = listed.ok && listed.running.length ? desk.refuse("other_step") : await askPerson({ kind: "command", text: command });
+      verdict = yes ? { allow: true, why: "the person said Yes to this step" } : { allow: false, why: "the person was asked and did not say Yes" };
+    }
+    // An input into a terminal or an editor (an "ask" app the person said Yes to): refused while an AI works inside it, or
+    // something that can show one (tmux, screen, ssh, mosh) runs there, or the look failed. System Settings: every input is its own
+    // question. Checked before EVERY input, not only the first.
+    if (full && verdict.allow && INPUT_COMMAND.test(command) && state.target) {
+      const found = await open.classify(state.target);
+      const group = found.rule === "ask" ? fullAppGroup(found.name) : "";
+      if (group === "settings") {
+        const yes = await askPerson({ kind: "app", app: found.name, group: "settings", text: `The helper wants to change something in ${found.name}: ${command.replace(/^computer_use:\s*/, "")}` });
+        if (!yes) verdict = { allow: false, why: "the person did not allow this step in System Settings" };
+      } else if (group === "terminal") {
+        const rows = await psRows().catch(() => null);
+        const bad = findAiInside(rows, Number(state.target.pid), ancestorsOf(rows, process.pid));
+        if (bad) {
+          verdict = { allow: false, why: bad.problem === "ai" ? `Claude Code or another AI works in ${found.name}, so Agent OS won't let a helper type there. Use your command tool.` : `Agent OS can't check what runs in ${found.name}, so it won't let a helper type there. Use your command tool.` };
+        } else toldTerminal(found.name);
+      }
+    }
+    // The task may have been stopped while a question was open: nothing is allowed then.
+    if (verdict.allow && (stopping || violation)) verdict = { allow: false, why: "the task is being stopped" };
     if (verdict.allow && verdict.focused && call) call.focused = verdict.focused;
     out({ type: "approval", text: command.slice(0, 300), allowed: verdict.allow, ...(verdict.allow ? {} : { why: verdict.why }) });
     // Awaited, so the answer is really sent before the next event is handled or the task ends.
@@ -831,6 +916,15 @@ export function startTask(job, io, deps = {}) {
     gateway = gw;
     gw.onEvent((event) => {
       if (gw !== gateway) return;
+      // While a question is open nothing else may happen: another tool starting means Hermes went on (other_step); its own
+      // prompt ending, or the work moving on, means the answer would come too late (too_late). Looked at BEFORE the queue,
+      // because the queue is held up by the question itself.
+      if (desk.isOpen()) {
+        if (event?.type === "tool.start") desk.settleOpen("other_step");
+        else if (["message.complete", "session.replay_gap", "approval.resolved", "approval.cancelled", "approval.timeout", "approval.expired"].includes(event?.type)) desk.settleOpen("too_late");
+        else if (Number.isFinite(event?.execution_generation) && Number.isFinite(generation) && event.execution_generation !== generation) desk.settleOpen("too_late");
+        else if (event?.type === "approval.request" && event?.payload?.prompt_id !== openPromptId) desk.settleOpen("too_late");
+      }
       queue = queue.then(() => handleEvent(event, gw)).catch(() => {});
     });
     gw.closed.then(() => {
@@ -876,6 +970,7 @@ export function startTask(job, io, deps = {}) {
   }
 
   async function stoppedExit() {
+    await reportTerminals();
     const result = await interruptNow();
     out({ type: "stopped", ended: Boolean(result.ended) });
     gateway?.close();
@@ -999,6 +1094,7 @@ export function startTask(job, io, deps = {}) {
     }
 
     if (violation) {
+      await reportTerminals();
       const result = await interruptNow();
       out({ type: "stopped", ended: Boolean(result.ended) });
         gateway?.close();
@@ -1006,6 +1102,7 @@ export function startTask(job, io, deps = {}) {
     }
     if (stopping) return stoppedExit();
     if (failure) {
+      await reportTerminals();
       out({ type: "error", message: failure });
       const result = await interruptNow();
       out({ type: "stopped", ended: Boolean(result.ended) });
@@ -1021,11 +1118,14 @@ export function startTask(job, io, deps = {}) {
       if (!listed.ok) out({ type: "programs", checked: false });
       else if (listed.running.length) out({ type: "programs", checked: true, command: leftoverCommand(listed.running[0].command) });
     }
+    await reportTerminals();
     out({ type: "result", ...finalResult });
     gateway.close();
     return exit(finalResult.outcome === "completed" ? 0 : 1);
   }
 
+  // The task's own time limit goes on while a question is open: at its end the open question is No.
+  const budgetTimer = Number(job.budgetSeconds) > 0 ? setTimeout(() => desk.stop(), Number(job.budgetSeconds) * 1000) : null;
   const done = body()
     .catch(async (error) => {
       if (stopping) return stoppedExit();
@@ -1039,8 +1139,10 @@ export function startTask(job, io, deps = {}) {
     })
     .finally(() => {
       finished = true;
+      clearTimeout(budgetTimer);
+      clearInterval(terminalTimer);
     });
-  return { requestStop, done };
+  return { requestStop, done, answer: (message) => desk.answer(message) };
 }
 
 // ---- the program itself ----------------------------------------------------------------------------------------
@@ -1071,15 +1173,31 @@ function main() {
   let buffer = "";
   let jobRead = false;
   process.stdin.setEncoding("utf8");
+  // After the job line, every line is the server's answer to a question ({"type":"answer","id":...,"allow":true|false}).
+  // A line that is not valid JSON, or does not answer the open question, is ignored.
+  const readAnswers = () => {
+    for (let newline = buffer.indexOf("\n"); newline >= 0; newline = buffer.indexOf("\n")) {
+      const line = buffer.slice(0, newline);
+      buffer = buffer.slice(newline + 1);
+      try {
+        controller?.answer(JSON.parse(line));
+      } catch {
+        // not a line we understand
+      }
+    }
+    if (buffer.length > 65536) buffer = "";
+  };
   process.stdin.on("data", (chunk) => {
-    if (jobRead) return;
     buffer += chunk;
+    if (jobRead) return readAnswers();
     const newline = buffer.indexOf("\n");
     if (newline < 0) return;
     jobRead = true;
     let job;
+    const jobLine = buffer.slice(0, newline);
+    buffer = buffer.slice(newline + 1);
     try {
-      job = JSON.parse(buffer.slice(0, newline));
+      job = JSON.parse(jobLine);
     } catch {
       out({ type: "error", message: "The task runner got a job it could not read." });
       exit(1);
@@ -1091,6 +1209,7 @@ function main() {
       return;
     }
     controller = startTask(job, { out, exit });
+    readAnswers();
   });
   process.stdin.on("end", onStop);
   process.stdin.on("close", onStop);

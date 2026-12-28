@@ -31,6 +31,26 @@ export function quotedHelperText(text, max = WHY_LIMIT) {
   return `"${cut}"`;
 }
 
+// A helper's words that are NOT put inside one of Agent OS's sentences but shown on their own (quoted behind a bar on the page):
+// one line, no hidden or direction-changing characters, at most `max` characters. Quote marks stay: nothing can close them.
+// The same, but line breaks stay (a whole command, shown in a box that scrolls): tabs and other hidden characters become spaces,
+// at most `max` characters, nothing cut silently inside (a longer text is cut with "…").
+export function cleanHelperBlock(text, max = 4000) {
+  const flat = String(text ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(HIDDEN_CHARS_KEEP_NEWLINE, " ")
+    .replace(/[ ]+\n/g, "\n")
+    .trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+// eslint-disable-next-line no-control-regex
+const HIDDEN_CHARS_KEEP_NEWLINE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g;
+
+export function cleanHelperLine(text, max = WHY_LIMIT) {
+  const flat = String(text ?? "").replace(HIDDEN_CHARS, " ").replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
+}
+
 const NAMES = { hermes: "Hermes", openclaw: "OpenClaw" };
 export const helperName = (agent) => NAMES[agent] || String(agent);
 export const otherHelper = (agent) => (agent === "hermes" ? "openclaw" : agent === "openclaw" ? "hermes" : null);
@@ -48,12 +68,19 @@ export function splitStuck(text) {
 }
 
 // The sentence on the question (and so part of what the Yes is tied to). Said only when a hand-on is really possible.
-export function handOnWarning({ from, to, access }) {
+// `fromScreen` / `toScreen`: whether each helper can use the screen in a full task (the manager asks the helper programs).
+export function handOnWarning({ from, to, access, fromScreen = from !== "openclaw", toScreen = to !== "openclaw" }) {
   const a = helperName(from);
   const b = helperName(to);
   if (access !== "full") return `If ${a} gets stuck, ${b} goes on with the same task and the same limits.`;
-  if (to === "openclaw") return `If ${a} can't start, ${b} does the task instead. It can't use the screen, and it does not check commands for danger first.`;
-  return `If ${a} gets stuck, ${b} goes on with the same task. ${b} can also use the screen, mouse and keyboard, and Agent OS says No when it asks about a dangerous step.`;
+  if (to === "openclaw") {
+    return toScreen
+      ? `If ${a} can't start, ${b} does the task instead. It does not check commands for danger first.`
+      : `If ${a} can't start, ${b} does the task instead. It can't use the screen, and it does not check commands for danger first.`;
+  }
+  return fromScreen
+    ? `If ${a} gets stuck, ${b} goes on with the same task. When ${b} asks about a dangerous command, Agent OS asks you.`
+    : `If ${a} gets stuck, ${b} goes on with the same task. ${b} can also use the screen, mouse and keyboard, and when ${b} asks about a dangerous command, Agent OS asks you.`;
 }
 
 // What the person and the asking app read when a task changed hands.
@@ -82,8 +109,11 @@ export function eventsAreWhole(events) {
   return events.every((event, index) => event !== null && typeof event === "object" && typeof event.type === "string" && event.seq === index);
 }
 
-// Did any tool run in this log? An approval (Hermes asked about a step) counts as one.
-export const toolRan = (events) => events.some((event) => event?.type === "tool" || event?.type === "approval");
+// Did any tool run in this log? An approval or a question (Hermes asked about a step) counts as one.
+export const toolRan = (events) => events.some((event) => event?.type === "tool" || event?.type === "approval" || event?.type === "ask");
+
+// A step that Agent OS or the person did NOT allow: a hand-on would be a way round that No, so it never happens after one.
+export const stepRefused = (events) => events.some((event) => (event?.type === "approval" || event?.type === "asked") && event.allowed === false);
 
 // Full access, Hermes first: may OpenClaw take over BY ITSELF? Only after a failure with a code on the list, when the log is whole
 // and shows that no tool ran at all. Never after STUCK. OpenClaw has no brake for secret places and asks nothing about danger.
@@ -108,7 +138,7 @@ const errorsOf = (events) => events.filter((event) => event?.type === "error");
 export function failureMayHandOn({ agent, meta, events }) {
   const status = meta?.status;
   if (status !== "failed") return { may: false }; // stopped, timed out, interrupted, or anything else: never
-  if (events.some((event) => event?.type === "approval" && event.allowed === false)) return { may: false }; // Agent OS refused a step
+  if (stepRefused(events)) return { may: false }; // Agent OS or the person refused a step
   const errors = errorsOf(events);
   if (agent === "openclaw") {
     const outcome = lastResult(events)?.data?.outcome;

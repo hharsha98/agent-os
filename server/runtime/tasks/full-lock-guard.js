@@ -14,7 +14,7 @@
 // It is a server-side rule, not a lock on the disk: a helper with full access could still edit Agent OS's files directly
 // (see SECURITY.md).
 import express from "express";
-import { computerTaskLockBody, isFullTaskHolding } from "./lock.js";
+import { computerTaskLockBody, fullTaskHolderId, isFullTaskHolding } from "./lock.js";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const ID = "[A-Za-z0-9_-]{1,100}";
@@ -40,6 +40,9 @@ function mcpAllowed(body) {
 // THE TABLE: method, address shape, and (when the body decides) what the body must say. `body` entries are read as JSON.
 export const FULL_TASK_ALLOW = [
   { what: "Stop a task", method: "POST", path: path(`/api/tasks/task_[a-z0-9_]{10,60}/stop`) },
+  // The person's answer to a risky step that the full task itself asked about (a dangerous command, System Settings ...). Open only
+  // for the task that holds the lock, so no other task's address gets through. Why this is safe: SECURITY.md.
+  { what: "Answer a risky step of the task that holds the lock", method: "POST", path: path(`/api/tasks/(task_[a-z0-9_]{10,60})/step`), holderOnly: true },
   { what: "Say No to a task (window)", method: "POST", path: path(`/api/tasks/task_[a-z0-9_]{10,60}/answer`), body: isNo },
   { what: "Say No to a task (chat)", method: "POST", path: path(`/chat/tasks/task_[a-z0-9_]{10,60}/answer`), body: isNo },
   { what: "'It has stopped' (asks Hermes again first)", method: "POST", path: path(`/api/tasks/task_[a-z0-9_]{10,60}/ended`) },
@@ -65,7 +68,16 @@ export const FULL_TASK_ALLOW = [
 
 // -> the table entry that lets this method and path through (before the body is read), or null.
 export function entriesFor(method, pathname) {
-  return FULL_TASK_ALLOW.filter((entry) => entry.method === method && entry.path.test(pathname));
+  return FULL_TASK_ALLOW.filter((entry) => entry.method === method && entry.path.test(pathname) && holderMatches(entry, pathname));
+}
+
+// An entry marked holderOnly names a task in its address: only the task that holds the lock right now may be named. The id is
+// compared exactly (the table's own pattern is case-insensitive because Express is, but task ids are lower case).
+function holderMatches(entry, pathname) {
+  if (!entry.holderOnly) return true;
+  const named = entry.path.exec(pathname)?.[1];
+  const holder = fullTaskHolderId();
+  return typeof named === "string" && holder !== null && named === holder;
 }
 
 const refuse = (res) => res.status(409).json(computerTaskLockBody());

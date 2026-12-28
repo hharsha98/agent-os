@@ -307,3 +307,59 @@ test("F: the page quotes a helper's words in its own sentence and shows whatWasW
   // the quoted text is in its own box, never inside a warning sentence
   assert.doesNotMatch(source, /warnings[^\n]*whatWasWrong/);
 });
+
+// ---- Brief G2: the risky-step question on a working card -----------------------------------------------------------------
+
+const asked = (over = {}) => ({ id: "q1", kind: "command", text: "rm -rf build", app: null, group: null, askedAt: new Date(2026, 11, 27, 13, 58, 30).toISOString(), expiresAt: new Date(2026, 11, 27, 14, 3, 0).toISOString(), ...over });
+const working = (over = {}) => task({ state: "working", access: "full", agentNow: "hermes", stepQuestion: asked(), ...over });
+
+test("step question: which tasks have one, the badge counts it, the oldest first", () => {
+  const list = [working({ id: "b", stepQuestion: asked({ askedAt: iso(1000) }) }), working({ id: "a", stepQuestion: asked({ askedAt: iso(90_000) }) }), working({ id: "c", stepQuestion: null }), task({ id: "d", stepQuestion: asked() })];
+  assert.deepEqual(h.stepQuestionTasks(list).map((t) => t.id), ["a", "b"], "only a working task with a readable question");
+  assert.deepEqual(h.stepQuestionTasks([working({ stepQuestion: { id: 5 } }), working({ stepQuestion: "x" })]), []);
+  assert.equal(h.questionBadgeText(h.waitingTasks(list).length + h.stepQuestionTasks(list).length), "3 questions");
+});
+
+test("step question: the words, word for word", () => {
+  assert.equal(h.stepHeading(working()), "Hermes wants to run a dangerous command");
+  assert.equal(h.stepHeading(working({ stepQuestion: asked({ kind: "app", app: "Terminal", group: "terminal" }) })), "Hermes wants to use Terminal");
+  assert.equal(h.stepHeading(working({ stepQuestion: asked({ kind: "app", app: "Notes" }) })), "Hermes wants to use Notes");
+  assert.equal(h.stepHeading(working({ stepQuestion: asked({ kind: "app", app: null }) })), "Hermes wants to use another app");
+  assert.equal(h.stepHeading(working({ stepQuestion: asked({ kind: "app", app: "System Settings", group: "settings" }) })), "Hermes wants to change something in System Settings");
+  assert.equal(h.stepHeading(working({ agentNow: "openclaw", agent: "hermes" })), "OpenClaw wants to run a dangerous command");
+  assert.deepEqual(h.stepNotes(working({ stepQuestion: asked({ kind: "app", app: "Terminal", group: "terminal" }) })), ["Claude Code, Codex or anything else open there can be controlled too.", h.STEP_LIMIT_TEXT]);
+  assert.deepEqual(h.stepNotes(working()), [h.STEP_LIMIT_TEXT]);
+  assert.equal(h.STEP_LIMIT_TEXT, "The helper controls the mouse, so these questions protect against its mistakes, not against a program that wants to get around them.");
+  assert.deepEqual([h.STEP_YES_LABEL, h.STEP_NO_LABEL], ["Yes, this once", "No"]);
+  assert.equal(h.stepEndsText(asked()), "No answer until 14:03 means No");
+  assert.match(h.stepAnnouncement(working()), /Hermes wants to run a dangerous command/);
+});
+
+test("step question: Yes is off for 700 ms, while busy, after the end time and when the page lost contact; No only while busy", () => {
+  const t = working();
+  const at = NOW;
+  assert.equal(h.stepYesState(t, at, at + 100, false).why, "guard");
+  assert.equal(h.stepYesState(t, at, at + 800, false).disabled, false);
+  assert.equal(h.stepYesState(t, at, at + 800, true).why, "busy");
+  assert.equal(h.stepYesState(t, at, new Date(2026, 11, 27, 14, 3, 1).getTime(), false).why, "ended");
+  assert.equal(h.stepKey(t), "task_1:q1");
+});
+
+test("step question: the card draws it with the whole text in a scrolling box, two buttons, no autofocus, and the limit sentence", () => {
+  const src = readFileSync(new URL("../src/ui/components/HandedTasks.tsx", import.meta.url), "utf8");
+  for (const word of ["STEP_YES_LABEL", "STEP_NO_LABEL", "stepHeading", "stepEndsText", "answerStep", "visibleText(q.text)", "os-handed__step", "data-handed-card", "os-handed__command", "stepNotes", "stepEnded"]) assert.ok(src.includes(word), word);
+  assert.ok(!/autoFocus/.test(src.replace(/\/\/.*$/gm, "")));
+  const api = readFileSync(new URL("../src/tasksApi.ts", import.meta.url), "utf8");
+  assert.match(api, /\/step`/);
+  const shell = readFileSync(new URL("../src/ui/Shell.tsx", import.meta.url), "utf8");
+  assert.match(shell, /stepQuestionTasks\(handed\.tasks\)\.length/);
+});
+
+test("full access: OpenClaw with the screen reads like Hermes's card", () => {
+  const withScreen = h.accessText(task({ agent: "openclaw", access: "full", hasScreen: true }));
+  assert.equal(withScreen.text, "This whole Mac: the web, your files, commands, screen, mouse and keyboard.");
+  assert.deepEqual(withScreen.extra, [h.WHILE_WORKING_NOTE]);
+  assert.match(h.accessText(task({ agent: "openclaw", access: "full", hasScreen: false })).text, /Not the screen/);
+  assert.match(h.accessText(task({ agent: "openclaw", access: "full" })).text, /Not the screen/, "an older server says nothing: the old words");
+  assert.equal(h.accessText(task({ agent: "hermes", access: "full" })).text, "This whole Mac: the web, your files, commands, screen, mouse and keyboard.");
+});

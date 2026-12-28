@@ -10,13 +10,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, CircleHelp, Download, Globe, MessageSquare, Monitor, Info, MousePointer2, ShieldCheck, Square, X } from "lucide-react";
 import { navigateTo } from "../../nav";
-import { acceptTaskEnd, answerTask, stopTask, taskProblem } from "../../tasksApi";
+import { acceptTaskEnd, answerStep, answerTask, stopTask, taskProblem } from "../../tasksApi";
 import type { TaskView } from "../../tasksApi";
 import {
   CARD_REGION_LABEL,
   CHOOSE_MODEL_LABEL,
   EMPTY_TRACK,
   NAME_NOTE,
+  STEP_NO_LABEL,
+  STEP_YES_LABEL,
   accessText,
   announcement,
   askedLine,
@@ -47,6 +49,14 @@ import {
   visibleText,
   waitingTasks,
   wantsChooseModel,
+  openStep,
+  stepAnnouncement,
+  stepEndsText,
+  stepHeading,
+  stepKey,
+  stepNotes,
+  stepQuestionTasks,
+  stepYesState,
   workingText,
   workingTasks,
   YES_GUARD_HINT,
@@ -218,6 +228,79 @@ function Question({
   );
 }
 
+// The helper of a full task waits at a risky step. This block sits on the working card, as clear as a new task's question: what it
+// wants (in Agent OS's words), the helper's own words quoted in a box that scrolls (the whole command, monospace, hidden characters
+// made visible), the time the question ends, and two buttons. Neither button has focus or a default; Yes stays off for 700 ms.
+function StepBlock({ task, now, onChanged }: { task: TaskView; now: number; onChanged: (task: TaskView) => void }) {
+  const q = openStep(task);
+  const key = stepKey(task);
+  const shown = useRef({ key: "", at: 0 });
+  if (shown.current.key !== key) shown.current = { key, at: Date.now() };
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const left = guardLeftMs(shown.current.at, Date.now());
+    if (left <= 0) return undefined;
+    const timer = window.setTimeout(() => setTick((n) => n + 1), left + 20);
+    return () => window.clearTimeout(timer);
+  }, [key]);
+  const [busy, setBusy] = useState<"" | "yes" | "no">("");
+  const [problem, setProblem] = useState("");
+  useEffect(() => {
+    setBusy("");
+    setProblem("");
+  }, [key]);
+  if (!q) return null;
+  const yes = stepYesState(task, shown.current.at, now, busy !== "");
+  async function send(allow: boolean) {
+    if (busy || !q) return;
+    // Checked again at the moment of the click, not only by the disabled look of the button.
+    if (allow && stepYesState(task, shown.current.at, Date.now(), false).disabled) return;
+    setBusy(allow ? "yes" : "no");
+    setProblem("");
+    try {
+      onChanged((await answerStep(task.id, q.id, allow)).task);
+    } catch (error) {
+      // 409 (it ended, another question, a switch) and 404: the server's own sentence, then read again.
+      setProblem(taskProblem(error));
+      onChanged(task);
+    } finally {
+      setBusy("");
+    }
+  }
+  return (
+    <section className="os-handed__step" role="region" aria-label={stepHeading(task)} tabIndex={-1} data-handed-card={task.id} data-handed-step={q.id}>
+      <div className="os-handed__head">
+        <CircleHelp size={18} aria-hidden="true" />
+        <h2 className="os-handed__title">{stepHeading(task)}</h2>
+      </div>
+      <p className="os-handed__label">{q.kind === "command" ? "The command, in the helper's own words:" : "What it says it will do:"}</p>
+      <ScrollText className="os-handed__task os-handed__command os-mono" text={visibleText(q.text)} />
+      {stepNotes(task).map((line) => (
+        <p key={line} className="os-handed__quiet">
+          {line}
+        </p>
+      ))}
+      <p className="os-handed__quiet">{stepEndsText(q)}</p>
+      {problem ? (
+        <p className="os-handed__error" role="alert">
+          {problem}
+        </p>
+      ) : null}
+      <div className="os-handed__acts">
+        {/* No comes first in the tab order. Neither button has autofocus, and nothing answers on a bare Enter. */}
+        <button type="button" className="os-btn os-btn--secondary os-handed__btn" disabled={busy !== ""} onClick={() => void send(false)}>
+          <X size={16} aria-hidden="true" />
+          {STEP_NO_LABEL}
+        </button>
+        <button type="button" className="os-btn os-btn--secondary os-handed__btn" disabled={yes.disabled} title={yes.why === "guard" ? YES_GUARD_HINT : undefined} onClick={() => void send(true)}>
+          <Check size={16} aria-hidden="true" />
+          {STEP_YES_LABEL}
+        </button>
+      </div>
+    </section>
+  );
+}
+
 function WorkingRow({ task, now, lost, onStopped }: { task: TaskView; now: number; lost: boolean; onStopped: (task: TaskView) => void }) {
   const [stopping, setStopping] = useState(false);
   const [problem, setProblem] = useState("");
@@ -265,6 +348,10 @@ function WorkingRow({ task, now, lost, onStopped }: { task: TaskView; now: numbe
         </button>
       </div>
       {problem ? <p className="os-handed__error">{problem}</p> : null}
+      {/* Why the last question ended without its step: the server's own sentence. */}
+      {task.stepEnded && !task.stepQuestion && !lost ? <p className="os-handed__quiet">{visibleText(task.stepEnded.text)}</p> : null}
+      {/* Not while the last read failed: the question may be over, and nobody could tell. */}
+      {lost ? null : <StepBlock task={task} now={now} onChanged={onStopped} />}
     </div>
   );
 }
@@ -397,6 +484,18 @@ export default function HandedTasks({ read, showTick }: { read: HandedTasksRead;
     setSpoken(announcement(first, waiting.length));
   }, [first?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A step question is announced once, like a new task's question.
+  const steps = useMemo(() => stepQuestionTasks(tasks), [tasks]);
+  const stepKeys = steps.map(stepKey).join(",");
+  const announcedSteps = useRef(new Set<string>());
+  const [spokenStep, setSpokenStep] = useState("");
+  useEffect(() => {
+    const fresh = steps.find((t) => !announcedSteps.current.has(stepKey(t)));
+    if (!fresh) return;
+    announcedSteps.current.add(stepKey(fresh));
+    setSpokenStep(stepAnnouncement(fresh));
+  }, [stepKeys]); // eslint-disable-line react-hooks/exhaustive-deps
+
   function answered(task: TaskView | null) {
     if (task) put(task);
     refresh();
@@ -408,7 +507,7 @@ export default function HandedTasks({ read, showTick }: { read: HandedTasksRead;
   return (
     <div className="os-handed" ref={regionRef}>
       <div className="os-handed__sr" role="status" aria-live="polite">
-        {spoken}
+        {spokenStep || spoken}
       </div>
       {results.map((r) => (
         <ResultRow

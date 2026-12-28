@@ -99,7 +99,7 @@ test("modern: give_task asks the person and starts nothing; get_task follows it 
     assert.match(data.taskId, /^task_[a-z0-9_]{10,60}$/);
     assert.deepEqual(
       Object.keys(data).sort(),
-      ["access", "activity", "agent", "agentNow", "answer", "apps", "checked", "earlierAnswer", "elapsedSeconds", "expiresAt", "finished", "follows", "handedOn", "next", "state", "task", "taskId", "toolsUsed"]
+      ["access", "activity", "agent", "agentNow", "answer", "apps", "checked", "earlierAnswer", "elapsedSeconds", "expiresAt", "finished", "follows", "handedOn", "next", "state", "task", "taskId", "toolsUsed", "waitingForYou"]
     );
     assert.deepEqual([data.state, data.finished, data.agent, data.access, data.apps, data.task, data.answer], ["waiting_for_yes", false, "hermes", "talk", [], GIVE.task, null]);
     assert.equal(typeof data.expiresAt, "string");

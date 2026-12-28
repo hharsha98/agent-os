@@ -22,14 +22,25 @@ test("usesScreen: computer and full only", () => {
   assert.deepEqual(["talk", "web", "computer", "full"].map(usesScreen), [false, false, true, true]);
 });
 
-test("ask full: no apps, one to three apps, a refused app; only on a Mac", async () => {
+test("ask full: no apps, one to three apps; only password apps and Agent OS itself are refused; only on a Mac", async () => {
   const s = await makeTaskStack();
   const none = await s.manager.ask(FULL);
   assert.equal(none.ok, true);
   assert.deepEqual([none.task.access, none.task.apps], ["full", []]);
   assert.equal((await s.manager.ask({ ...FULL, task: "b", apps: ["Notes", "Safari", "Mail"] })).ok, true);
   assert.equal((await s.manager.ask({ ...FULL, task: "c", apps: ["Notes", "Safari", "Mail", "Maps"] })).error, "invalid_apps");
-  assert.equal((await s.manager.ask({ ...FULL, task: "d", apps: ["Terminal"] })).error, "invalid_apps");
+  // A full task may run commands anyway, so Terminal protects nothing: it is free. System Settings is asked about while it works.
+  assert.equal((await s.manager.ask({ ...FULL, task: "d", apps: ["Terminal"] })).ok, true);
+  assert.equal((await s.manager.ask({ ...FULL, task: "d2", apps: ["Sneaky"] })).ok, true, "a link to Terminal is free too");
+  assert.equal((await s.manager.ask({ ...FULL, task: "e", apps: ["System Settings"] })).ok, true);
+  // never: password apps and Agent OS, by the name given and by the real name behind it
+  const kc = await s.manager.ask({ ...FULL, task: "f", apps: ["Keychain Access"] });
+  assert.deepEqual([kc.error, kc.message], ["invalid_apps", "Keychain Access holds passwords or is Agent OS itself, so a helper can't use it."]);
+  assert.equal((await s.manager.ask({ ...FULL, task: "g", apps: ["1Password 7"] })).error, "invalid_apps");
+  assert.equal((await s.manager.ask({ ...FULL, task: "h", apps: ["Sneakier"] })).error, "invalid_apps", "a link whose real name is Passwords");
+  // a computer task is as strict as before
+  assert.equal((await s.manager.ask({ ...ASK, access: "computer", task: "i", apps: ["Terminal"] })).error, "invalid_apps");
+  assert.equal((await s.manager.ask({ ...ASK, access: "computer", task: "j", apps: ["System Settings"] })).error, "invalid_apps");
   const other = await makeTaskStack({ platform: "linux" });
   const refused = await other.manager.ask(FULL);
   assert.equal(refused.error, "mac_only");
@@ -39,21 +50,61 @@ test("ask full: no apps, one to three apps, a refused app; only on a Mac", async
   assert.match((await s.manager.ask({ ...ASK, apps: ["Notes"] })).message, /Only a computer or full task can name apps/);
 });
 
-test("warnings for full: exactly these three, then a browser line; part of the fingerprint", async () => {
-  assert.deepEqual(warningsFor({ agent: "hermes", access: "full", apps: [] }), [
+test("a full task whose app turned into a password app before the Yes is refused at the Yes", async () => {
+  const s = await makeTaskStack();
+  const { task } = await s.manager.ask({ ...FULL, apps: ["Notes"] });
+  s.apps.notes.realName = "Keychain Access";
+  const refused = await yes(s, task);
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error, "app_not_found");
+  assert.equal(s.runManager.started.length, 0);
+});
+
+test("warnings for full: Hermes and OpenClaw with the screen, four lines then a browser line; part of the fingerprint", async () => {
+  const hermes = warningsFor({ agent: "hermes", access: "full", apps: [], screen: true });
+  assert.deepEqual(hermes, [
     "This lets Hermes use this whole Mac for this one task, until it ends (30 minutes at most): the web, your files, commands, and the screen, mouse and keyboard.",
-    "It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. If Hermes itself asks before a dangerous step, Agent OS says No.",
+    "It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. When Hermes asks about a dangerous command, Agent OS asks you.",
+    "It can't use password apps or Agent OS itself. It asks you before it uses a terminal window, another AI app or System Settings.",
+    "The helper controls the mouse, so these questions protect against its mistakes, not against a program that wants to get around them.",
     "What it reads, in files and on the screen, goes to the AI model Hermes uses."
   ]);
-  const withBrowser = warningsFor({ agent: "hermes", access: "full", apps: [{ name: "Notes" }, { name: "Safari" }] });
-  assert.equal(withBrowser.length, 4);
-  assert.match(withBrowser[3], /^Safari is a browser/);
-  const s = await makeTaskStack();
+  const claw = warningsFor({ agent: "openclaw", access: "full", apps: [], screen: true });
+  assert.equal(claw[0], "This lets OpenClaw use this whole Mac for this one task, until it ends (30 minutes at most): the web, your files, commands, and the screen, mouse and keyboard.");
+  assert.match(claw[1], /It does not check commands for danger first, and nothing stops it from opening places that hold keys or passwords\./);
+  assert.equal(claw[2], hermes[2], "the same line for both helpers");
+  assert.equal(claw[4], "What it reads, in files and on the screen, goes to the AI model OpenClaw uses.");
+  // an OpenClaw without the screen still says the truth
+  const blind = warningsFor({ agent: "openclaw", access: "full", apps: [], screen: false });
+  assert.match(blind[0], /the web, your files and commands\. It can't use the screen, mouse or keyboard\.$/);
+  assert.equal(blind.length, 3, "no app questions and no mouse for an OpenClaw without the screen");
+  assert.equal(blind[2], "What it reads, in files and on web pages, goes to the AI model OpenClaw uses.");
+  const withBrowser = warningsFor({ agent: "hermes", access: "full", apps: [{ name: "Notes" }, { name: "Safari" }], screen: true });
+  assert.equal(withBrowser.length, 6);
+  assert.match(withBrowser[5], /^Safari is a browser/);
+  const s = await makeTaskStack({ fullHasScreen: () => true });
   const { task } = await s.manager.ask(FULL);
-  assert.deepEqual(task.warnings, warningsFor({ agent: "hermes", access: "full", apps: [] }));
+  assert.deepEqual(task.warnings, hermes);
+  assert.equal(task.hasScreen, true);
   const record = { id: task.id, agent: "hermes", task: FULL.task, access: "full", appsResolved: [], askedBy: "Claude Code", reason: "", warnings: task.warnings };
   assert.equal(fingerprintOf(record), task.fingerprint);
   assert.notEqual(fingerprintOf({ ...record, warnings: task.warnings.slice(0, 2) }), task.fingerprint);
+  assert.notEqual(fingerprintOf({ ...record, warnings: task.warnings.filter((line) => !/password apps/.test(line)) }), task.fingerprint, "the new line is part of what the Yes covers");
+});
+
+test("an OpenClaw full task with the screen may be given apps and reads like Hermes's; without it the old refusal stands", async () => {
+  const seeing = await makeTaskStack({ openclawTasks: true, fullHasScreen: () => true });
+  const ok = await seeing.manager.ask({ ...FULL, agent: "openclaw", apps: ["Notes"] });
+  assert.equal(ok.ok, true, ok.message);
+  assert.deepEqual([ok.task.apps, ok.task.hasScreen], [["Notes"], true]);
+  assert.match(ok.task.warnings[0], /^This lets OpenClaw use this whole Mac for this one task.*screen, mouse and keyboard\.$/);
+  // the Yes to it is its own permission, like Hermes's: level 2 is not needed
+  seeing.env.machine = false;
+  assert.equal((await yes(seeing, ok.task)).ok, true);
+  const blind = await makeTaskStack({ openclawTasks: true, fullHasScreen: () => false });
+  const refused = await blind.manager.ask({ ...FULL, agent: "openclaw", apps: ["Notes"] });
+  assert.equal(refused.error, "invalid_apps");
+  assert.equal((await blind.manager.ask({ ...FULL, agent: "openclaw" })).task.hasScreen, false);
 });
 
 test("the Yes to a full task is its own permission; without its sentence level 2 is needed", async () => {
@@ -385,7 +436,7 @@ test("every non-GET route of the app is refused while a full task holds the lock
 });
 
 test("the table is short, every entry says what it is for, and give_task is not in it", () => {
-  assert.ok(FULL_TASK_ALLOW.length <= 20);
+  assert.ok(FULL_TASK_ALLOW.length <= 21);
   for (const entry of FULL_TASK_ALLOW) assert.ok(entry.what && entry.method && entry.path instanceof RegExp);
   assert.ok(!JSON.stringify(FULL_TASK_ALLOW.map((entry) => entry.what)).match(/give|start run/i));
 });
@@ -393,8 +444,11 @@ test("the table is short, every entry says what it is for, and give_task is not 
 test("tool definitions: give_task offers full, with its help sentence, and apps are optional for it", () => {
   const give = TOOLS.find((tool) => tool.name === "give_task");
   assert.deepEqual(give.inputSchema.properties.access.enum, ["talk", "web", "computer", "full"]);
-  assert.match(give.inputSchema.properties.access.description, /full: the helper may use the web, the person's files, commands and the whole screen of this Mac together\. Choose it when the task needs files or commands, or more than one of these\./);
-  assert.match(give.inputSchema.properties.access.description, /Choose the least that is enough/);
+  const help = give.inputSchema.properties.access.description;
+  assert.match(help, /full: the normal choice for every task that is more than thinking or reading the web: the helper may use this whole Mac, the web, files, commands, screen, mouse and keyboard\./);
+  assert.match(help, /locks Agent OS until it is done/);
+  assert.match(help, /works only on a Mac: on another system it is refused and the answer says so/);
+  assert.match(help, /talk, web or computer only when that is clearly enough, or the person asked for less/);
   assert.match(give.inputSchema.properties.apps.description, /Optional for full/);
   assert.equal(ONE_TASK_FULL_TEXT("Hermes").includes("30 minutes at most"), true);
 });
@@ -416,4 +470,14 @@ test("hooks: only the two hint posts are in the table, and nothing a hook does c
   // the mapped events only carry signals, a label, a limit hint and a few flags
   const mapped = readFileSync(path.resolve("server/runtime/sessions/hooks.js"), "utf8");
   assert.ok(!/typeInto|startRun|\.answer\(/.test(mapped));
+});
+
+test("the manager learns from the helper's own adapter whether it has the screen in a full task, and keeps it on the task", async () => {
+  const s = await makeTaskStack({ openclawTasks: true });
+  s.openclaw.taskSupport = (_detected, access) => (access === "full" ? { ok: true, screen: true } : { ok: true });
+  const { task } = await s.manager.ask({ ...FULL, agent: "openclaw", apps: ["Notes"] });
+  assert.equal(task.hasScreen, true);
+  assert.match(task.warnings[0], /screen, mouse and keyboard\.$/);
+  s.openclaw.taskSupport = () => ({ ok: true, screen: false });
+  assert.equal((await s.manager.get(task.id)).hasScreen, true, "what the card showed stays");
 });

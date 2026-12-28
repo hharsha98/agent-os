@@ -20,6 +20,7 @@ import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import { ADAPTERS } from "../agents/index.js";
+import * as agentsModule from "../agents/index.js";
 import { makeRunDir as defaultMakeRunDir } from "../agents/routes.js";
 import path from "node:path";
 import { getExecutionGateStatus, isMachineControlActive, machineControlSwitchedOffCount, setExecutionGateStatus } from "../execution-gate.js";
@@ -29,11 +30,14 @@ import { readJson, runtimePaths, writeJson } from "../store.js";
 import { getRunManager } from "../runs/run-manager.js";
 import { withTaskLine } from "../runs/task-line.js";
 import { printAlertLine } from "../sessions/signals.js";
+import * as appsModule from "./apps.js";
 import { appRefused, appRefusedMessage, cleanAppName, isBrowserApp, resolveApp as defaultResolveApp, resolvedAppRefused } from "./apps.js";
 import { getHelperSetup, installLines } from "./helper-setup.js";
 import { COMPUTER_TASK_LOCK_MESSAGE, setComputerTaskWorking, UNCONFIRMED_LOCK_MESSAGE, usesScreen } from "./lock.js";
 import {
   buildNotes,
+  cleanHelperBlock,
+  cleanHelperLine,
   failureMayHandOn,
   handedOnSentence,
   fullMayHandOnByItself,
@@ -44,6 +48,7 @@ import {
   otherHelper,
   quotedHelperText,
   splitStuck,
+  stepRefused,
   strayTools,
   timeLeftMs
 } from "./hand-on.js";
@@ -65,6 +70,12 @@ export const MAX_WORKING = 2;
 export const MAX_ANSWER_CHARS = 20000;
 export const LIST_LIMIT = 30;
 export const EXPIRY_MS = 10 * 60 * 1000;
+// A risky step of a full task (a dangerous command, System Settings ...): the person has this long to answer; no answer is No.
+// Hermes itself waits 5 minutes, so Agent OS gives up a little earlier and the No is on record first.
+export const STEP_QUESTION_MS = 4.5 * 60 * 1000;
+// The whole command is shown (a longer one is refused by the runner as "too long to show"), with its line breaks.
+const STEP_TEXT_MAX = 4000;
+const STEP_ID_MAX = 100;
 export const NO_NAME_CLIENT = "An app that gave no name";
 // Said on the card (and so part of the fingerprint) for the very first task a server started by the plug-in is asked for,
 // when "run agents" is still off: the Yes then also turns it on.
@@ -108,6 +119,22 @@ function defaultFirstTime() {
 }
 
 const AGENT_NAMES = { hermes: "Hermes", openclaw: "OpenClaw" };
+
+// What a full task may do with apps, and whether a helper has the screen in a full task, are decided next to the helper programs
+// (apps.js, agents/). Until those answer, the strict reading holds: the old list of refused apps is "never", and only Hermes has the screen.
+export function fullRuleOf(name) {
+  if (typeof appsModule.fullAppRule === "function") return appsModule.fullAppRule(name);
+  return appRefused(name) ? "never" : "free";
+}
+function resolvedFullRuleOf(app) {
+  if (typeof appsModule.resolvedFullAppRule === "function") return appsModule.resolvedFullAppRule(app);
+  return resolvedAppRefused(app) ? "never" : "free";
+}
+export function hasScreenFor(agent) {
+  if (typeof agentsModule.fullHasScreen === "function") return agentsModule.fullHasScreen(agent) === true;
+  return agent !== "openclaw";
+}
+const neverAppMessage = (name) => `${name} holds passwords or is Agent OS itself, so a helper can't use it.`;
 export const ACTIVITY_LINES = 5;
 const ACTIVITY_CHARS = 160;
 // Longer than the time a helper gets to stop politely (gracefulStopMs in agents/hermes.js).
@@ -175,12 +202,15 @@ export const MAX_WRONG_CHARS = 500;
 export const FOLLOW_LINE = "This follows an earlier task whose answer was not good enough. What was wrong, in the app's words, is shown above.";
 const followLine = () => FOLLOW_LINE;
 // Every sentence on the card, in the order the person reads them. One place, so the card and the fingerprint never differ.
-function cardWarnings(record, { firstCard = record.firstTime === true } = {}) {
+// `screenOf(agent)`: can this helper use the screen in a full task (the manager passes the answer of the helper programs).
+function cardWarnings(record, { firstCard = record.firstTime === true, screenOf = hasScreenFor } = {}) {
   return [
     ...(firstCard ? [FIRST_TIME_WARNING] : []),
     ...(record.install ? record.install.lines : []),
-    ...warningsFor({ agent: record.agent, access: record.access, apps: record.appsResolved }),
-    ...(record.handOnTo ? [handOnWarning({ from: record.agent, to: record.handOnTo, access: record.access })] : []),
+    ...warningsFor({ agent: record.agent, access: record.access, apps: record.appsResolved, screen: screenOf(record.agent) }),
+    ...(record.handOnTo
+      ? [handOnWarning({ from: record.agent, to: record.handOnTo, access: record.access, fromScreen: screenOf(record.agent), toScreen: screenOf(record.handOnTo) })]
+      : []),
     ...(record.follows ? [followLine()] : [])
   ];
 }
@@ -192,26 +222,34 @@ export const ONE_TASK_CONTROL = "This allows app control for this one task only,
 // A full task: the same idea, for the whole Mac, with 30 minutes at most.
 export const ONE_TASK_FULL_TEXT = (name) =>
   `This lets ${name} use this whole Mac for this one task, until it ends (30 minutes at most): the web, your files, commands, and the screen, mouse and keyboard.`;
-// OpenClaw has no screen, so what the Yes allows is said differently for it, and truthfully.
+// An OpenClaw without the screen (an older setup): what the Yes allows is said differently for it, and truthfully.
 export const ONE_TASK_FULL_TEXT_OPENCLAW =
   "This lets OpenClaw use this whole Mac for this one task, until it ends (30 minutes at most): the web, your files and commands. It can't use the screen, mouse or keyboard.";
-const fullTextFor = (agent) => (agent === "openclaw" ? ONE_TASK_FULL_TEXT_OPENCLAW : ONE_TASK_FULL_TEXT(agentName(agent)));
+const fullTextFor = (agent, screen = hasScreenFor(agent)) => (agent === "openclaw" && !screen ? ONE_TASK_FULL_TEXT_OPENCLAW : ONE_TASK_FULL_TEXT(agentName(agent)));
+// Either wording counts, whichever one the card was shown with: both say that this Yes is the permission for this one task.
 const allowsOneTaskControl = (record) =>
   (record.access === "computer" && (record.warnings || []).includes(ONE_TASK_CONTROL)) ||
-  (record.access === "full" && (record.warnings || []).includes(fullTextFor(record.agent)));
+  (record.access === "full" && [fullTextFor(record.agent, true), fullTextFor(record.agent, false)].some((text) => (record.warnings || []).includes(text)));
+
+// The sentence that says what the helper can't use and what it asks about first: the same for both helpers.
+export const FULL_APPS_LINE = "It can't use password apps or Agent OS itself. It asks you before it uses a terminal window, another AI app or System Settings.";
+// The honest limit of those questions (also on the question itself, in the page): they are a brake, not a wall.
+export const FULL_LIMIT_LINE = "The helper controls the mouse, so these questions protect against its mistakes, not against a program that wants to get around them.";
 
 // The sentences the card shows about where the task's content goes. Written here and only here, and part of the
 // fingerprint, so the window cannot show a softer text than the one the Yes was given for.
-export function warningsFor({ agent, access, apps = [] }) {
+export function warningsFor({ agent, access, apps = [], screen = hasScreenFor(agent) }) {
   const name = agentName(agent);
   if (access === "web") return [`The task goes to the AI model ${name} uses and to its web search service.`];
   if (access === "full") {
     const lines = [
-      fullTextFor(agent),
+      fullTextFor(agent, screen),
       agent === "openclaw"
         ? "It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. It does not check commands for danger first, and nothing stops it from opening places that hold keys or passwords. When it is done, Agent OS ends the programs it left running, even if the task asked to keep one."
-        : "It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. If Hermes itself asks before a dangerous step, Agent OS says No.",
-      `What it reads, in files and on ${agent === "openclaw" ? "web pages" : "the screen"}, goes to the AI model ${name} uses.`
+        : "It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. When Hermes asks about a dangerous command, Agent OS asks you.",
+      // An OpenClaw without the screen has neither the app questions nor a mouse: its card says only what is true for it.
+      ...(agent === "openclaw" && !screen ? [] : [FULL_APPS_LINE, FULL_LIMIT_LINE]),
+      `What it reads, in files and on ${agent === "openclaw" && !screen ? "web pages" : "the screen"}, goes to the AI model ${name} uses.`
     ];
     for (const app of apps) {
       const appName = typeof app === "string" ? app : app.name;
@@ -252,6 +290,11 @@ export function activityLine(event) {
   if (event.type === "tool") return oneLine(event.text || event.name || "", ACTIVITY_CHARS);
   if (event.type === "approval") return oneLine(`${event.allowed ? "Allowed" : `Refused${event.why ? ` (${event.why})` : ""}`}: ${event.text || ""}`, ACTIVITY_CHARS);
   if (event.type === "text") return oneLine(event.text, ACTIVITY_CHARS);
+  if (event.type === "ask") return oneLine(`Asked you about a step: ${cleanHelperLine(event.text, 120)}`, ACTIVITY_CHARS);
+  if (event.type === "asked") {
+    if (event.by === "person") return event.allowed ? "You allowed a step." : "You said No to a step.";
+    return event.by === "timeout" ? "No answer came in time, so a step was not done." : "A step was not done, because the task was stopped.";
+  }
   return "";
 }
 
@@ -273,7 +316,7 @@ const WEB_TOOL = /web|browse|search|fetch|crawl|scrape|http|url/i;
 const COMPUTER_TOOL = /computer/i;
 
 // The one honest sentence or two about how a task ended. From the event log, never from the helper's own word.
-export function resultNote({ state, access, toolsUsed = [], unconfirmed = false, stoppedByPerson = false, leftover = null, leftoverUnchecked = false, agent = "hermes", endedPrograms = [] }) {
+export function resultNote({ state, access, toolsUsed = [], unconfirmed = false, stoppedByPerson = false, leftover = null, leftoverUnchecked = false, agent = "hermes", endedPrograms = [], moreCouldNotEnd = 0, terminalUsed = [], terminalPrograms = [], stepsNotAllowed = 0 }) {
   const parts = [];
   // A full task: a command it started that still runs is said, never ended by Agent OS by itself (the task may have asked for it).
   // While it is listed, the lock stays; the person reads what to do (Stop ends it).
@@ -312,6 +355,10 @@ export function resultNote({ state, access, toolsUsed = [], unconfirmed = false,
     parts.push("Agent OS was closed while the helper worked. The work may be unfinished, so check it yourself before relying on it.");
   }
   if (access === "full" && openclaw && endedPrograms.length) parts.push(NOTES.openclawEnded(endedPrograms));
+  if (access === "full" && moreCouldNotEnd > 0) parts.push(`${moreCouldNotEnd} more programs could not be ended; Agent OS can't look at them.`);
+  if (access === "full" && terminalUsed.length) parts.push(`The helper typed into ${terminalUsed.join(" and ")}. Agent OS can't see or stop what runs there.`);
+  for (const program of access === "full" ? terminalPrograms : []) parts.push(`A program in a terminal is still running: ${program}. It may be yours or the helper's; Agent OS does not end it.`);
+  if (access === "full" && stepsNotAllowed > 0) parts.push(`${stepsNotAllowed} ${stepsNotAllowed === 1 ? "step was" : "steps were"} not allowed.`);
   if (unconfirmed && ["done", "failed", "stopped", "timed_out", "interrupted"].includes(state)) parts.push(NOTES.unconfirmed);
   // Hermes's list does not show a program that detached itself (nohup, setsid), so the end is never claimed to be clean.
   if (access === "full" && (["stopped", "timed_out", "interrupted", "failed"].includes(state) || (state === "done" && unconfirmed))) parts.push(NOTES.detached);
@@ -320,24 +367,59 @@ export function resultNote({ state, access, toolsUsed = [], unconfirmed = false,
 
 // A full task's run: the command Hermes still lists as running when the run ended (or that this could not be checked).
 // Only Hermes lists them; OpenClaw reports nothing of the kind, and nothing is invented for it.
-export function programsLeftIn(events, agent = "hermes") {
+const PID_SUFFIX = / \[pid (\d{1,10}), ([^\]]{1,60})\]$/;
+const MORE_LINE = /^… and (\d{1,6}) more$/;
+export function programsLeftIn(events, agent = "hermes", meta = null) {
+  // Every command that could not be ended is kept: { command, pid, start } (pid and start only when the runner's line carries them;
+  // they are for the later check, never shown). `more`: how many were beyond the runner's list of 20 (they can't be looked at).
+  const found = [];
+  let more = 0;
+  let unchecked = false;
+  let ended = [];
   if (agent === "openclaw") {
-    // OpenClaw's task runner (openclaw-task-runner.mjs) ends the programs OpenClaw left running and says so on stderr, in three
-    // fixed sentences. Only OpenClaw's own run is read this way: on a Hermes run such a line is just text.
+    // OpenClaw's task runner (openclaw-task-runner.mjs) ends the programs OpenClaw left running and says so on stderr, in fixed
+    // sentences. Only OpenClaw's own run is read this way: on a Hermes run such a line is just text.
     const lines = events.filter((event) => event?.type === "line" && typeof event.text === "string").map((event) => event.text);
-    const after = (start) => lines.filter((line) => line.startsWith(start)).map((line) => oneLine(line.slice(start.length), 60));
-    const stuck = after(LEFTOVER_STUCK_LINE);
-    return {
-      leftover: stuck.length ? stuck[0] : null,
-      leftoverUnchecked: lines.some((line) => line.trim() === LEFTOVER_UNCHECKED_LINE),
-      endedPrograms: after(LEFTOVER_ENDED_LINE)
-    };
+    for (const line of lines.filter((text) => text.startsWith(LEFTOVER_STUCK_LINE))) {
+      const rest = line.slice(LEFTOVER_STUCK_LINE.length).trim();
+      const moreHit = MORE_LINE.exec(rest);
+      if (moreHit) {
+        more += Number(moreHit[1]);
+        continue;
+      }
+      const tail = PID_SUFFIX.exec(rest);
+      found.push({ command: oneLine(tail ? rest.slice(0, tail.index) : rest, 60), ...(tail ? { pid: Number(tail[1]), start: tail[2] } : {}) });
+    }
+    unchecked = lines.some((line) => line.trim() === LEFTOVER_UNCHECKED_LINE);
+    ended = lines.filter((line) => line.startsWith(LEFTOVER_ENDED_LINE)).map((line) => oneLine(line.slice(LEFTOVER_ENDED_LINE.length), 60));
+  } else {
+    for (const event of events) {
+      if (event?.type === "system" && typeof event.data?.leftover === "string") {
+        found.push({ command: oneLine(event.data.leftover, 60), ...(Number.isInteger(event.data.pid) ? { pid: event.data.pid, start: String(event.data.start ?? "") } : {}) });
+      }
+    }
+    unchecked = events.some((event) => event?.type === "system" && event.data?.leftoverUnchecked === true);
   }
-  const left = events.find((event) => event?.type === "system" && typeof event.data?.leftover === "string");
+  // A log that was cut (the run manager's size limit) may have lost exactly the lines that matter: nothing is known then.
+  if (meta?.truncated === true) unchecked = true;
+  // A terminal window the helper typed into: what runs there is not visible. A program that is still there is only named.
+  const terminals = [];
+  const programs = [];
+  for (const event of events) {
+    if (event?.type === "system" && typeof event.data?.terminalUsed === "string") {
+      const app = cleanAppName(event.data.terminalUsed);
+      if (app && !terminals.includes(app)) terminals.push(app);
+      if (typeof event.data.program === "string" && event.data.program.trim()) programs.push(cleanHelperLine(event.data.program, 60));
+    }
+  }
   return {
-    leftover: left ? oneLine(left.data.leftover, 60) : null,
-    leftoverUnchecked: events.some((event) => event?.type === "system" && event.data?.leftoverUnchecked === true),
-    endedPrograms: []
+    leftover: found.length ? found[0].command : null,
+    leftovers: found.slice(0, 20),
+    moreCouldNotEnd: more,
+    leftoverUnchecked: unchecked,
+    endedPrograms: ended,
+    terminalUsed: terminals,
+    terminalPrograms: programs.slice(0, 5)
   };
 }
 
@@ -386,6 +468,24 @@ export function createTaskManager(deps = {}) {
   const lock = deps.lock || setComputerTaskWorking;
   const expiryMs = deps.expiryMs ?? EXPIRY_MS;
   const controlCheckMs = deps.controlCheckMs ?? 2000;
+  const stepMs = deps.stepQuestionMs ?? STEP_QUESTION_MS;
+  const fullRule = deps.fullAppRule || fullRuleOf;
+  const resolvedFullRule = deps.resolvedFullAppRule || resolvedFullRuleOf;
+  // Can this helper use the screen in a full task? Its own adapter says so (taskSupport(.., "full").screen), learned when a question is
+  // asked and kept on the task record; until then the strict reading (only Hermes) holds. A test may give `fullHasScreen`.
+  const screenCache = new Map();
+  const hasScreen = deps.fullHasScreen || ((agent) => (screenCache.has(agent) ? screenCache.get(agent) : hasScreenFor(agent)));
+  async function learnScreen(agent) {
+    if (deps.fullHasScreen || !agent) return;
+    try {
+      const adapter = adapters[agent];
+      const detected = adapter ? await adapter.detect() : null;
+      const support = detected?.installed && typeof adapter.taskSupport === "function" ? adapter.taskSupport(detected, "full") : null;
+      if (support && typeof support.screen === "boolean") screenCache.set(agent, support.screen);
+    } catch {
+      // unknown stays strict
+    }
+  }
   const stopWaitMs = deps.stopWaitMs ?? STOP_WAIT_MS;
   // Everything about installing a missing helper lives in helper-setup.js; a test gives a fake one.
   const helperSetup = deps.helperSetup || getHelperSetup();
@@ -417,6 +517,27 @@ export function createTaskManager(deps = {}) {
           resolve(String(stdout).split("\n").some((line) => line.includes(needle) && line.trim() !== own));
         });
       }));
+  // Is THIS program (process number AND start time) still there? A reused process number has another start time, so it is not it.
+  // When the look fails, the answer is "yes, still" (closed when unsure).
+  const programAlive =
+    deps.programAlive ||
+    ((pid, start) =>
+      new Promise((resolve) => {
+        execFile("ps", ["-o", "lstart=", "-p", String(pid)], { env: { ...process.env, LC_ALL: "C" }, timeout: 5000 }, (error, stdout) => {
+          if (error) return resolve(error.code === 1 ? false : true);
+          resolve(String(stdout).replace(/\s+/g, " ").trim() === String(start).replace(/\s+/g, " ").trim());
+        });
+      }));
+  // Does any program that could not be ended still run? The list is checked one by one (by pid and start time when known, else by
+  // the command text); an old record holds just one string.
+  async function leftoversStillRun(record) {
+    const list = Array.isArray(record.leftoverCommands) && record.leftoverCommands.length ? record.leftoverCommands : typeof record.leftoverCommand === "string" ? [{ command: record.leftoverCommand }] : [];
+    for (const entry of list) {
+      const running = Number.isInteger(entry.pid) && entry.start ? await programAlive(entry.pid, entry.start) : await commandStillRuns(entry.command);
+      if (running) return true;
+    }
+    return false;
+  }
   const pluginRefusal = deps.pluginRefusal || (() => getPluginHost()?.refusal() ?? null);
   // The files that decide who may answer or what may start are held steady while a full task holds the lock (permission-files.js).
   let defaultPermission = null;
@@ -445,7 +566,7 @@ export function createTaskManager(deps = {}) {
   function liveOf(id) {
     let live = lives.get(id);
     if (!live) {
-      live = { expiryTimer: null, controlTimer: null, stopRequested: false, stopCalled: false, stoppedByPerson: false, controlLost: false, switchedOff: false, offsAtStart: null };
+      live = { expiryTimer: null, controlTimer: null, stepTimer: null, stopRequested: false, stopCalled: false, stoppedByPerson: false, controlLost: false, switchedOff: false, offsAtStart: null };
       live.ended = new Promise((resolve) => {
         live.resolveEnded = resolve;
       });
@@ -526,6 +647,8 @@ export function createTaskManager(deps = {}) {
     const before = record.state;
     Object.assign(record, patch);
     const live = liveOf(record.id);
+    // A risky-step question belongs to a task that works. Whatever ends, restarts or hands on the work closes it.
+    if (record.stepQuestion && record.state !== "working") dropStep(record);
     if (before === "waiting_for_yes" && record.state !== before && live.expiryTimer) {
       clearTimeout(live.expiryTimer);
       live.expiryTimer = null;
@@ -540,6 +663,121 @@ export function createTaskManager(deps = {}) {
     // The note about put-back files may belong to another task than the one that changed (the last full one).
     if (touched && touched !== record) void store.save(touched).catch(() => {});
     return store.save(record).catch(() => {});
+  }
+
+  // ---- a risky step the helper asks about (full tasks only) ----------------------------------------------------------
+
+  // Tells whoever waits for a change of this task (get_task with waitSeconds) that a question appeared or went.
+  function notifyChange(record) {
+    for (const listener of [...listeners]) listener(record);
+  }
+
+  // The question is closed WITHOUT telling the runner (the run is over, or the person's answer was just sent).
+  function dropStep(record) {
+    const live = liveOf(record.id);
+    if (live.stepTimer) clearTimeout(live.stepTimer);
+    live.stepTimer = null;
+    if (!record.stepQuestion) return false;
+    record.stepQuestion = null;
+    notifyChange(record);
+    return true;
+  }
+
+  // No answer is No: the runner is told so (it also has a timer of its own; this one is the server's side).
+  function sendStepAnswer(record, id, allow) {
+    try {
+      return runs().sendToRun?.(record.runId, { type: "answer", id, allow }) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  // `timerFired`: the question's own timer ran out (the clock is not asked again then).
+  function expireStepIfDue(record, { timerFired = false } = {}) {
+    const question = record.stepQuestion;
+    if (!question) return;
+    if (!timerFired && record.state === "working" && now() < Date.parse(question.expiresAt)) return;
+    const stillRuns = record.state === "working";
+    if (stillRuns) record.stepEnded = { id: question.id, text: stepEndSentence(record, "timeout") };
+    dropStep(record);
+    if (stillRuns) sendStepAnswer(record, question.id, false);
+    void store.save(record).catch(() => {});
+  }
+
+  // What a runner's "ask" event may become: a plain, short, one-line question. Anything odd is not a question at all.
+  function cleanQuestion(event) {
+    const id = event.id;
+    if (typeof id !== "string" || id.length < 1 || id.length > STEP_ID_MAX || /[\u0000-\u001f\u007f]/.test(id)) return null;
+    if (event.kind !== "command" && event.kind !== "app") return null;
+    if (typeof event.text !== "string") return null;
+    const text = cleanHelperBlock(event.text, STEP_TEXT_MAX);
+    if (!text) return null;
+    // The app's name is used in a sentence on the page ("wants to use <app>"), so it must look like a plain app name.
+    const app = event.kind === "app" ? cleanAppName(event.app) : null;
+    // terminal / settings / other: the runner says which kind of app it is, so the page can use the right words.
+    const group = event.kind === "app" && (event.group === "terminal" || event.group === "settings") ? event.group : null;
+    return { id, kind: event.kind, text, app: app || null, group };
+  }
+
+  // The words that say what the helper wants: Agent OS's own, the helper's text is shown apart (quoted).
+  const stepTitle = (record, question) => {
+    const who = agentName(agentOf(record));
+    if (question.kind === "command") return `${who} wants to run a dangerous command`;
+    if (question.group === "settings") return `${who} wants to change something in System Settings`;
+    return `${who} wants to use ${question.app || "another app"}`;
+  };
+
+  function stepEndSentence(record, by) {
+    const who = agentName(agentOf(record));
+    if (by === "too_late") return `It was too late: ${who} had already gone on without this step.`;
+    if (by === "timeout") return "Nobody answered in time, so this step was not done.";
+    if (by === "nobody_there") return "Nobody answered the last two questions, so Agent OS did not wait for more: this step was not done.";
+    if (by === "other_step") return `${who} went on with another step, so this question ended and the step was not done.`;
+    if (by === "stopped") return "The task was stopped, so this step was not done.";
+    // These two come from the runner WITHOUT an ask event before them: the step is counted and this is the last one shown.
+    if (by === "too_long") return "The command was too long to show you completely, so this step was not done.";
+    if (by === "limit") return `${who} asked about more than 10 steps in this task, so this step was not done.`;
+    return null;
+  }
+
+  // The run's own events "ask" and "asked". `seen` holds the ids of this run: an id is never opened twice.
+  function onStepEvent(record, runId, seen, event) {
+    if (record.access !== "full" || record.state !== "working" || record.runId !== runId) return;
+    if (event?.type === "ask") {
+      if (record.stepQuestion) return; // one question at a time: the one the person sees stays
+      const question = cleanQuestion(event);
+      if (!question || seen.has(question.id)) return;
+      seen.add(question.id);
+      const askedMs = now();
+      // The runner knows how long Hermes itself waits and says when the question ends; Agent OS never waits longer than that.
+      const given = Date.parse(event.expiresAt);
+      const endsMs = Number.isFinite(given) && given > askedMs ? Math.min(given, askedMs + stepMs) : askedMs + stepMs;
+      record.stepQuestion = { ...question, askedAt: iso(askedMs), expiresAt: iso(endsMs) };
+      const live = liveOf(record.id);
+      if (live.stepTimer) clearTimeout(live.stepTimer);
+      const asked = question.id;
+      live.stepTimer = setTimeout(() => {
+        if (record.stepQuestion?.id === asked) expireStepIfDue(record, { timerFired: true });
+      }, Math.max(0, endsMs - askedMs) + 5);
+      live.stepTimer.unref?.();
+      void store.save(record).catch(() => {});
+      notifyChange(record);
+      // As visible as a new task's question: the page is brought forward, and the packaged app prints its alert.
+      tellQuestionWaits(record.id);
+      if (packaged()) printAlert({ sessionId: `task:${record.id}`, agent: record.agentLabel, kind: "approval", text: `${stepTitle(record, question)}. Open Agent OS to answer.` });
+    } else if (event?.type === "asked") {
+      if (event.allowed !== true) record.stepsNotAllowed = (record.stepsNotAllowed || 0) + 1;
+      // Said plainly, for the last question: why it ended without the step being done (not when the person said No themselves).
+      const sentence = event.allowed === true ? null : stepEndSentence(record, event.by);
+      if (typeof event.id === "string") record.stepEnded = sentence ? { id: event.id, text: sentence } : null;
+      if (record.stepQuestion && event.id === record.stepQuestion.id) dropStep(record);
+      void store.save(record).catch(() => {});
+      notifyChange(record);
+    } else if (event?.type === "system" && typeof event.data?.terminalUsed === "string") {
+      // The helper typed into a terminal window: what runs there is not visible to Agent OS. Remembered, once per app.
+      const app = cleanAppName(event.data.terminalUsed);
+      if (app && !(record.terminalUsed || []).includes(app)) record.terminalUsed = [...(record.terminalUsed || []), app].slice(0, 10);
+    }
   }
 
   function expireIfDue(record) {
@@ -635,7 +873,9 @@ export function createTaskManager(deps = {}) {
         return { blocked: { code: "app_not_found", message: `${app.name} is no longer on this computer, so nothing can be started.` } };
       }
       // A link may have been changed to point at a program that was refused.
-      if (resolvedAppRefused(again)) return { blocked: { code: "app_not_found", message: appRefusedMessage(app.name) } };
+      if (record.access === "full" ? resolvedFullRule(again) === "never" : resolvedAppRefused(again)) {
+        return { blocked: { code: "app_not_found", message: record.access === "full" ? neverAppMessage(app.name) : appRefusedMessage(app.name) } };
+      }
     }
     return { blocked: null, detected, needsInstall };
   }
@@ -695,12 +935,19 @@ export function createTaskManager(deps = {}) {
       whatWasWrong: record.follows ? record.whatWasWrong ?? null : null,
       // A full task of Hermes that could not go on and may be given to OpenClaw only by a NEW question: { to, why }.
       askAgain: record.askAgain || null,
+      // The risky step a full task's helper asked about and the person has not answered yet: { id, kind, text, app, askedAt, expiresAt }.
+      stepQuestion: record.state === "working" && record.stepQuestion && now() < Date.parse(record.stepQuestion.expiresAt) ? { ...record.stepQuestion } : null,
+      // Why the last question ended without the step being done, in a plain sentence (null when nothing like that happened).
+      stepEnded: record.state === "working" ? record.stepEnded || null : null,
+      // Whether this helper can use the screen in a full task (the card's words depend on it). Null for the other kinds of access.
+      hasScreen: record.access === "full" ? (record.screens?.[agentOf(record)] ?? hasScreen(agentOf(record))) === true : null,
       blockedBy
     };
   }
 
   async function view(record) {
     expireIfDue(record);
+    expireStepIfDue(record);
     const blocked = record.state === "waiting_for_yes" ? (await checkYes(record)).blocked : null;
     return toView(record, blocked);
   }
@@ -794,6 +1041,10 @@ export function createTaskManager(deps = {}) {
     const adapter = adapters[agent];
     const name = agentName(agent);
     const detected = adapter ? await adapter.detect() : null;
+    if (access === "full") {
+      await learnScreen(agent);
+      await learnScreen(otherHelper(agent));
+    }
     // A missing Hermes can still be asked for: the card then offers to install it first (checked below, after the cheap checks).
     // An install that is running counts as "missing": a second Hermes task joins it instead of starting under the installer's feet.
     const missing = !detected?.installed || (agent === "hermes" && installRun !== null);
@@ -828,7 +1079,7 @@ export function createTaskManager(deps = {}) {
     if (given.length > 3) {
       return refuse("invalid_apps", "A task can name at most 3 apps.");
     }
-    if (agent === "openclaw" && access === "full" && given.length > 0) {
+    if (agent === "openclaw" && access === "full" && given.length > 0 && !hasScreen("openclaw")) {
       return refuse("invalid_apps", "OpenClaw can't use the screen, so it can't be given apps. Leave the apps out, or use Hermes.");
     }
     if (!usesScreen(access) && given.length > 0) {
@@ -837,10 +1088,14 @@ export function createTaskManager(deps = {}) {
     for (const given_name of given) {
       const clean = cleanAppName(given_name);
       if (!clean) return refuse("invalid_apps", `"${oneLine(given_name, 60)}" is not a plain app name. Use the name as it shows in the Applications folder.`);
-      if (appRefused(clean)) return refuse("invalid_apps", appRefusedMessage(clean));
+      // A full task may use nearly every app (it can run commands anyway): only password apps and Agent OS itself are refused here.
+      // System Settings and other AI apps are asked about, once, while the task works.
+      if (access === "full" ? fullRule(clean) === "never" : appRefused(clean)) return refuse("invalid_apps", access === "full" ? neverAppMessage(clean) : appRefusedMessage(clean));
       const found = await resolveApp(clean);
       if (!found) return refuse("app_not_found", `${clean} is not installed on this computer. Use the name as it shows in the Applications folder.`);
-      if (resolvedAppRefused(found)) return refuse("invalid_apps", appRefusedMessage(found.name));
+      if (access === "full" ? resolvedFullRule(found) === "never" : resolvedAppRefused(found)) {
+        return refuse("invalid_apps", access === "full" ? neverAppMessage(found.name) : appRefusedMessage(found.name));
+      }
       if (!resolved.some((app) => app.path === found.path)) resolved.push(found);
     }
     let install = null;
@@ -909,7 +1164,8 @@ export function createTaskManager(deps = {}) {
       toolsUsed: [],
       note: ""
     };
-    record.warnings = cardWarnings(record, { firstCard });
+    if (access === "full") record.screens = { hermes: hasScreen("hermes") === true, openclaw: hasScreen("openclaw") === true };
+    record.warnings = cardWarnings(record, { firstCard, screenOf: hasScreen });
     record.fingerprint = fingerprintOf(record);
     records.set(record.id, record);
     armExpiry(record);
@@ -996,6 +1252,7 @@ export function createTaskManager(deps = {}) {
       await update(record, { state: "working", startedAt: iso(), installStartedAt: null, activity: [], note: "", ...(record.install ? { install: null } : {}) });
     } else {
       // The first run is over. The new one has no id yet, so a Stop in between has nothing to stop and is remembered instead.
+      dropStep(record);
       await update(record, { runId: null, activity: [] });
     }
     let runDir = null;
@@ -1203,7 +1460,7 @@ export function createTaskManager(deps = {}) {
     const patch = { state: "waiting_for_yes", expiresAt: iso(createdMs + expiryMs), installStartedAt: null, activity: [], note, answeredIn: null };
     if (dropInstall) {
       Object.assign(record, { install: null, installStartedAt: null, activity: [], note });
-      patch.warnings = cardWarnings({ ...record, install: null });
+      patch.warnings = cardWarnings({ ...record, install: null }, { screenOf: (agent) => record.screens?.[agent] ?? hasScreen(agent) });
       patch.install = null;
       patch.fingerprint = fingerprintOf({ ...record, warnings: patch.warnings });
     }
@@ -1289,8 +1546,10 @@ export function createTaskManager(deps = {}) {
   function follow(record, runId) {
     const live = liveOf(record.id);
     const recent = [];
+    const seenAsks = new Set();
     const unsubscribe =
       runs().subscribe?.(runId, (event) => {
+        onStepEvent(record, runId, seenAsks, event);
         const line = activityLine(event);
         if (!line) return;
         recent.push(line);
@@ -1344,7 +1603,7 @@ export function createTaskManager(deps = {}) {
       if (record.state === "stopped" && record.unconfirmed === true) {
         if (!unconfirmed) {
           await update(record, {
-            unconfirmed: false,
+            unconfirmed: record.terminalHold === true,
             note: live.controlLost ? NOTES.controlLost : resultNote({ state: "stopped", access: record.access, stoppedByPerson: live.stoppedByPerson })
           });
         }
@@ -1384,7 +1643,7 @@ export function createTaskManager(deps = {}) {
     // The time ran out, or the run was ended from outside.
     if (["stopped", "timed_out", "interrupted"].includes(meta?.status)) return "ended from outside";
     // Agent OS refused a step or an app: a hand-on would be a way around the refusal.
-    if (events.some((event) => event?.type === "approval" && event.allowed === false)) return "a step was refused";
+    if (stepRefused(events)) return "a step was refused";
     // Two helpers at once must never happen.
     if (unconfirmed) return "the first helper's end is not confirmed";
     // A command the first helper started is still listed as running: a second helper now would be two at once.
@@ -1424,10 +1683,22 @@ export function createTaskManager(deps = {}) {
     const here = agentOf(record);
     // A full task whose run ended while Hermes still lists a command (or could not be asked): the answer goes out at once, but
     // the lock stays until Stop ends the command or "It has stopped" passes Hermes's own check (item "programs" of the lock).
-    const programs = record.access === "full" ? programsLeftIn(events, here) : { leftover: null, leftoverUnchecked: false, endedPrograms: [] };
-    const programsHeld = programs.leftover !== null || programs.leftoverUnchecked;
+    const programs = record.access === "full" ? programsLeftIn(events, here, meta) : { leftover: null, leftovers: [], moreCouldNotEnd: 0, leftoverUnchecked: false, endedPrograms: [], terminalUsed: [], terminalPrograms: [] };
+    const programsHeld = programs.leftover !== null || programs.leftoverUnchecked || programs.moreCouldNotEnd > 0;
+    // A terminal the helper typed into is held by the person's word alone: Agent OS never ends what runs there (it may be theirs).
+    const terminalHold = programs.terminalUsed.length > 0;
     // What is still running (OpenClaw: its command), so "It has stopped" can be checked against it later.
-    let outcome = { ...outcomeOf(record, live, meta, events, unconfirmed), unconfirmed: unconfirmed || programsHeld, programsHeld, leftoverCommand: programs.leftover };
+    let outcome = {
+      ...outcomeOf(record, live, meta, events, unconfirmed),
+      unconfirmed: unconfirmed || programsHeld || terminalHold,
+      programsHeld,
+      terminalHold,
+      // Hermes (or OpenClaw's runner) itself did not confirm the end: then the person's word alone is not enough.
+      helperUnconfirmed: unconfirmed,
+      leftoverCommand: programs.leftover,
+      leftoverCommands: programs.leftovers,
+      leftoverMore: programs.moreCouldNotEnd
+    };
     // OpenClaw used a tool its access does not allow: the answer can't be relied on, and nothing is handed on.
     if (here === "openclaw") {
       const stray = strayTools(record.access, events);
@@ -1457,7 +1728,7 @@ export function createTaskManager(deps = {}) {
     // there by itself, and neither does a failure after a tool ran or one in a log that is not whole: that is a NEW question.
     const askFirst = Boolean(why) && record.access === "full" && here === "hermes" && record.handOnTo === "openclaw" && !(!stuckSaid && fullMayHandOnByItself({ meta, events }));
     if (askFirst) {
-      if (!(await handOnBlocker(record, live, meta, events, unconfirmed, programsHeld))) {
+      if (!(await handOnBlocker(record, live, meta, events, unconfirmed, programsHeld || terminalHold))) {
         const asked = `${helperName(here)} said it is stuck: ${quotedHelperText(why.replace(/[.\s]+$/, ""))}. ${NOTES.askBeforeOpenClaw}`;
         outcome = {
           ...outcome,
@@ -1470,7 +1741,7 @@ export function createTaskManager(deps = {}) {
       }
       why = null; // not possible anyway: the ordinary ending below says so
     }
-    if (why && !(await handOnBlocker(record, live, meta, events, unconfirmed, programsHeld))) {
+    if (why && !(await handOnBlocker(record, live, meta, events, unconfirmed, programsHeld || terminalHold))) {
       const to = otherHelper(here);
       const earlier = answerSoFar(outcome, events);
       const notes = buildNotes({ helper: here, why, answer: earlier, activity: lastActivity(events, 30) });
@@ -1505,7 +1776,7 @@ export function createTaskManager(deps = {}) {
     if (agentOf(record) === "openclaw") {
       if (late === null || !openClawKnownGone(late.meta, late.events)) return false;
       // A program Agent OS could not end: the runner being gone shows nothing about it.
-      return !(typeof record.leftoverCommand === "string" && (await commandStillRuns(record.leftoverCommand)));
+      return !(await leftoversStillRun(record));
     }
     const adapter = adapters[agentOf(record)];
     if (!sessionId || typeof adapter?.interruptTask !== "function") return false;
@@ -1522,7 +1793,9 @@ export function createTaskManager(deps = {}) {
   function outcomeOf(record, live, meta, events, unconfirmed) {
     const toolsUsed = toolsUsedFrom(events);
     // A full task: what the runner found still running when it ended (events with data.leftover / data.leftoverUnchecked).
-    const { leftover, leftoverUnchecked, endedPrograms } = programsLeftIn(events, agentOf(record));
+    const { leftover, leftoverUnchecked, endedPrograms, moreCouldNotEnd, terminalUsed, terminalPrograms } = programsLeftIn(events, agentOf(record), meta);
+    const stepsNotAllowed = events.filter((event) => event?.type === "asked" && event.allowed !== true).length;
+    const extra = { moreCouldNotEnd, terminalUsed, terminalPrograms, stepsNotAllowed };
     const agent = agentOf(record);
     const base = { endedAt: iso(), activity: lastActivity(events), toolsUsed, answer: null };
     const status = meta?.status;
@@ -1532,14 +1805,14 @@ export function createTaskManager(deps = {}) {
     const finish = (state, note) => ({ ...base, state, note });
     if (status === "succeeded") {
       if (!result || !text || (outcome !== undefined && outcome !== "completed")) {
-        return finish("failed", resultNote({ state: "failed", access: record.access, toolsUsed, unconfirmed, leftover, leftoverUnchecked, agent, endedPrograms }));
+        return finish("failed", resultNote({ state: "failed", access: record.access, toolsUsed, unconfirmed, leftover, leftoverUnchecked, agent, endedPrograms, ...extra }));
       }
-      return { ...finish("done", resultNote({ state: "done", access: record.access, toolsUsed, unconfirmed, leftover, leftoverUnchecked, agent, endedPrograms })), answer: cutAnswer(text) };
+      return { ...finish("done", resultNote({ state: "done", access: record.access, toolsUsed, unconfirmed, leftover, leftoverUnchecked, agent, endedPrograms, ...extra })), answer: cutAnswer(text) };
     }
     if (live.controlLost) return finish("stopped", unconfirmed ? `${NOTES.controlLostOnly} ${NOTES.unconfirmed}` : NOTES.controlLost);
     if (live.switchedOff) return finish("stopped", unconfirmed ? `${NOTES.switchedOff} ${NOTES.unconfirmed}` : NOTES.switchedOff);
     const state = ["stopped", "timed_out", "interrupted"].includes(status) ? status : "failed";
-    const note = resultNote({ state, access: record.access, toolsUsed, unconfirmed, stoppedByPerson: live.stoppedByPerson, leftover, leftoverUnchecked, agent, endedPrograms });
+    const note = resultNote({ state, access: record.access, toolsUsed, unconfirmed, stoppedByPerson: live.stoppedByPerson, leftover, leftoverUnchecked, agent, endedPrograms, ...extra });
     // Why it failed (for example: it looked at another app, so Agent OS stopped it) comes first.
     const why = state === "failed" ? oneLine([...events].reverse().find((event) => event?.type === "error")?.text, 300) : "";
     return finish(state, why ? `${why} ${note}` : note);
@@ -1565,6 +1838,8 @@ export function createTaskManager(deps = {}) {
       }
     } else if (record.state === "working") {
       const live = liveOf(record.id);
+      // A Stop closes the open question at once: nothing may be allowed for a task that is being stopped.
+      dropStep(record);
       live.stopCalled = true;
       live.stoppedByPerson = byPerson;
       if (record.runId) await runs().stopRun(record.runId).catch(() => {});
@@ -1592,6 +1867,12 @@ export function createTaskManager(deps = {}) {
   async function acceptEnd(id) {
     const record = await getRecord(id);
     if (!record) return null;
+    if (holdsLock(record) && record.access === "full" && record.terminalHold === true && !record.helperUnconfirmed && !record.programsHeld && !(await leftoversStillRun(record))) {
+      // Only a terminal window the helper typed into holds the lock. Agent OS can't see or stop what runs there (it may be the
+      // person's own), so there is nothing to check: the person's word is enough.
+      await update(record, { endAccepted: true });
+      return toView(record);
+    }
     if (holdsLock(record) && record.access === "full") {
       // A full helper can do much more than click, so the person's word is not enough: Hermes is asked again first.
       const verdict = await askAboutFullEnd(record);
@@ -1599,7 +1880,7 @@ export function createTaskManager(deps = {}) {
       // Hermes itself said it is not running (F1's noGateway): the lock opens, but nothing was checked, and the note says so.
       const absent = !verdict.confirmed ? { note: [record.note, NOTES.hermesAbsent].filter(Boolean).join(" ") } : {};
       const confirmedNote = agentOf(record) === "openclaw" ? [record.note, NOTES.openclawGone].filter(Boolean).join(" ") : NOTES.laterConfirmed;
-      await update(record, { endAccepted: true, ...(verdict.confirmed ? { unconfirmed: false, programsHeld: false, note: confirmedNote } : absent) });
+      await update(record, { endAccepted: true, ...(verdict.confirmed ? { unconfirmed: record.terminalHold === true, programsHeld: false, note: confirmedNote } : absent) });
       return toView(record);
     }
     if (holdsLock(record)) await update(record, { endAccepted: true });
@@ -1617,7 +1898,7 @@ export function createTaskManager(deps = {}) {
     if (agentOf(record) === "openclaw") {
       if (!openClawKnownGone(meta, events)) return { ended: false, error: "no answer" };
       // The runner is gone. A program Agent OS could not end must show as gone too: only then can its end be shown.
-      if (typeof record.leftoverCommand === "string" && (await commandStillRuns(record.leftoverCommand))) return { ended: false };
+      if (await leftoversStillRun(record)) return { ended: false };
       return { ended: true };
     }
     if (!sessionId) return { ended: true }; // Hermes never got the task
@@ -1644,11 +1925,63 @@ export function createTaskManager(deps = {}) {
     return { refused: { code: "hermes_still_working", message: "Hermes says it is still working on this. Press Stop again." } };
   }
 
+  // ---- the person's answer to a risky step -----------------------------------------------------------------------------
+
+  // Only the Agent OS page calls this (through routes.js, and a Yes only from the window itself). No tool of a connected app can:
+  // nothing in server/runtime/mcp/ knows this function. Answers go one at a time, so one question is answered once.
+  let stepQueue = Promise.resolve();
+  function answerStep(id, input) {
+    const turn = stepQueue.then(() => doAnswerStep(id, input || {}));
+    stepQueue = turn.catch(() => {});
+    return turn;
+  }
+
+  async function doAnswerStep(id, { questionId, allow } = {}) {
+    const record = await getRecord(id);
+    if (!record) return refuse("not_found", "There is no such task.");
+    if (record.state !== "working") return refuse("not_working", "This task is not working, so there is nothing to answer.");
+    if (allow !== true && allow !== false) return refuse("invalid_answer", "The answer must be Yes or No.");
+    expireStepIfDue(record);
+    const question = record.stepQuestion;
+    if (!question && record.stepEnded && record.stepEnded.id === questionId) return refuse("question_ended", record.stepEnded.text);
+    if (!question || record.access !== "full") return refuse("no_question", "No step is waiting for an answer. It may have run out, or been answered already.");
+    if (typeof questionId !== "string" || questionId !== question.id) return refuse("no_such_question", "That is not the question that is waiting now. Read the page again.");
+    if (allow) {
+      // A Yes lets the helper do something it asked about, so everything that makes a task start is looked at again.
+      const live = liveOf(record.id);
+      let gate;
+      let control;
+      try {
+        gate = await getGate();
+        control = await controlStillOn(record, live);
+      } catch {
+        return refuse("cannot_check", "Agent OS could not check its safety settings, so it can't pass a Yes on. Press No, or try again.");
+      }
+      // From here to the send there is no await: what is decided is what is true now.
+      if (record.state !== "working" || record.stepQuestion?.id !== question.id) return refuse("no_question", "That question is not waiting any more.");
+      if (live.stopCalled || live.stopRequested || live.stoppedByPerson || live.controlLost) {
+        return refuse("stopping", "This task is being stopped, so nothing more is allowed. Press No.");
+      }
+      if (!gate || gate.level < 1) return refuse("execution_gate_off", "Agent OS is at Look only, so a Yes can't be passed on. In Safety choose level 1 (Run agents), or press No.");
+      if (!control) return refuse("control_off", "App control was switched off for this task, so a Yes can't be passed on. Press No.");
+      if (now() >= Date.parse(question.expiresAt)) return refuse("question_expired", "The time for this question ran out. It counts as No.");
+    }
+    const sent = sendStepAnswer(record, question.id, allow);
+    if (allow && !sent) {
+      return refuse("could_not_send", `Agent OS could not reach ${agentName(agentOf(record))} to pass your answer on. The question is still open: try again, or press No.`);
+    }
+    // A No is always possible. If the line could not be sent, the helper's own timer ends the question as No.
+    dropStep(record);
+    await store.save(record).catch(() => {});
+    return { ok: true, task: toView(record), delivered: sent };
+  }
+
   // Resolves with the task's view when its state changes, or after `seconds`, or when `signal` aborts.
   async function waitForChange(id, { sinceState, seconds = 0, signal } = {}) {
     const record = await getRecord(id);
     if (!record) return null;
     expireIfDue(record);
+    expireStepIfDue(record);
     const since = sinceState ?? record.state;
     if (record.state === since && isOpenState(record.state) && seconds > 0 && !signal?.aborted) {
       await new Promise((resolve) => {
@@ -1697,7 +2030,7 @@ export function createTaskManager(deps = {}) {
     const meta = await runs().getRun(record.runId).catch(() => null);
     const events = (await Promise.resolve(runs().readEvents(record.runId, 0)).catch(() => null)) || [];
     if (!(await askHermesToEnd(record, sessionIdOf(meta, events), { meta, events }))) return;
-    if (record.unconfirmed !== true) return; // confirmed by another way meanwhile
+    if (record.unconfirmed !== true || record.terminalHold === true) return; // confirmed by another way meanwhile, or held by a terminal
     const by = record.note?.startsWith(NOTES.personStopped) ? `${NOTES.personStopped} ` : "";
     const note =
       record.state === "interrupted"
@@ -1726,7 +2059,7 @@ export function createTaskManager(deps = {}) {
     }
   }
 
-  return { ask, answer, get, list, stop, acceptEnd, load, waitForChange, recover, canBeInstalled, COMPUTER_TASK_LOCK_MESSAGE };
+  return { ask, answer, answerStep, get, list, stop, acceptEnd, load, waitForChange, recover, canBeInstalled, COMPUTER_TASK_LOCK_MESSAGE };
 }
 
 let defaultManager = null;

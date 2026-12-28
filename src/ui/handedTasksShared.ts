@@ -111,10 +111,12 @@ export interface AccessText {
   extra: string[];
 }
 
-export function accessText(task: Pick<TaskView, "agent" | "access" | "apps">): AccessText {
+export function accessText(task: Pick<TaskView, "agent" | "access" | "apps"> & { hasScreen?: boolean | null }): AccessText {
   if (task.access === "talk") return { access: "talk", text: "Nothing. It can only think and answer.", extra: [] };
   if (task.access === "web") return { access: "web", text: "Only the web: search and read pages. No files, no apps.", extra: [] };
-  if (task.access === "full" && task.agent === "openclaw") {
+  // An OpenClaw with the screen (the server says so) reads like Hermes. An older server says nothing: then it has none.
+  const noScreen = task.agent === "openclaw" && (task as { hasScreen?: boolean | null }).hasScreen !== true;
+  if (task.access === "full" && noScreen) {
     return { access: "full", text: "This whole Mac: the web, your files and commands. Not the screen, mouse or keyboard.", extra: [] };
   }
   if (task.access === "full") {
@@ -486,4 +488,67 @@ export function resultView(task: TaskView): ResultView {
 export function toolsText(task: Pick<TaskView, "toolsUsed">): string {
   if (task.toolsUsed.length === 0) return "No tools were used.";
   return task.toolsUsed.map((t) => `${t.name} ×${t.count}`).join(", ");
+}
+
+
+// ---- A risky step of a full task (the helper asks, the person answers) --------------------------------------------------
+
+export const STEP_YES_LABEL = "Yes, this once";
+export const STEP_NO_LABEL = "No";
+export const STEP_LIMIT_TEXT =
+  "The helper controls the mouse, so these questions protect against its mistakes, not against a program that wants to get around them.";
+const STEP_TERMINAL_NOTE = "Claude Code, Codex or anything else open there can be controlled too.";
+
+// The question the person has not answered yet, if it is readable. Anything odd is no question (nothing to answer).
+export function openStep(task: TaskView): NonNullable<TaskView["stepQuestion"]> | null {
+  const q = task.stepQuestion as unknown;
+  if (task.state !== "working" || !q || typeof q !== "object") return null;
+  const v = q as Record<string, unknown>;
+  if (typeof v.id !== "string" || !v.id || typeof v.text !== "string" || (v.kind !== "command" && v.kind !== "app")) return null;
+  if (typeof v.expiresAt !== "string") return null;
+  return q as NonNullable<TaskView["stepQuestion"]>;
+}
+
+// The tasks that wait for an answer to a step, the oldest question first. They count in the top bar like a new task's question.
+export function stepQuestionTasks(tasks: readonly TaskView[]): TaskView[] {
+  return tasks
+    .filter((t) => openStep(t) !== null)
+    .sort((a, b) => time(openStep(a)!.askedAt) - time(openStep(b)!.askedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+// "Hermes wants to run a dangerous command", "... to use Terminal", "... to change something in System Settings". The app's name
+// is a plain name (the server checked); the helper's own words are shown apart, quoted.
+export function stepHeading(task: TaskView): string {
+  const q = openStep(task);
+  const who = helperName(task.agentNow ?? task.agent);
+  if (!q || q.kind === "command") return `${who} wants to run a dangerous command`;
+  if (q.group === "settings") return `${who} wants to change something in System Settings`;
+  return `${who} wants to use ${q.app ? visibleText(q.app) : "another app"}`;
+}
+
+// The lines under the quoted text: for a terminal that other things can be controlled there, and always the honest limit.
+export function stepNotes(task: TaskView): string[] {
+  const q = openStep(task);
+  return [...(q?.kind === "app" && q.group === "terminal" ? [STEP_TERMINAL_NOTE] : []), STEP_LIMIT_TEXT];
+}
+
+export function stepEndsText(q: { expiresAt: string }): string {
+  const ends = clockTime(q.expiresAt);
+  return ends ? `No answer until ${ends} means No` : "No answer means No";
+}
+
+export const stepKey = (task: Pick<TaskView, "id"> & { stepQuestion?: { id: string } | null }): string => `${task.id}:${task.stepQuestion?.id ?? ""}`;
+
+export function stepAnnouncement(task: TaskView): string {
+  return `A helper asks you about a step. ${stepHeading(task)}. It waits for your answer.`;
+}
+
+// Yes: off for 700 ms after the question shows (a click meant for the page below), off while an answer is on its way, and off
+// after the end time (the question counts as No then). No is always possible except while an answer is on its way.
+export function stepYesState(task: TaskView, shownAt: number, now: number, busy: boolean): { disabled: boolean; why: "guard" | "busy" | "ended" | null } {
+  const q = openStep(task);
+  if (!q || now >= time(q.expiresAt)) return { disabled: true, why: "ended" };
+  if (busy) return { disabled: true, why: "busy" };
+  if (guardLeftMs(shownAt, now) > 0) return { disabled: true, why: "guard" };
+  return { disabled: false, why: null };
 }

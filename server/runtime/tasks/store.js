@@ -73,6 +73,8 @@ export function createTaskStore({ dir } = {}) {
         Object.assign(task, {
           state: "interrupted",
           endedAt: task.endedAt || at,
+          // A question about a risky step is never carried over a restart: nothing may answer it afterwards.
+          stepQuestion: null,
           // The manager then asks Hermes to end it and corrects this when Hermes confirms.
           unconfirmed: true,
           note: "Agent OS was closed while the helper worked. Hermes has not confirmed that it stopped. It may still be working, so look at it yourself."

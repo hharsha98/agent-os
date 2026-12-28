@@ -69,6 +69,7 @@ export type TaskView = {
   id: string
   state: string
   agent?: string
+  hasScreen?: boolean | null // full access: can this helper use the screen (an older server says nothing)
   agentLabel: string
   task: string
   access: 'talk' | 'web' | 'computer' | 'full'
@@ -123,7 +124,7 @@ export function questionText(view: TaskView): string {
     view.access === 'computer'
       ? `It uses your mouse and keyboard in: ${view.apps.join(', ')}.`
       : view.access === 'full'
-        ? (view.agent === 'openclaw' ? FULL_LINE_NO_SCREEN : FULL_LINE) + (view.apps.length > 0 ? ` It opens first: ${view.apps.join(', ')}.` : '')
+        ? (view.agent === 'openclaw' && view.hasScreen !== true ? FULL_LINE_NO_SCREEN : FULL_LINE) + (view.apps.length > 0 ? ` It opens first: ${view.apps.join(', ')}.` : '')
         : ACCESS_LINE[view.access]
   // Agent OS's own lines come first. A long line of the task wraps on the screen without its bar, so what stands below the
   // task's first line could be the task's own words.

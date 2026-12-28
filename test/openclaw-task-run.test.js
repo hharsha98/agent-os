@@ -17,7 +17,10 @@ const detected = (features = FEATURES) => ({ installed: true, path: "/fake/openc
 const SECRET_TASK = "TASK-TEXT-SECRET-123";
 
 test("taskSupport: talk, web and full work with the new options; computer never does", () => {
-  for (const access of ["talk", "web", "full"]) assert.deepEqual(openclaw.taskSupport(detected(), access), { ok: true });
+  // A home folder without the screen program: a full task is ok, and says it has no screen (changed: it used to be just ok).
+  const NO_SCREEN = { home: "/nonexistent-agent-os-home", platform: "darwin" };
+  for (const access of ["talk", "web"]) assert.deepEqual(openclaw.taskSupport(detected(), access), { ok: true });
+  assert.deepEqual(openclaw.taskSupport(detected(), "full", NO_SCREEN), { ok: true, screen: false });
   const screen = openclaw.taskSupport(detected(), "computer");
   assert.equal(screen.ok, false);
   assert.equal(screen.message, "OpenClaw can't control the screen here. Hermes can.");
@@ -61,7 +64,8 @@ const RUNNER_PATH = path.resolve("server/runtime/agents/openclaw-task-runner.mjs
 for (const access of ["talk", "web", "full"]) {
   test(`buildTaskRun (${access}): the runner is started; the job line holds the args, and the task is in neither argv`, async () => {
     const runDir = "/run/dir";
-    const plan = await openclaw.buildTaskRun({ taskId: "t1", task: SECRET_TASK, access, apps: [], notes: "NOTES-SECRET-456", detected: detected(), runDir });
+    // screenDriver: null = no screen program (never look in the real home folder from a test)
+    const plan = await openclaw.buildTaskRun({ taskId: "t1", task: SECRET_TASK, access, apps: [], notes: "NOTES-SECRET-456", detected: detected(), runDir, screenDriver: null });
     assert.equal(plan.command, process.execPath);
     assert.deepEqual(plan.args, [RUNNER_PATH]);
     assert.equal(plan.keepStdinOpen, true);
@@ -225,7 +229,7 @@ test("runner: the job line is checked, the stop time is the budget plus 30 s, an
   assert.equal(exitCodeAfter(null, "SIGKILL"), 137);
 });
 
-test("no server file imports a task runner (in the packed app the server is one file, and a runner checks 'am I the main file?')", async () => {
+test("no server file imports a task runner or the screen gate (in the packed app the server is one file, and a runner checks 'am I the main file?')", async () => {
   const files = [];
   async function walk(dir) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -237,10 +241,10 @@ test("no server file imports a task runner (in the packed app the server is one 
   await walk(path.resolve("server"));
   assert.ok(files.length > 20);
   for (const file of files) {
-    if (/task-runner\.mjs$/.test(file)) continue; // the runners themselves
+    if (/(task-runner|screen-gate)\.mjs$/.test(file)) continue; // the runners and the gate themselves
     const source = await readFile(file, "utf8");
     // an import or dynamic import of a runner; a plain path string (as hermes.js and openclaw-task.js build) is fine
-    assert.ok(!/(from\s+|import\s*\(\s*)["'][^"']*task-runner(\.mjs)?["']/.test(source), `${file} imports a task runner`);
+    assert.ok(!/(from\s+|import\s*\(\s*)["'][^"']*(task-runner|screen-gate)(\.mjs)?["']/.test(source), `${file} imports a task runner or the screen gate`);
   }
 });
 

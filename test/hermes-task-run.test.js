@@ -1474,7 +1474,7 @@ test("always allow: with the fake hermes program, the default reader finds nothi
 const SAFARI_PID = 300;
 const TERM_PID = 400;
 const fullPsComm = async (pid) =>
-  pid === SAFARI_PID ? "/Applications/Safari.app/Contents/MacOS/Safari" : pid === TERM_PID ? "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal" : psComm(pid);
+  pid === SAFARI_PID ? "/Applications/Safari.app/Contents/MacOS/Safari" : pid === TERM_PID ? "/System/Applications/Utilities/Keychain Access.app/Contents/MacOS/Keychain Access" : psComm(pid);
 const FULL = { access: "full", apps: [], deps: { psComm: fullPsComm, home: "/Users/someone", windowPlaces: async () => [{ id: 7, pid: SAFARI_PID, x: 10, y: 20, width: 200, height: 350 }] } };
 const seen = (app, pid) => JSON.stringify({ target: { pid, window_id: 7, app, title: "t" }, windows: [] });
 
@@ -1526,7 +1526,7 @@ test("full: any app may be looked at, the whole screen too; a refused app stops 
     script: {
       onSubmit: ({ emit }) => {
         toolStart(emit, "c1", "computer_use", { action: "capture", scope: "screen" });
-        toolDone(emit, "c1", "computer_use", JSON.stringify({ windows: [{ pid: TERM_PID, app: "Terminal" }, { pid: SAFARI_PID, app: "Safari" }] }));
+        toolDone(emit, "c1", "computer_use", JSON.stringify({ windows: [{ pid: TERM_PID, app: "Keychain Access" }, { pid: SAFARI_PID, app: "Safari" }] }));
         toolStart(emit, "c2", "computer_use", { action: "capture", app: "Safari" });
         toolDone(emit, "c2", "computer_use", seen("Safari", SAFARI_PID));
         complete(emit);
@@ -1534,11 +1534,11 @@ test("full: any app may be looked at, the whole screen too; a refused app stops 
     }
   });
   try {
-    assert.equal(await ok.exited, 0, "seeing Terminal in a list of windows is not a violation");
+    assert.equal(await ok.exited, 0, "seeing Keychain Access in a list of windows is not a violation");
   } finally {
     await ok.cleanup();
   }
-  for (const args of [{ action: "capture", app: "Terminal" }, { action: "capture", pid: TERM_PID }, { action: "capture", app: "Claude" }]) {
+  for (const args of [{ action: "capture", app: "Keychain Access" }, { action: "capture", pid: TERM_PID }, { action: "capture", app: "1Password" }]) {
     const r = await launch({ ...FULL, script: { onSubmit: ({ emit }) => toolStart(emit, "c1", "computer_use", args) } });
     try {
       assert.equal(await r.exited, 1);
@@ -1549,11 +1549,11 @@ test("full: any app may be looked at, the whole screen too; a refused app stops 
   }
   const late = await launch({
     ...FULL,
-    script: { onSubmit: ({ emit }) => { toolStart(emit, "c1", "computer_use", { action: "list_windows" }); toolDone(emit, "c1", "computer_use", seen("Terminal", TERM_PID)); } }
+    script: { onSubmit: ({ emit }) => { toolStart(emit, "c1", "computer_use", { action: "list_windows" }); toolDone(emit, "c1", "computer_use", seen("Keychain Access", TERM_PID)); } }
   });
   try {
     assert.equal(await late.exited, 1, "a result that names a refused app's window");
-    assert.match(late.errors()[0], /never lets a helper use Terminal/);
+    assert.match(late.errors()[0], /never lets a helper use Keychain Access/);
   } finally {
     await late.cleanup();
   }
@@ -1570,7 +1570,7 @@ test("full: screen questions are answered by app: an allowed one Yes, a refused 
         emit("approval.request", { prompt_id: "p1", command: "computer_use: click element #9 [FOREGROUND]" });
         toolDone(emit, "c2", "computer_use", "ok");
         toolStart(emit, "c3", "computer_use", { action: "focus_app" });
-        emit("approval.request", { prompt_id: "p2", command: "computer_use: focus 'Terminal' (raise)" });
+        emit("approval.request", { prompt_id: "p2", command: "computer_use: focus 'Keychain Access' (raise)" });
         toolDone(emit, "c3", "computer_use", "refused", true);
         toolStart(emit, "c4", "terminal", { command: "rm -rf build" });
         emit("approval.request", { prompt_id: "p3", command: "rm -rf build" });
@@ -1580,11 +1580,14 @@ test("full: screen questions are answered by app: an allowed one Yes, a refused 
     }
   });
   try {
+    // The person is asked about the dangerous command (changed: it used to be refused at once); this test says No.
+    await waitFor(() => r.out.some((o) => o.type === "ask"));
+    assert.equal(r.controller.answer({ type: "answer", id: r.out.find((o) => o.type === "ask").id, allow: false }), true);
     assert.equal(await r.exited, 0, "no brake for steps Hermes's own settings allow, and a No never ends the task");
     assert.deepEqual(r.responses(), ["once", "deny", "deny"]);
     const dangerous = r.out.filter((o) => o.type === "approval").pop();
     assert.equal(dangerous.allowed, false);
-    assert.match(dangerous.why, /Hermes asked before a dangerous step, and Agent OS says No to those/);
+    assert.match(dangerous.why, /the person was asked and did not say Yes/);
   } finally {
     await r.cleanup();
   }
@@ -1612,7 +1615,7 @@ test("full: an action with no known window is denied; the program decides, not t
   assert.equal((await d()).allow, true);
   assert.equal((await d({ target: { pid: TERM_PID, windowId: 7, app: "Safari" } })).allow, false);
   assert.equal((await d({ target: { pid: 999, windowId: 7, app: "Safari" } })).allow, false, "an unreadable program is unknown");
-  assert.equal((await d({ openArgs: { app: "Terminal" } })).allow, false);
+  assert.equal((await d({ openArgs: { app: "Keychain Access" } })).allow, false);
   assert.equal((await d({ stopping: true })).allow, false);
   assert.equal((await d({ command: "rm -rf /" })).dangerous, true);
   assert.equal((await decideApproval({ access: "computer", command: "rm -rf /", appAllowed: checker() })).allow, false);

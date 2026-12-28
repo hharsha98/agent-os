@@ -52,6 +52,54 @@ export function resolvedAppRefused(app) {
   return appRefused(app?.name) || appRefused(app?.realName);
 }
 
+// ---- a "full" task: three classes of apps, the same for both helpers ------------------------------------------------
+// A full task may run commands anyway, so refusing Terminal, editors and the like would protect nothing there. What is left:
+//   never: password apps and Agent OS itself (the person is not asked)
+//   ask:   System Settings, AI apps with their own permission questions, terminals and the editors that hold one (the person is
+//          asked once per task and app; System Settings asks again for every call that changes something)
+//   free:  everything else
+const FULL_NEVER_EXACT = new Set(["Keychain Access", "Passwords"].map(squeeze));
+const FULL_NEVER_PREFIX = ["1password", "keepass", "bitwarden", "dashlane", "lastpass", "agentos"];
+const FULL_ASK_EXACT = new Set(["System Settings", "System Preferences", "ChatGPT"].map(squeeze)); // not "ChatGPT Atlas": that one is a browser
+const FULL_ASK_PREFIX = ["claude", "codex", "cursor", "windsurf", "hermes", "openclaw", "grok"];
+// Terminals and the editors that hold one: a helper typing there can run anything, and an AI may be working in the window.
+// "ask" like the rest, but the question says kind "app", group "terminal" (fullAppGroup).
+const FULL_TERMINAL_EXACT = new Set(
+  ["Terminal", "iTerm", "iTerm2", "Warp", "Ghostty", "kitty", "Alacritty", "WezTerm", "Hyper", "Tabby", "Rio", "Termius",
+    "Visual Studio Code", "Visual Studio Code - Insiders", "VSCodium", "Zed", "Xcode", "Script Editor", "Automator", "Shortcuts"].map(squeeze)
+);
+const FULL_TERMINAL_PREFIX = ["xcode"]; // "Xcode-beta"
+
+// -> "free" | "ask" | "never". Spelling does not matter (case, spaces, dots, dashes, ".app").
+export function fullAppRule(name) {
+  const key = squeeze(typeof name === "string" ? name.trim() : "");
+  if (!key) return "free";
+  if (FULL_NEVER_EXACT.has(key) || FULL_NEVER_PREFIX.some((prefix) => key.startsWith(prefix))) return "never";
+  if (FULL_ASK_EXACT.has(key) || FULL_ASK_PREFIX.some((prefix) => key.startsWith(prefix))) return "ask";
+  if (FULL_TERMINAL_EXACT.has(key) || FULL_TERMINAL_PREFIX.some((prefix) => key.startsWith(prefix))) return "ask";
+  return "free";
+}
+
+// For an "ask" app: "terminal" (terminals and editors), "settings" (System Settings: every changing call is its own question),
+// or "other" (AI apps). Anything else: "".
+export function fullAppGroup(name) {
+  const key = squeeze(typeof name === "string" ? name.trim() : "");
+  if (!key || fullAppRule(name) !== "ask") return "";
+  if (FULL_TERMINAL_EXACT.has(key) || FULL_TERMINAL_PREFIX.some((prefix) => key.startsWith(prefix))) return "terminal";
+  if (key === squeeze("System Settings") || key === squeeze("System Preferences")) return "settings";
+  return "other";
+}
+
+const STRICTNESS = { free: 0, ask: 1, never: 2 };
+export function stricterRule(a, b) {
+  return (STRICTNESS[b] ?? 0) > (STRICTNESS[a] ?? 0) ? b : a;
+}
+
+// An app found on disk (resolveApp): judged by the name it has AND the name it really is; the stricter rule wins.
+export function resolvedFullAppRule(app) {
+  return stricterRule(fullAppRule(app?.name), fullAppRule(app?.realName));
+}
+
 export function appRefusedMessage(name) {
   return `Agent OS won't let a helper control ${name}.`;
 }

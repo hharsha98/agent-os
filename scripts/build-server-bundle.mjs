@@ -106,6 +106,18 @@ export async function buildServerBundle({
     logLevel: "info"
   });
 
+  // The screen gate OpenClaw starts as its "screen" server for a full task (server/runtime/agents/openclaw-task.js looks for it next to the
+  // bundle). Bundled on its own like the runners: it has an "am I the main file?" check and must never be part of server.mjs.
+  await build({
+    entryPoints: [path.join(root, "server", "runtime", "agents", "openclaw-screen-gate.mjs")],
+    outfile: path.join(outDir, "openclaw-screen-gate.mjs"),
+    platform: "node",
+    format: "esm",
+    target: nodeTarget,
+    bundle: true,
+    logLevel: "info"
+  });
+
   // The local command other apps start ("Programs on this Mac", server/runtime/mcp/stdio.mjs): one file next to server.mjs,
   // and the same file for the plug-in, so the two can never differ.
   await buildMcpStdio({ outFiles: [path.join(outDir, "agent-os-mcp.mjs"), ...mcpCopies] });

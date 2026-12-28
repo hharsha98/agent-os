@@ -24,6 +24,7 @@ import {
   TOTAL_MINUTES
 } from "../server/runtime/tasks/hand-on.js";
 import { AGENTS_THAT_CANNOT_LIMIT, createTaskManager, fingerprintOf, NOTES } from "../server/runtime/tasks/manager.js";
+import { createPermissionFiles } from "../server/runtime/tasks/permission-files.js";
 import { createTaskStore } from "../server/runtime/tasks/store.js";
 import { setComputerTaskWorking } from "../server/runtime/tasks/lock.js";
 import { TASK_LIMIT_MINUTES as OPENCLAW_MINUTES } from "../server/runtime/agents/openclaw-task.js";
@@ -55,6 +56,10 @@ const settle = async (s, id) => {
 };
 
 // ---- rule 1 and 8: the question names the hand-on, and the Yes is tied to it ----
+
+// A manager made here by hand must never reach the real Agent OS folder: without these two it would use the real permission
+// files, and a restart in the middle of a full task drops the real chat pairings and switches the real start switch off.
+const ownPermissionFiles = (dir) => ({ permissionFiles: createPermissionFiles({ configDir: path.join(dir, "config") }), restartDrop: async () => {} });
 
 test("rule 1+8: the question has the hand-on line for talk, web and full, in both directions; none for computer", async () => {
   const line = async (ask) => (await (await stack()).manager.ask({ ...ASK, ...ask })).task.warnings.filter((w) => /gets stuck/.test(w));
@@ -508,6 +513,7 @@ test("rule 9+10: an OpenClaw full task lost with a restart is not confirmed ende
       printAlert: () => {},
       packaged: () => false,
       processAlive: () => alive,
+      ...ownPermissionFiles(dir),
       lock: () => {}
     });
   };
@@ -555,6 +561,7 @@ test("rule 10: after a restart a task in a hand-on ends like any lost task and n
     platform: "darwin",
     printAlert: () => {},
     packaged: () => false,
+    ...ownPermissionFiles(dir),
     lock: () => {}
   });
   await manager.recover();

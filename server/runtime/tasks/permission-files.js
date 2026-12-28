@@ -16,6 +16,7 @@
 // This module imports nothing of Agent OS, so store.js and the task manager can both use it without a loop.
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { refuseRealFolderInTests } from "./real-folder-guard.js";
 
 // Every file in <Agent OS folder>/config that decides who may answer or what may start. Found by reading the code:
 //   execution-gate.json     the safety level (runs allowed at all)                 server/runtime/execution-gate.js
@@ -69,6 +70,7 @@ function readNow(file) {
 
 // Writes bytes the way store.js does (a temp file beside it, then a rename), private to this account.
 function putBack(file, bytes) {
+  refuseRealFolderInTests(file);
   let stat = null;
   try {
     stat = lstatSync(file);

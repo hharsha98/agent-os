@@ -695,7 +695,7 @@ export function startTask(job, io, deps = {}) {
     const call = { id, name, args, action: String(args.action ?? ""), approvals: 0, focused: null };
     state.calls.set(id, call);
     if (full) {
-      const place = secretPlace(name, args, { home, agentOsHome: job.agentOsHome || "", cwd: job.cwd });
+      const place = secretPlace(name, args, { home, agentOsHome: job.agentOsHome || "", cwd: job.cwd, ownDir: job.cwd });
       if (place) return stop(`The helper wanted to open a place that holds keys or passwords (${place}). Agent OS stopped it.`);
     }
     out({ type: "tool", name, preview: preview(payload.args) });

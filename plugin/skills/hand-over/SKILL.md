@@ -19,6 +19,7 @@ Agent OS is an app on this computer. It shows the person your exact task and sta
    - `declined`, `cancelled`, `expired`: nothing was started. Do not ask again and do not do it another way unless the person tells you to.
    - If `handedOn` is set, the first helper got stuck and the other one went on: say so in the person's words ("Hermes got stuck: ... OpenClaw finished it."). `answer` is the last helper's; `earlierAnswer` is what the first one had written.
    - anything else: say plainly what happened.
+   - A full task of Hermes that ends `failed` with `askAgain` and a note "Hermes said it is stuck ... Agent OS asks you again before OpenClaw takes over": OpenClaw did not take over, because it does not check commands for danger. Tell the person what the note says. If they want OpenClaw to try, call `give_task` once, as `next` says (`agent` openclaw, `access` full, the same task, `follows` this task's id, `whatWasWrong` the reason). That is a new question for the person. Never do it without their word.
    - If the answer is not good, you may call `give_task` again with `follows` (this task's id) and `whatWasWrong` (at most 500 characters). That is a new question: the person says Yes again, and the other helper gets the earlier answer as notes.
 5. If a tool says that Agent OS is not open, tell the person and offer to open it with `open_agent_os`. Open it only after they agree.
 

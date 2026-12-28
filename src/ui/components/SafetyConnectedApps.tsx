@@ -49,6 +49,7 @@ import {
   MCP_TOOL_ROWS,
   MCP_TOOLS_HEADING,
   switchChecked,
+  NOT_CLEAN_STOP_TEXT,
   switchDisabled,
   usableCommand,
   usableStatus
@@ -152,7 +153,7 @@ export default function SafetyConnectedApps() {
     return change(async () => {
       const next = await withTimeout(setMcpAllowStart(on), TIMEOUT_MS);
       if (!alive.current) return;
-      setStatus((prev) => (prev ? { ...prev, allowStart: next.allowStart } : prev));
+      setStatus((prev) => (prev ? { ...prev, allowStart: next.allowStart, notCleanStop: next.notCleanStop } : prev));
     });
   }
 
@@ -327,6 +328,9 @@ export default function SafetyConnectedApps() {
             <span>{MCP_SWITCH_LABEL}</span>
           </label>
           <p id="os-saf-mcp-switch-help" className="os-saf-mcp__note">{MCP_SWITCH_HELP}</p>
+          {status?.notCleanStop === true && !switchChecked(status) ? (
+            <p className="os-saf-mcp__note" role="status" data-testid="not-clean-stop">{NOT_CLEAN_STOP_TEXT}</p>
+          ) : null}
 
           {chat ? (
             <div className="os-saf-mcp__block" role="group" aria-labelledby="os-saf-mcp-chat-title" data-testid="chat-answer-block">

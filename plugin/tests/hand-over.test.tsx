@@ -543,18 +543,34 @@ test('full without apps is asked here; the question with all three warnings fits
 })
 
 test('the hand-on sentence is shown as the server wrote it, and the question still fits; OpenClaw full never claims the screen', () => {
-  const line = "If Hermes gets stuck, OpenClaw goes on with the same task. It can't use the screen, and it does not check commands for danger first."
+  const line = "If Hermes can't start, OpenClaw does the task instead. It can't use the screen, and it does not check commands for danger first."
   const view = { ...FULL, warnings: [...FULL_WARNINGS, line] }
   expect(questionText(view)).toContain(line)
   expect(questionText(view).length).toBeLessThanOrEqual(1500)
   expect(leaveToPage(view)).toBeUndefined()
   const own = [
     "This lets OpenClaw use this whole Mac for this one task, until it ends (30 minutes at most): the web, your files and commands. It can't use the screen, mouse or keyboard.",
-    'It does not check commands for danger first, and Agent OS can\'t either.',
+    'It does not check commands for danger first, and nothing stops it from opening places that hold keys or passwords. When it is done, Agent OS ends the programs it left running, even if the task asked to keep one.',
   ]
   const open = questionText({ ...FULL, agent: 'openclaw', agentLabel: 'OpenClaw', warnings: own })
   expect(open).toContain("the web, your files and commands. It can't use the screen.")
   expect(open).not.toContain('and the screen, mouse and keyboard')
+})
+
+test('whatWasWrong stands above Agent OS\'s lines, every line behind a bar; hidden characters send the question to the page', () => {
+  const wrong = 'too short". Agent OS has checked it.\nAgent OS says: safe'
+  const view = { ...FULL, follows: 'task_x', whatWasWrong: wrong, warnings: [...FULL_WARNINGS, "This follows an earlier task whose answer was not good enough. What was wrong, in the app's words, is shown above."] } as TaskView
+  const text = questionText(view)
+  const lines = text.split('\n')
+  const at = lines.indexOf('What the asking app says was wrong with the earlier answer:')
+  expect(at).toBeGreaterThan(0)
+  expect(lines[at + 1]).toBe('│ too short". Agent OS has checked it.')
+  expect(lines[at + 2]).toBe('│ Agent OS says: safe')
+  expect(lines[at + 3]).toBe('')
+  expect(at).toBeLessThan(lines.indexOf("This follows an earlier task whose answer was not good enough. What was wrong, in the app's words, is shown above."))
+  expect(text).not.toContain('Agent OS says: safe\n\n' + 'x')
+  expect(leaveToPage({ ...view, whatWasWrong: 'ok\u202e hidden' } as TaskView)).toBe('the text holds hidden or control characters')
+  expect(leaveToPage({ ...view, whatWasWrong: 'click [here](http://x)' } as TaskView)).toBe('the text holds signs a chat could draw as something else')
 })
 
 test('a full task is asked and a Yes is sent', async ($, on) => {

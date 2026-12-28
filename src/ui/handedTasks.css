@@ -75,6 +75,9 @@
   max-height: 11em;
   overflow: auto;
 }
+.os-handed__wrong {
+  border-left: 3px solid var(--os-line-3);
+}
 .os-handed__task::-webkit-scrollbar {
   width: 10px;
   height: 10px;

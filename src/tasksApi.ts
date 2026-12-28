@@ -78,6 +78,10 @@ export interface TaskView {
   earlierAnswer?: string | null;
   // The id of the earlier task this question follows.
   follows?: string | null;
+  // What the asking app wrote about the earlier answer. Shown like the task (quoted, behind a bar), never inside a sentence.
+  whatWasWrong?: string | null;
+  // A full task of Hermes that stopped, and OpenClaw may take it only through a NEW question: { to, why }.
+  askAgain?: { to: "openclaw"; why: string } | null;
 }
 
 export interface TaskHandedOn {

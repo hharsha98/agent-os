@@ -282,7 +282,8 @@ async function makeFake(dir, body) {
 import { writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 const dir = ${JSON.stringify(dir)};
-writeFileSync(dir + "/fake.pid", String(process.pid));
+// Written only after the body below has set its signal handlers: the tests send the stop as soon as they see this file.
+setImmediate(() => writeFileSync(dir + "/fake.pid", String(process.pid)));
 let input = "";
 process.stdin.on("data", (c) => (input += c));
 const stdinDone = new Promise((resolve) => process.stdin.on("end", resolve));

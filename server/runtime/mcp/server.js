@@ -35,7 +35,7 @@ import { getPluginHost, noteMcpCall } from "../plugin-host.js";
 import { getRunManager } from "../runs/run-manager.js";
 import { bearerToken } from "../sessions/hooks.js";
 import { RUNTIME_VERSION } from "../store.js";
-import { handedOnSentence } from "../tasks/hand-on.js";
+import { handedOnSentence, quotedHelperText } from "../tasks/hand-on.js";
 import { ACTIVITY_LINES, AGENTS_THAT_CANNOT_LIMIT, getTaskManager } from "../tasks/manager.js";
 import { createClientCache, eraOf, checkModern, handleRpc, readableClientName, rpcError, rpcResult } from "./protocol.js";
 import { INSTRUCTIONS, TOOLS } from "./tool-definitions.js";
@@ -345,6 +345,16 @@ const shownActivity = (lines) => (lines.length >= ACTIVITY_LINES ? [`(Only the l
 const endIsOpen = (view) => view.unconfirmed === true && view.state !== "done";
 
 function nextFor(view) {
+  // A full task of Hermes that got stuck: OpenClaw does not check commands for danger, so it never takes over by itself. The
+  // asking app may ask the person once more, as a NEW question for OpenClaw (the helper's words are put in quotes, one line).
+  if (view.askAgain && view.state === "failed" && !endIsOpen(view)) {
+    const why = quotedHelperText(view.askAgain.why);
+    return (
+      `Tell the person what the note says, in your own words: the task did not finish and no answer can be relied on. Do not say it is done. ` +
+      `OpenClaw did not take over, because it does not check commands for danger. If the person wants OpenClaw to try, call give_task once with ` +
+      `agent "openclaw", access "full", the same task, follows "${view.id}" and whatWasWrong ${why}. That is a new question that the person answers; do not call it again.`
+    );
+  }
   if (endIsOpen(view)) return `Tell the person exactly this: "${NOT_CONFIRMED}" Do not say that it was stopped or that the task is done, and do not start it again unless they ask.${view.holdsLock ? LOCK_STAYS : ""}`;
   const why = waitingWhy(view);
   if (why) return `Tell the person exactly this: "${why}" The question waits in the Agent OS window; open_agent_os opens it if they ask. Then call get_task with waitSeconds 45.`;
@@ -374,6 +384,8 @@ export function taskData(view) {
     handedOn: view.handedOn ?? null,
     earlierAnswer: view.earlierAnswer ?? null,
     follows: view.follows ?? null,
+    // Only present when it is true: a full task of Hermes that stopped; OpenClaw may take it only through a NEW question.
+    ...(view.askAgain ? { askAgain: { to: view.askAgain.to, why: quotedHelperText(view.askAgain.why) } } : {}),
     toolsUsed: view.toolsUsed,
     checked: { byAgentOS: false, note: view.note || "Nothing has been checked yet." },
     next: nextFor(view)

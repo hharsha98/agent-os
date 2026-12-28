@@ -9,6 +9,8 @@ import { stopSchedulerLoop } from "./scheduler.js";
 import { killAllTracked, killAllTrackedSync } from "./process-tree.js";
 import { activeLiveChatChildren } from "./live-chat.js";
 import { getRunManager } from "./runs/run-manager.js";
+import { isFullTaskHolding } from "./tasks/lock.js";
+import { markCleanStop } from "./tasks/clean-stop.js";
 
 // A quit ends the process this long after it starts, whatever is still
 // running (spec SP3, "Persistence, quit and Stop": 8 s, inside the desktop
@@ -80,6 +82,17 @@ export async function shutdown({ server, taskLimitMs = SHUTDOWN_TASK_LIMIT_MS } 
     ...[...shutdownTasks.entries()].map(([name, fn]) => runGuarded(name, fn, taskLimitMs))
   ]);
 
+  // The marker "closed normally" (tasks/clean-stop.js), early enough that a Mac restart's SIGKILL (which follows SIGTERM after a
+  // while) does not come first, but after the runs were stopped. A full task that still holds the lock gets a moment to be
+  // settled; if it still holds, nothing is written and the next start drops what a program could have changed.
+  try {
+    const until = Date.now() + 1500;
+    while (isFullTaskHolding() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
+    await markCleanStop();
+  } catch {
+    // best effort: no marker means the next start is careful
+  }
+
   await killAllTracked();
 
   for (const child of activeLiveChatChildren) {
@@ -116,6 +129,8 @@ export function installShutdownHandlers(server, { hardExitMs = HARD_EXIT_MS, tas
   };
   process.on("SIGTERM", trigger);
   process.on("SIGINT", trigger);
+  // The terminal or the app that started the server went away (a closed Claude Code window, for example): a normal end too.
+  if (process.platform !== "win32") process.on("SIGHUP", trigger);
   if (process.platform === "win32") process.on("SIGBREAK", trigger);
   // The desktop shell (AGENT_OS_STDIN_SHUTDOWN=1, stdin piped) quits the
   // server by writing one line, the same on every OS; on Windows there is no

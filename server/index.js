@@ -208,6 +208,7 @@ import { refuseTurningOnWhileComputerTaskWorks } from "./runtime/tasks/lock.js";
 import { createTasksRouter } from "./runtime/tasks/routes.js";
 import { createChatAnswerRouter, createChatRouter, isShownInChat, onPairingWaiting } from "./runtime/tasks/chat-answer.js";
 import { getTaskManager, onQuestionWaiting } from "./runtime/tasks/manager.js";
+import { checkStart as checkCleanStart } from "./runtime/tasks/clean-stop.js";
 import { createPluginHost, isPluginStarted, notePageSeen } from "./runtime/plugin-host.js";
 import { isSetupJobRunning } from "./runtime/setup/jobs.js";
 import { localConnectIsUndecided, setMcpLocalConnect } from "./runtime/mcp-access.js";
@@ -1902,6 +1903,16 @@ app.use((error, _req, res, _next) => {
     audit: error?.audit
   });
 });
+
+// FIRST of all (macOS, local mode): was the last end a normal one? If not, every chat pairing and "let apps start" are dropped,
+// before anything reads them and before the server answers its first request (tasks/clean-stop.js).
+if (isLocalMode()) {
+  try {
+    await checkCleanStart();
+  } catch (error) {
+    console.error(error);
+  }
+}
 
 // Sessions (planning decision Q13): a session still marked live on disk
 // belonged to a server that is gone now. Mark it "ended (Agent OS quit)"

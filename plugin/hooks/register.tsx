@@ -80,6 +80,7 @@ export type TaskView = {
   install: null | { lines: string[] }
   expiresAt?: number | string
   firstTime?: boolean // this Yes also raises the safety level
+  whatWasWrong?: string | null // what the asking app wrote about the earlier answer: shown like the task, never in a sentence
 }
 
 export const isTaskView = (value: unknown): value is TaskView => {
@@ -98,7 +99,8 @@ export const isTaskView = (value: unknown): value is TaskView => {
     typeof v.fingerprint === 'string' &&
     v.fingerprint.length > 0 &&
     (v.blockedBy === null || (typeof v.blockedBy === 'object' && v.blockedBy !== undefined)) &&
-    (v.install === null || v.install === undefined || strings(v.install.lines))
+    (v.install === null || v.install === undefined || strings(v.install.lines)) &&
+    (v.whatWasWrong === null || v.whatWasWrong === undefined || typeof v.whatWasWrong === 'string')
   )
 }
 
@@ -126,7 +128,10 @@ export function questionText(view: TaskView): string {
   // Agent OS's own lines come first. A long line of the task wraps on the screen without its bar, so what stands below the
   // task's first line could be the task's own words.
   const facts = new Set([access, ...view.warnings, ...(view.install?.lines ?? [])]) // a Set: the server puts the install lines in both
-  const own = [`Hand this to ${view.agentLabel}? "Hand over" starts it now.`, '', ...facts]
+  // What the asking app wrote about the earlier answer stands ABOVE Agent OS's lines, every line behind a bar, with an empty line
+  // after it: the fixed sentence on the card ("... is shown above") is then true, and the words can't pass for Agent OS's.
+  const wrong = view.whatWasWrong ? ["What the asking app says was wrong with the earlier answer:", ...quoted(view.whatWasWrong), ''] : []
+  const own = [`Hand this to ${view.agentLabel}? "Hand over" starts it now.`, '', ...wrong, ...facts]
   return [...own, '', 'The exact task:', ...quoted(view.task)].join('\n')
 }
 
@@ -149,7 +154,7 @@ export function leaveToPage(view: TaskView): string | undefined {
   if (view.firstTime === true) return 'this Yes also changes the safety level'
   if (view.access === 'computer' && view.apps.length === 0) return 'no app is named'
   // A line break in the task is fine: `quoted` marks every line of it.
-  const shown = [view.agentLabel, ...view.task.split('\n'), ...view.apps, ...view.warnings, ...(view.install?.lines ?? [])]
+  const shown = [view.agentLabel, ...view.task.split('\n'), ...(view.whatWasWrong ? view.whatWasWrong.split('\n') : []), ...view.apps, ...view.warnings, ...(view.install?.lines ?? [])]
   if (shown.some(text => HIDDEN.test(text))) return 'the text holds hidden or control characters'
   if (shown.some(text => WIDE_GAP.test(text))) return 'the text holds a wide gap'
   if (shown.some(text => DRAWN_DIFFERENTLY.test(text))) return 'the text holds signs a chat could draw as something else'

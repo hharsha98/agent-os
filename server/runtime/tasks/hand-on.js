@@ -19,6 +19,18 @@ const WHY_LIMIT = 300;
 export const STUCK_LINE =
   "If you cannot do the task, or only part of it, end your answer with a line that starts with STUCK: and says why in one sentence.";
 
+// A helper's own words (or an error text) that Agent OS puts into one of its sentences: one line, no quote marks inside, no
+// hidden or direction-changing characters, at most 300 characters, and put in quotes. So the words can't close the quote and
+// go on as if Agent OS wrote them. (The asking app's `whatWasWrong` is NOT put in a sentence at all: it is shown like the task.)
+// eslint-disable-next-line no-control-regex
+const HIDDEN_CHARS = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g;
+const QUOTE_MARKS = /["\u201c\u201d\u201e\u201f\u00ab\u00bb\u2033\u301d-\u301f\uff02]/g;
+export function quotedHelperText(text, max = WHY_LIMIT) {
+  const flat = String(text ?? "").replace(HIDDEN_CHARS, " ").replace(QUOTE_MARKS, "").replace(/\s+/g, " ").trim();
+  const cut = flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
+  return `"${cut}"`;
+}
+
 const NAMES = { hermes: "Hermes", openclaw: "OpenClaw" };
 export const helperName = (agent) => NAMES[agent] || String(agent);
 export const otherHelper = (agent) => (agent === "hermes" ? "openclaw" : agent === "openclaw" ? "hermes" : null);
@@ -40,13 +52,13 @@ export function handOnWarning({ from, to, access }) {
   const a = helperName(from);
   const b = helperName(to);
   if (access !== "full") return `If ${a} gets stuck, ${b} goes on with the same task and the same limits.`;
-  if (to === "openclaw") return `If ${a} gets stuck, ${b} goes on with the same task. It can't use the screen, and it does not check commands for danger first.`;
+  if (to === "openclaw") return `If ${a} can't start, ${b} does the task instead. It can't use the screen, and it does not check commands for danger first.`;
   return `If ${a} gets stuck, ${b} goes on with the same task. ${b} can also use the screen, mouse and keyboard, and Agent OS says No when it asks about a dangerous step.`;
 }
 
 // What the person and the asking app read when a task changed hands.
 export function handedOnSentence({ from, to, why }, finished) {
-  const start = `${helperName(from)} got stuck: ${String(why).replace(/[.\s]+$/, "")}.`;
+  const start = `${helperName(from)} got stuck: ${quotedHelperText(String(why).replace(/[.\s]+$/, ""))}.`;
   return finished ? `${start} ${helperName(to)} finished it.` : start;
 }
 
@@ -61,6 +73,28 @@ export function timeLeftMs({ access, startedMs, nowMs }) {
 // POSITIVE list: only an error that carries one of these codes may be followed by a hand-on. Hermes's runner reports its own
 // brakes (another app, a secret place, too many tools) and "always allow" without any of these codes, so they never match.
 export const HAND_ON_CODES = Object.freeze(["start_failed", "crashed", "model_limit", "not_signed_in"]);
+
+// A full task is stricter (see fullMayHandOnByItself): STUCK never hands on, and a listed failure only when no tool ran.
+// Does the run's event log look whole? It must be a list of events whose `seq` counts 0, 1, 2, ... without a gap: a missing,
+// unreadable, cut-off or broken log (a line that could not be read is simply gone) is NOT whole, and then nothing is known.
+export function eventsAreWhole(events) {
+  if (!Array.isArray(events) || events.length === 0) return false;
+  return events.every((event, index) => event !== null && typeof event === "object" && typeof event.type === "string" && event.seq === index);
+}
+
+// Did any tool run in this log? An approval (Hermes asked about a step) counts as one.
+export const toolRan = (events) => events.some((event) => event?.type === "tool" || event?.type === "approval");
+
+// Full access, Hermes first: may OpenClaw take over BY ITSELF? Only after a failure with a code on the list, when the log is whole
+// and shows that no tool ran at all. Never after STUCK. OpenClaw has no brake for secret places and asks nothing about danger.
+export function fullMayHandOnByItself({ meta, events }) {
+  if (!eventsAreWhole(events)) return false;
+  if (toolRan(events)) return false;
+  const failure = failureMayHandOn({ agent: "hermes", meta, events });
+  if (!failure.may) return false;
+  const errors = errorsOf(events);
+  return errors.length > 0 && errors.every((event) => HAND_ON_CODES.includes(event.code));
+}
 
 // OpenClaw has no runner that reports codes: its errors come from its own document. For it, a failed (not timed out) result
 // counts, because OpenClaw has no brakes of Agent OS's to go around (it has no screen, and a tool outside the access is

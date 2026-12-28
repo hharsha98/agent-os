@@ -6,6 +6,7 @@
 // It is a BRAKE, NOT A LOCK: the event arrives as the tool starts, text is only searched (a script can build a path in
 // pieces, or reach it through a link), and a program that was already running is not looked at. It stops the plain and the
 // honest-mistake cases; it is not what keeps secrets safe.
+import { lstatSync, statSync, readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 const PATH_TOOLS = new Set(["read_file", "write_file", "patch", "search_files", "vision_analyze"]);
@@ -22,6 +23,15 @@ const HOME_PLACES = [
   { rel: ".config/gh", name: "~/.config/gh" },
   { rel: ".config/gcloud", name: "~/.config/gcloud" },
   { rel: ".netrc", name: "~/.netrc" },
+  // Home's own top level only: a project's .npmrc (in its own folder) is not a hit.
+  { rel: ".npmrc", name: "~/.npmrc", anchored: true },
+  { rel: ".git-credentials", name: "~/.git-credentials" },
+  { rel: ".pypirc", name: "~/.pypirc" },
+  { rel: ".config/op", name: "~/.config/op" },
+  { rel: ".password-store", name: "~/.password-store" },
+  { rel: ".zsh_history", name: "~/.zsh_history" },
+  { rel: ".bash_history", name: "~/.bash_history" },
+  { rel: ".python_history", name: "~/.python_history" },
   { rel: "library/keychains", name: "the keychains" },
   { rel: "library/cookies", name: "the browser cookies" },
   { rel: ".hermes/auth.json", name: "Hermes's sign-in file" },
@@ -70,13 +80,58 @@ function insideOrSame(abs, folder) {
   return abs === folder || abs.startsWith(`${folder}/`);
 }
 
-// One resolved path -> the place's name, or "".
-function placeOfPath(raw, ctx) {
-  const abs = resolvePlace(raw, ctx);
-  if (!abs) return "";
+// A temp root has two spellings on a Mac (/var and /private/var, /tmp and /private/tmp, /etc and /private/etc): both count.
+function spellings(place) {
+  const out = new Set([place]);
+  if (/^\/private\/(?:var|tmp|etc)(?:\/|$)/.test(place)) out.add(place.slice("/private".length));
+  else if (/^\/(?:var|tmp|etc)(?:\/|$)/.test(place)) out.add(`/private${place}`);
+  return out;
+}
+
+const UNRESOLVED = "a place that could not be checked";
+
+// The real place of a path, links followed. A part that does not exist yet (a file about to be written) is kept as it is
+// after the nearest part that does; a link that points nowhere is followed to where it points. null = it could not be
+// resolved for another reason than "does not exist" (a loop of links, no permission): the caller treats that as a hit.
+function realNearest(abs, depth = 0) {
+  if (depth > 40) return null;
+  let current = abs;
+  const rest = [];
+  for (;;) {
+    try {
+      return path.join(realpathSync(current), ...rest.reverse());
+    } catch (error) {
+      if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") return null;
+      try {
+        if (lstatSync(current).isSymbolicLink()) {
+          const target = path.resolve(path.dirname(current), readlinkSync(current));
+          return realNearest(path.join(target, ...rest.reverse()), depth + 1);
+        }
+      } catch {
+        // not a link, or gone: go up one part
+      }
+      const parent = path.dirname(current);
+      if (parent === current) return abs;
+      rest.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+function placeSet(place) {
+  if (!place) return [];
+  const all = new Set(spellings(place));
+  const real = realNearest(place);
+  if (real) for (const form of spellings(real)) all.add(form);
+  return [...all].sort((a, b) => b.length - a.length);
+}
+
+// One absolute place -> its name, or "".
+function placeOfAbs(abs, ctx) {
   const low = abs.toLowerCase();
   const home = ctx.homeLow;
-  if (ctx.agentOsLow && insideOrSame(low, ctx.agentOsLow)) return "Agent OS's data folder";
+  const inOwn = ctx.ownLow.some((folder) => insideOrSame(low, folder));
+  if (!inOwn && ctx.agentOsLow.some((folder) => insideOrSame(low, folder))) return "Agent OS's data folder";
   for (const place of HOME_PLACES) {
     const folder = `${home}/${place.rel}`;
     if (!insideOrSame(low, folder)) continue;
@@ -85,6 +140,17 @@ function placeOfPath(raw, ctx) {
     return place.name;
   }
   return secretFileName(path.basename(abs)) || browserProfileFile(abs, path.basename(abs));
+}
+
+// One path as written -> the place's name, or "". Judged as written, and again where its links lead.
+function placeOfPath(raw, ctx, cwd = ctx.cwd) {
+  const abs = resolvePlace(raw, { home: ctx.home, cwd });
+  if (!abs) return "";
+  const written = placeOfAbs(abs, ctx);
+  if (written) return written;
+  const real = realNearest(abs);
+  if (real === null) return UNRESOLVED;
+  return real === abs ? "" : placeOfAbs(real, ctx);
 }
 
 // Every string in the arguments that could be a path, from the keys that name one.
@@ -135,34 +201,51 @@ function plainText(text, ctx) {
 // of a longer name (so .sshrc, my.ssh.md, .awsome and docs/ssh.md are not hits).
 const AFTER = "(?:^|[\\s/=(,])";
 
+// The job's own folder, written out in full, is taken out of a text before the data-folder rule looks at it, but only when
+// what follows it stays inside (a "/" and a rest without "..", or the end of the word). So `cat <own>/a.txt` passes, and
+// `<own>/../x`, `<own>2/x` and another run's folder do not.
+function withoutOwn(text, ctx) {
+  let out = text;
+  for (const form of ctx.ownForms) {
+    const regex = new RegExp(`(?<=^|[\\s"'\`=(,:;|&<>])${escapeRegex(form)}(?=\\/(?![^\\s"'\`;|&)<>]*\\.\\.)|[\\s"'\`;|&)<>,:]|$)`, "gi");
+    out = out.replace(regex, "OWNDIR");
+  }
+  return out;
+}
+
 function placeInText(raw, ctx) {
   const text = plainText(raw, ctx);
   for (const place of HOME_PLACES) {
     const relPattern = place.rel.split("/").map(escapeRegex).join("/");
-    const regex = new RegExp(`${AFTER}${relPattern}${BOUNDARY}${TAIL}`, "gi");
+    const start = place.anchored ? `(?:^|[\\s"'\`=(,:])(?:~|${escapeRegex(ctx.home)})/` : AFTER;
+    const regex = new RegExp(`${start}${relPattern}${BOUNDARY}${TAIL}`, "gi");
     for (const match of text.matchAll(regex)) {
       const rest = (match[1] || "").replace(/^\//, "").toLowerCase();
       if (place.except?.includes(rest)) continue;
       return place.name;
     }
   }
+  // A hidden folder named with a wildcard, straight under home (~/.s*/id_ed25519, ~/.*/x): it could be any of them.
+  if (new RegExp(`(?:~|${escapeRegex(ctx.home)})/\\.[^\\s/]*[*?\\[{][^\\s/]*/`).test(text)) return "a wildcard over hidden folders in your home";
   // Agent OS's data folder: by its full place, and by its folder name when that is a hidden folder (or Hermes's own).
+  const rawData = withoutOwn(raw, ctx);
+  const textData = withoutOwn(text, ctx);
   if (ctx.agentOs) {
-    const forms = [escapeRegex(ctx.agentOs)];
+    const forms = ctx.agentOsForms.map(escapeRegex);
     if (ctx.agentOs.startsWith(`${ctx.home}/`)) {
       const rel = escapeRegex(ctx.agentOs.slice(ctx.home.length + 1));
       forms.push(`(?:~|\\$HOME|\\$\\{HOME\\})/${rel}`);
     }
     const form = new RegExp(`(?:${forms.join("|")})${BOUNDARY}`, "i");
-    if (form.test(raw) || form.test(text)) return "Agent OS's data folder";
+    if (form.test(rawData) || form.test(textData)) return "Agent OS's data folder";
   }
   const names = new Set([".hermes-agent-os"]);
   const own = path.basename(ctx.agentOs || "");
   if (own.startsWith(".")) names.add(own.toLowerCase());
   for (const name of names) {
-    if (new RegExp(`${AFTER}${escapeRegex(name)}${BOUNDARY}`, "i").test(text)) return "Agent OS's data folder";
+    if (new RegExp(`${AFTER}${escapeRegex(name)}${BOUNDARY}`, "i").test(textData)) return "Agent OS's data folder";
   }
-  if (/\bsecurity\s+(?:find-[a-z-]*password|dump-keychain)\b/i.test(text)) return "the keychain";
+  if (/\bsecurity\s+(?:find-[a-z-]*password|dump-keychain|export)\b/i.test(text)) return "the keychain";
   // Names that are secret wherever they are written: .env (not the example files), password databases, browser logins.
   for (const match of text.matchAll(/(?:^|[\s"'`=:/(,])(\.env(?:\.[\w.-]+)?)(?=$|[\s"'`;|&)/<>,])/gi)) {
     if (!NOT_SECRET_ENV.test(match[1])) return ".env file";
@@ -214,7 +297,11 @@ function walksDown(verb, words, whole) {
     case "cp":
       return clusters.some((w) => RECURSIVE_FLAG.test(w)) || flags.includes("--recursive") || flags.includes("--archive");
     case "rsync":
+    case "ditto":
       return true;
+    case "ls":
+      // Listing alone is fine; a list handed on to xargs is read.
+      return /\bxargs\b/.test(whole);
     default:
       return false;
   }
@@ -244,20 +331,155 @@ function wholeHomeInText(raw, ctx) {
   return "";
 }
 
+// The paths written out in a command's or program's text (words with a "/" in them), judged where they lead from the
+// workdir (or the own folder, or where the job runs): ".." and links are followed, so a way out is seen.
+function isLink(abs) {
+  try {
+    return lstatSync(abs).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+const WORKDIR_KEYS = ["workdir", "cwd", "working_dir", "working_directory", "workdirectory"];
+function isFile(abs) {
+  try {
+    return statSync(abs).isFile();
+  } catch {
+    return false;
+  }
+}
+function exists(abs) {
+  try {
+    lstatSync(abs);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// A path written relative to the folder a command works in. Judged like any path, with one allowance: a name that does
+// not exist directly next to the own folder is not a hit (an import such as '../lib' written into a file). Anything that
+// exists, or lies further out, is. Links are followed as ever.
+function relativePlace(word, ctx, base) {
+  const abs = resolvePlace(word, { home: ctx.home, cwd: base });
+  if (!abs) return "";
+  const written = placeOfAbs(abs, ctx);
+  if (written) {
+    const nextToOwn = ctx.ownDir && written === "Agent OS's data folder" && path.dirname(abs) === path.dirname(ctx.ownDir) && !exists(abs);
+    return nextToOwn ? "" : written;
+  }
+  const real = realNearest(abs);
+  if (real === null) return UNRESOLVED;
+  return real === abs ? "" : placeOfAbs(real, ctx);
+}
+
+// Walks the command in order and follows each `cd` (also pushd/popd) the way a shell does: the base for what comes after it
+// moves, but not out of ( ), a pipe or a background job, and not when the folder does not exist (then only what follows with
+// && is judged from there). The target of a cd is itself judged as a place. A target that cannot be worked out ($VAR,
+// "cd -", $(...)) leaves the base unknown: then a relative path counts only when it leads to a file from the last known base
+// (the plain text patterns have already looked at it).
+function pathsInText(raw, ctx, startBase) {
+  let base = startBase;
+  let known = true;
+  let looked = 0;
+  let list = { base, known }; // where the current "a && b || c" began
+  let failed = null; // the base before a cd into a folder that does not exist
+  const parens = [];
+  const pushed = [];
+  const parts = plainText(raw, ctx).split(/(&&|\|\||[;|\n()]|(?<![<>&])&(?![>&]))/);
+  for (let at = 0; at < parts.length; at += 2) {
+    const before = parts[at - 1] || "";
+    const after = parts[at + 1] || "";
+    if (before === "(") {
+      parens.push({ base, known });
+      list = { base, known };
+    } else if (before === ")") {
+      if (parens.length) ({ base, known } = parens.pop());
+      failed = null;
+    } else if (before === "&") {
+      ({ base, known } = list);
+      failed = null;
+    } else if (before && before !== "&&" && failed) {
+      ({ base, known } = failed);
+      failed = null;
+    }
+    if (before === ";" || before === "\n" || before === "&") list = { base, known };
+    const words = parts[at].split(/[\s<>&]+/).filter(Boolean);
+    while (words.length && /^\w+=/.test(words[0])) words.shift();
+    if (words[0] === "popd") {
+      if (pushed.length) ({ base, known } = pushed.pop());
+      continue;
+    }
+    if (words[0] === "cd" || words[0] === "pushd") {
+      const old = { base, known };
+      const target = words.slice(1).find((w) => !w.startsWith("-") || w === "-");
+      let next;
+      if (!target) next = { base: ctx.home, known: true };
+      else if (target === "-" || /[$]/.test(target)) next = { base, known: false };
+      else {
+        const hit = placeOfPath(target, ctx, base);
+        if (hit) return hit;
+        next = { base: resolvePlace(target, { home: ctx.home, cwd: base }) || base, known: true };
+      }
+      if (before === "|" || after === "|") continue; // a cd in a pipe moves nothing else
+      if (words[0] === "pushd") pushed.push(old);
+      ({ base, known } = next);
+      if (known && !exists(base)) failed = failed || old;
+      continue;
+    }
+    for (let word of words) {
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(word) || word.includes("$")) continue;
+      const absolute = word.startsWith("/") || word.startsWith("~");
+      if (!absolute && !known && !isFile(path.resolve(base, word))) continue;
+      if (!word.includes("/")) {
+        // A bare name counts only when it is a link in the folder the command runs in (cat key-link).
+        if (!word || word.startsWith("-") || (looked += 1) > 200 || !isLink(path.resolve(base, word))) continue;
+        const hit = placeOfPath(word, ctx, base);
+        if (hit) return hit;
+        continue;
+      }
+      if (word.startsWith("-")) {
+        const eq = word.indexOf("=");
+        if (eq < 0) continue;
+        word = word.slice(eq + 1);
+      }
+      word = word.replace(/[,:]+$/, "");
+      if (!word.includes("/") || (looked += 1) > 200) continue;
+      const hit = word.startsWith("/") || word.startsWith("~") ? placeOfPath(word, ctx, base) : relativePlace(word, ctx, base);
+      if (hit) return hit;
+    }
+  }
+  return "";
+}
+
 // Does this tool call name a place that holds keys or passwords? -> its plain name, or "".
-// `home` is the person's home folder, `agentOsHome` Agent OS's data folder, `cwd` where relative paths start.
-export function secretPlace(toolName, args, { home, agentOsHome = "", cwd } = {}) {
+// `home` is the person's home folder, `agentOsHome` Agent OS's data folder, `cwd` where relative paths start, `ownDir` the
+// job's own folder (inside the data folder for a Hermes task): it, and only it, is not a hit for the data-folder rule.
+export function secretPlace(toolName, args, { home, agentOsHome = "", cwd, ownDir = "" } = {}) {
   const name = String(toolName ?? "").replace(/^mcp__/, "");
   const homeClean = cleanHome(home);
   const agentOs = agentOsHome ? cleanHome(agentOsHome) : "";
-  const ctx = { home: homeClean, homeLow: homeClean.toLowerCase(), agentOs, agentOsLow: agentOs.toLowerCase(), cwd: cwd || homeClean };
+  const own = ownDir ? path.resolve(String(ownDir)) : "";
+  const ownForms = placeSet(own);
+  const agentOsForms = placeSet(agentOs);
+  const ctx = {
+    home: homeClean,
+    homeLow: homeClean.toLowerCase(),
+    agentOs,
+    agentOsForms,
+    agentOsLow: agentOsForms.map((form) => form.toLowerCase()),
+    ownForms,
+    ownLow: ownForms.map((form) => form.toLowerCase()),
+    ownDir: own,
+    cwd: cwd || homeClean
+  };
   if (name === "tool_call") {
     // Hermes's wrapper names the real tool and its arguments.
     const calls = [args, ...(Array.isArray(args?.calls) ? args.calls : [])];
     for (const call of calls) {
       const inner = call?.arguments ?? call?.args ?? call?.parameters ?? {};
       if (typeof call?.name !== "string") continue;
-      const hit = secretPlace(call.name, typeof inner === "string" ? safeJson(inner) : inner, { home, agentOsHome, cwd });
+      const hit = secretPlace(call.name, typeof inner === "string" ? safeJson(inner) : inner, { home, agentOsHome, cwd, ownDir });
       if (hit) return hit;
     }
     return "";
@@ -277,6 +499,17 @@ export function secretPlace(toolName, args, { home, agentOsHome = "", cwd } = {}
   if (TEXT_TOOLS.has(name)) {
     for (const text of allStrings(args)) {
       const hit = placeInText(text, ctx);
+      if (hit) return hit;
+    }
+    // Where the command runs, and the paths it writes out, judged with ".." and links followed.
+    const dirs = WORKDIR_KEYS.map((key) => args?.[key]).filter((value) => typeof value === "string" && value.trim());
+    for (const dir of dirs) {
+      const hit = placeOfPath(dir.trim(), ctx);
+      if (hit) return hit;
+    }
+    const base = dirs.length ? resolvePlace(dirs[0].trim(), ctx) || ctx.cwd : ctx.ownDir || ctx.cwd;
+    for (const text of allStrings(args)) {
+      const hit = pathsInText(text, ctx, base);
       if (hit) return hit;
     }
     for (const text of allStrings(args)) {

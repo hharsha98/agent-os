@@ -272,11 +272,21 @@ export function helperName(id: string): string {
   return HELPER_NAMES[id] ?? id;
 }
 
-// "Hermes got stuck: <why>. OpenClaw finished it." in plain words, for a task that changed hands (null when it did not).
+// A helper's own words inside one of Agent OS's sentences: one line, no quote marks inside, no hidden or direction-changing
+// characters, at most 300 characters, in quotes. (The server does the same; this is the second lock.)
+// eslint-disable-next-line no-control-regex
+const HELPER_HIDDEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g;
+const HELPER_QUOTES = /["\u201c\u201d\u201e\u201f\u00ab\u00bb\u2033\u301d-\u301f\uff02]/g;
+export function quotedHelperText(text: string, max = 300): string {
+  const flat = String(text ?? "").replace(HELPER_HIDDEN, " ").replace(HELPER_QUOTES, "").replace(/\s+/g, " ").trim();
+  return `"${flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat}"`;
+}
+
+// Hermes got stuck: "<why>". OpenClaw finished it." in plain words, for a task that changed hands (null when it did not).
 export function handedOnText(task: Pick<TaskView, "handedOn" | "state">): string | null {
   const hand = task.handedOn;
   if (!hand) return null;
-  const start = `${helperName(hand.from)} got stuck: ${String(hand.why).replace(/[.\s]+$/, "")}.`;
+  const start = `${helperName(hand.from)} got stuck: ${quotedHelperText(String(hand.why).replace(/[.\s]+$/, ""))}.`;
   if (task.state === "working") return `${start} ${helperName(hand.to)} is working on it now.`;
   if (task.state === "done") return `${start} ${helperName(hand.to)} finished it.`;
   return start;

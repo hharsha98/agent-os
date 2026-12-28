@@ -40,7 +40,10 @@ async function readConfig() {
     localConnect: config.localConnect === true,
     // true once the person (or the plug-in on a new computer) has decided; a server the plug-in starts never overrules it.
     localConnectChosen: config.localConnectChosen === true,
-    allowStart: keyHash || config.localConnect === true ? config.allowStart === true : false
+    allowStart: keyHash || config.localConnect === true ? config.allowStart === true : false,
+    // When Agent OS switched "let connected apps start" off by itself because it had not closed normally (tasks/clean-stop.js).
+    // It stays until the person turns the switch on again.
+    notCleanAt: typeof config.notCleanAt === "string" && config.notCleanAt ? config.notCleanAt : null
   };
 }
 
@@ -54,7 +57,14 @@ export async function localConnectIsUndecided() {
 }
 
 function publicStatus(config) {
-  return { keySet: config.keyHash !== null, keyCreatedAt: config.keyCreatedAt, allowStart: config.allowStart, localConnect: config.localConnect };
+  return {
+    keySet: config.keyHash !== null,
+    keyCreatedAt: config.keyCreatedAt,
+    allowStart: config.allowStart,
+    localConnect: config.localConnect,
+    // Only present when it is true, so the status of a normal start has the shape it always had.
+    ...(config.notCleanAt ? { notCleanStop: true } : {})
+  };
 }
 
 export async function getMcpAccessStatus() {
@@ -102,7 +112,20 @@ export function setMcpAllowStart(on) {
   return inTurn(async () => {
     const config = await readConfig();
     // With no key and no local way in there is nothing for the switch to belong to, so it stays off.
-    const next = { ...config, allowStart: on && (config.keyHash !== null || config.localConnect) };
+    const allowed = on && (config.keyHash !== null || config.localConnect);
+    // The person turning it on again is the answer to "Agent OS switched this off": the notice goes.
+    const next = { ...config, allowStart: allowed, notCleanAt: allowed ? null : config.notCleanAt };
+    await save(next);
+    return publicStatus(next);
+  });
+}
+
+// After a start that did not follow a normal end (tasks/clean-stop.js): "let connected apps start" goes off, and the notice that
+// says why is kept until the person turns it on again.
+export function dropAfterUncleanStop(at = new Date().toISOString()) {
+  return inTurn(async () => {
+    const config = await readConfig();
+    const next = { ...config, allowStart: false, notCleanAt: at };
     await save(next);
     return publicStatus(next);
   });

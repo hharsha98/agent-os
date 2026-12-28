@@ -140,3 +140,12 @@ test("the lock is recognised by its status and code", () => {
   assert.equal(shared.isTaskLock({ status: 409, message: "other" }), false);
   assert.equal(shared.isTaskLock(null), false);
 });
+
+test("D: the Safety page says why the start switch went off after a start that was not clean, in the server's sentence", async () => {
+  const { NOT_CLEAN_STOP_TEXT } = await import("../src/ui/connectedAppsShared.ts");
+  const { NOT_CLEAN_SENTENCE } = await import("../server/runtime/tasks/clean-stop.js");
+  assert.equal(NOT_CLEAN_STOP_TEXT, NOT_CLEAN_SENTENCE);
+  const source = (await import("node:fs")).readFileSync(new URL("../src/ui/components/SafetyConnectedApps.tsx", import.meta.url), "utf8");
+  assert.match(source, /status\?\.notCleanStop === true/);
+  assert.match(source, /NOT_CLEAN_STOP_TEXT/);
+});

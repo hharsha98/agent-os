@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import os from "node:os";
 import path from "node:path";
 import { heldBytes, noteOwnWrite } from "./tasks/permission-files.js";
+import { refuseRealFolderInTests } from "./tasks/real-folder-guard.js";
 
 export const RUNTIME_VERSION = "0.4.3";
 const runtimeContext = new AsyncLocalStorage();
@@ -114,6 +115,8 @@ export async function readJson(filePath, fallback = null) {
 }
 
 export async function writeJson(filePath, data) {
+  // A test never writes into the real Agent OS folder (tasks/real-folder-guard.js).
+  refuseRealFolderInTests(filePath);
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tempPath = path.join(
     path.dirname(filePath),

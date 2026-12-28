@@ -49,6 +49,8 @@ export interface McpAccessStatus {
   keySet: boolean;
   keyCreatedAt: string | null;
   allowStart: boolean;
+  // Present (true) only after a start that did not follow a normal end: Agent OS switched the start switch off by itself.
+  notCleanStop?: boolean;
   url: string;
   headerName: string;
   // Newer servers only. An older server leaves them out, and the page then shows block 1 as not available.
@@ -76,6 +78,9 @@ export function usableStatus(value: unknown): value is McpAccessStatus {
       typeof status.headerName === "string"
   );
 }
+
+// Said under the start switch when Agent OS switched it off by itself (the server's own sentence, tasks/clean-stop.js).
+export const NOT_CLEAN_STOP_TEXT = "Agent OS did not close normally last time, so it switched this off to be safe. Turn it on again if you want it.";
 
 // The text the other app wants in its header-value box: the word Bearer, one space, the key.
 export function headerValueFor(key: string): string {

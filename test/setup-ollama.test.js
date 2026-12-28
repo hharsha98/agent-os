@@ -5,6 +5,7 @@
 // besides the system folders. No real agent or Ollama is ever started.
 import assert from "node:assert/strict";
 import express from "express";
+import { mkdtempSync, rmSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
@@ -33,6 +34,12 @@ import {
 import { cancelSetupJob, getSetupJob, resetSetupJobsForTest, retrySetupJob, startOllamaPull } from "../server/runtime/setup/jobs.js";
 import { createSetupRouter } from "../server/runtime/setup/routes.js";
 import { clearSystemCheckCache } from "../server/runtime/setup/system-check.js";
+
+// Its own data folder for the whole file: a job that outlives its test (or a test that sets no folder) must never write a job
+// file into the real Agent OS folder when this file is run directly with `node --test`.
+const ownFolder = mkdtempSync(path.join(os.tmpdir(), "agent-os-ollama-default-"));
+process.env.AGENT_OS_HOME = ownFolder;
+after(() => rmSync(ownFolder, { recursive: true, force: true }));
 
 const isWindows = process.platform === "win32";
 const posixSkip = { skip: isWindows ? "uses a shebang fake `ollama` binary (POSIX-only)" : false };

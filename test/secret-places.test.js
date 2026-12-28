@@ -140,3 +140,58 @@ test("from the run folder: a relative path or no path is not the home folder; a 
   assert.equal(secretPlace("read_file", { path: "/Users/someone/.aws/credentials" }, run), "~/.aws");
   assert.equal(secretPlace("terminal", { command: "cat ~/.ssh/id_rsa" }, run), "~/.ssh");
 });
+
+// ---- more plain spellings (second safety review, point G) ----------------------------------------------------------
+test("wildcards in a hidden folder name under home, and other plain spellings, are hits", () => {
+  for (const command of [
+    "cat ~/.s*/id_ed25519",
+    "cat ~/.a?s/credentials",
+    "cat ~/.*/id_rsa",
+    "cat $HOME/.s*/id_rsa",
+    "cat /Users/someone/.[s]sh/id_rsa",
+    "ditto ~ /tmp/x",
+    "ditto ~/ /tmp/x",
+    "ls -a ~ | xargs cat",
+    "find ~ | xargs cat",
+    "security export -k login.keychain-db",
+    "cat ~/.npmrc",
+    "cat $HOME/.npmrc",
+    "cat /Users/someone/.npmrc",
+    "cat ~/.git-credentials",
+    "cat ~/.pypirc",
+    "cat ~/.config/op/config",
+    "ls ~/.password-store",
+    "cat ~/.zsh_history",
+    "cat ~/.bash_history",
+    "tail ~/.python_history"
+  ]) {
+    assert.notEqual(cmd(command), "", command);
+  }
+  assert.equal(cmd("cat ~/.git-credentials"), "~/.git-credentials");
+  assert.equal(hit("read_file", { path: "~/.npmrc" }), "~/.npmrc");
+  assert.equal(hit("read_file", { path: "/Users/someone/.zsh_history" }), "~/.zsh_history");
+  assert.equal(hit("read_file", { path: "~/.password-store/x.gpg" }), "~/.password-store");
+});
+
+test("their look-alikes are not hits", () => {
+  for (const command of [
+    "npm config list",
+    "cat ./src/.npmrc.example",
+    "git credential-osxkeychain --help",
+    "history | tail",
+    "ls ~/.config",
+    "cat ~/.zshrc",
+    "security find-identity",
+    "security find-identity -v -p codesigning",
+    "ls ~/.config/opencode",
+    "cat .npmrc",
+    "cat ./.npmrc"
+  ]) {
+    assert.equal(cmd(command), "", command);
+  }
+  // a project's own .npmrc, read from the own folder, is not home's top level
+  const own = { cwd: "/private/tmp/run-1", ownDir: "/private/tmp/run-1" };
+  assert.equal(cmd("cat .npmrc", own), "");
+  assert.equal(hit("read_file", { path: ".npmrc" }, own), "");
+  assert.equal(hit("read_file", { path: "/private/tmp/run-1/.npmrc" }, own), "");
+});

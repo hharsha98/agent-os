@@ -62,11 +62,11 @@ const settle = async (s, id) => {
 const ownPermissionFiles = (dir) => ({ permissionFiles: createPermissionFiles({ configDir: path.join(dir, "config") }), restartDrop: async () => {} });
 
 test("rule 1+8: the question has the hand-on line for talk, web and full, in both directions; none for computer", async () => {
-  const line = async (ask) => (await (await stack()).manager.ask({ ...ASK, ...ask })).task.warnings.filter((w) => /gets stuck/.test(w));
+  const line = async (ask) => (await (await stack()).manager.ask({ ...ASK, ...ask })).task.warnings.filter((w) => /gets stuck|can't start/.test(w));
   assert.deepEqual(await line({ access: "talk" }), ["If Hermes gets stuck, OpenClaw goes on with the same task and the same limits."]);
   assert.deepEqual(await line({ access: "web", task: "w" }), ["If Hermes gets stuck, OpenClaw goes on with the same task and the same limits."]);
   assert.deepEqual(await line({ access: "full", task: "f" }), [
-    "If Hermes gets stuck, OpenClaw goes on with the same task. It can't use the screen, and it does not check commands for danger first."
+    "If Hermes can't start, OpenClaw does the task instead. It can't use the screen, and it does not check commands for danger first."
   ]);
   assert.deepEqual(await line({ agent: "openclaw", access: "web", task: "o" }), ["If OpenClaw gets stuck, Hermes goes on with the same task and the same limits."]);
   const back = await line({ agent: "openclaw", access: "full", task: "of" });
@@ -79,14 +79,14 @@ test("rule 1: no line when the other helper is missing, too old or can't do that
   const s = await stack();
   const gone = await makeHandOnStack();
   gone.openclaw.detected = { installed: false };
-  assert.equal((await gone.manager.ask(ASK)).task.warnings.some((w) => /gets stuck/.test(w)), false);
+  assert.equal((await gone.manager.ask(ASK)).task.warnings.some((w) => /gets stuck|can't start/.test(w)), false);
   s.openclaw.taskSupport = () => ({ ok: false, code: "agent_too_old", message: "too old" });
-  assert.equal((await s.manager.ask(ASK)).task.warnings.some((w) => /gets stuck/.test(w)), false);
+  assert.equal((await s.manager.ask(ASK)).task.warnings.some((w) => /gets stuck|can't start/.test(w)), false);
   // OpenClaw first, Hermes not installed: the question has no line, and nothing is installed when OpenClaw gets stuck
   const t = await stack();
   t.hermes.detected = { installed: false };
   const task = await begin(t, { agent: "openclaw", access: "web" });
-  assert.equal(task.warnings.some((w) => /gets stuck/.test(w)), false);
+  assert.equal(task.warnings.some((w) => /gets stuck|can't start/.test(w)), false);
   t.runManager.finish(firstRun(t).id, "failed", [err("OpenClaw could not finish the task."), { type: "result", text: "x", data: { outcome: "failed" } }]);
   const view = await settle(t, task.id);
   assert.equal(view.state, "failed");
@@ -99,7 +99,7 @@ test("rule 1: the Yes is tied to the hand-on: it is in the fingerprint", async (
   const record = { id: task.id, agent: "hermes", task: ASK.task, access: "talk", appsResolved: [], askedBy: ASK.askedBy, reason: "", warnings: task.warnings, handOnTo: "openclaw" };
   assert.equal(fingerprintOf(record), task.fingerprint);
   assert.notEqual(fingerprintOf({ ...record, handOnTo: undefined }), task.fingerprint);
-  assert.notEqual(fingerprintOf({ ...record, warnings: task.warnings.filter((w) => !/gets stuck/.test(w)) }), task.fingerprint);
+  assert.notEqual(fingerprintOf({ ...record, warnings: task.warnings.filter((w) => !/gets stuck|can't start/.test(w)) }), task.fingerprint);
 });
 
 // ---- rule 2, 3, 10: it happens, both ways, once, with the same task and the time that is left ----
@@ -133,7 +133,7 @@ test("rule 2+3+10: Hermes could not start -> OpenClaw gets the same task, the ti
   const end = await done(s, task.id);
   assert.equal(end.state, "done");
   assert.equal(end.answer, "Hi!");
-  assert.match(end.note, /^Hermes got stuck: it stopped without an answer\. OpenClaw finished it\./);
+  assert.match(end.note, /^Hermes got stuck: "it stopped without an answer"\. OpenClaw finished it\./);
   assert.equal(end.agentNow, "openclaw");
   assert.equal(end.earlierAnswer, "I looked at the page.");
 });
@@ -148,7 +148,7 @@ test("rule 2: OpenClaw first, Hermes takes over", async () => {
   assert.equal(s.hermes.builds[0].handOn, false);
   s.runManager.finish(s.runManager.started[1].id, "succeeded", ok("Done by Hermes."));
   const end = await done(s, task.id);
-  assert.match(end.note, /^OpenClaw got stuck: OpenClaw could not finish the task\. Hermes finished it\./);
+  assert.match(end.note, /^OpenClaw got stuck: "OpenClaw could not finish the task"\. Hermes finished it\./);
   assert.equal(end.agentNow, "hermes");
 });
 
@@ -165,7 +165,7 @@ test("rule 3: under 2 minutes left means no hand-on; exactly the limit's end is 
   const f = await stack();
   const full = await begin(f, { access: "full", task: "Tidy" });
   f.env.clock += 25 * MIN;
-  f.runManager.finish(firstRun(f).id, "failed", []);
+  f.runManager.finish(firstRun(f).id, "failed", [err("Hermes did not start a session.", "start_failed")]);
   await handedOn(f);
   assert.equal(f.openclaw.builds[0].budgetSeconds, 5 * 60);
   assert.equal(f.runManager.started[1].plan.timeoutMs, 5 * MIN);
@@ -185,8 +185,8 @@ test("rule 2: never more than one hand-on: if the second helper fails too, the t
   const end = await done(s, task.id);
   assert.equal(s.runManager.started.length, 2);
   assert.equal(end.state, "failed");
-  assert.match(end.note, /Hermes got stuck: Hermes did not start a session\./);
-  assert.match(end.note, /OpenClaw could not finish it either: OpenClaw could not finish the task/);
+  assert.match(end.note, /Hermes got stuck: "Hermes did not start a session"\./);
+  assert.match(end.note, /OpenClaw could not finish it either: "OpenClaw could not finish the task"/);
 });
 
 // ---- rule 4: what triggers it ----
@@ -250,7 +250,7 @@ test("rule 6: when the first helper is stuck and no hand-on is possible, the tas
   const view = await settle(s, task.id);
   assert.equal(view.state, "failed");
   assert.equal(view.answer, "Partial.");
-  assert.match(view.note, /^Hermes said it is stuck: no access\./);
+  assert.match(view.note, /^Hermes said it is stuck: "no access"\./);
 });
 
 // ---- rule 5: it must NEVER happen ----
@@ -576,7 +576,7 @@ test("rule 10: after a restart a task in a hand-on ends like any lost task and n
 });
 
 test("rule 10: the sentences", () => {
-  assert.equal(handedOnSentence({ from: "hermes", to: "openclaw", why: "the page needs a sign-in." }, true), "Hermes got stuck: the page needs a sign-in. OpenClaw finished it.");
+  assert.equal(handedOnSentence({ from: "hermes", to: "openclaw", why: "the page needs a sign-in." }, true), 'Hermes got stuck: "the page needs a sign-in". OpenClaw finished it.');
   assert.equal(handOnWarning({ from: "hermes", to: "openclaw", access: "web" }), "If Hermes gets stuck, OpenClaw goes on with the same task and the same limits.");
 });
 
@@ -592,7 +592,8 @@ test("rule 11: follows + whatWasWrong make a NEW question for the other helper, 
   assert.equal(res.task.state, "waiting_for_yes");
   assert.equal(res.task.agent, "openclaw", "the other helper unless one is named");
   assert.equal(res.task.follows, first.id);
-  assert.ok(res.task.warnings.some((w) => w.includes("The number is out of date.")));
+  assert.equal(res.task.whatWasWrong, "The number is out of date.", "shown like the task, in its own field");
+  assert.ok(!res.task.warnings.some((w) => w.includes("The number is out of date.")), "never inside one of Agent OS's sentences");
   assert.notEqual(res.task.id, first.id);
   assert.equal((await yes(s, res.task)).ok, true);
   assert.match(s.openclaw.builds[0].notes, /Paris has 3 million people\./);

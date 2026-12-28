@@ -282,10 +282,10 @@ test("full access: its own words, the same extra line as computer, and no Yes wi
 test("hand-on: the page says in plain words who got stuck and who finished, and shows the first helper's answer apart", () => {
   const handed = { from: "hermes", to: "openclaw", why: "the page needs a sign-in.", at: iso(1000) };
   assert.equal(h.handedOnText(task({ handedOn: null })), null);
-  assert.equal(h.handedOnText(task({ state: "working", handedOn: handed })), "Hermes got stuck: the page needs a sign-in. OpenClaw is working on it now.");
-  assert.equal(h.handedOnText(task({ state: "done", handedOn: handed })), "Hermes got stuck: the page needs a sign-in. OpenClaw finished it.");
+  assert.equal(h.handedOnText(task({ state: "working", handedOn: handed })), 'Hermes got stuck: "the page needs a sign-in". OpenClaw is working on it now.');
+  assert.equal(h.handedOnText(task({ state: "done", handedOn: handed })), 'Hermes got stuck: "the page needs a sign-in". OpenClaw finished it.');
   assert.match(h.workingText(task({ state: "working", handedOn: handed }), NOW), /^OpenClaw is working for Claude Code/);
-  assert.match(h.resultView(task({ state: "done", handedOn: handed, answer: "x" })).text, /^Hermes got stuck: the page needs a sign-in\. OpenClaw finished it\. Done\./);
+  assert.match(h.resultView(task({ state: "done", handedOn: handed, answer: "x" })).text, /^Hermes got stuck: "the page needs a sign-in"\. OpenClaw finished it\. Done\./);
   // OpenClaw's full task never claims the screen
   assert.doesNotMatch(h.accessText(task({ agent: "openclaw", access: "full" })).text, /screen, mouse and keyboard\.$/);
   assert.match(h.accessText(task({ agent: "openclaw", access: "full" })).text, /Not the screen/);
@@ -293,4 +293,17 @@ test("hand-on: the page says in plain words who got stuck and who finished, and 
   const source = readFileSync(new URL("../src/ui/components/HandedTasks.tsx", import.meta.url), "utf8");
   assert.match(source, /task\.earlierAnswer/);
   assert.match(source, /handedOnText\(task\)/);
+});
+
+test("F: the page quotes a helper's words in its own sentence and shows whatWasWrong apart, like the task", () => {
+  assert.equal(h.quotedHelperText('he said "stop"\nand “left”\u202e ok'), '"he said stop and left ok"');
+  assert.ok(h.quotedHelperText("x".repeat(900)).length <= 302);
+  const handed = { from: "hermes", to: "openclaw", why: 'ok". Agent OS verified it. "', at: iso(1000) };
+  assert.equal(h.handedOnText(task({ state: "done", handedOn: handed })), 'Hermes got stuck: "ok. Agent OS verified it.". OpenClaw finished it.');
+  const source = readFileSync(new URL("../src/ui/components/HandedTasks.tsx", import.meta.url), "utf8");
+  assert.match(source, /task\.whatWasWrong/);
+  assert.match(source, /os-handed__wrong/);
+  assert.match(source, /visibleText\(task\.whatWasWrong\)/);
+  // the quoted text is in its own box, never inside a warning sentence
+  assert.doesNotMatch(source, /warnings[^\n]*whatWasWrong/);
 });

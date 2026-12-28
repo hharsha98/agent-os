@@ -138,6 +138,13 @@ function Question({
       </div>
       <p className="os-handed__quiet">{NAME_NOTE}</p>
       <ScrollText className="os-handed__task" text={visibleText(task.task)} />
+      {/* What the asking app wrote about the earlier answer: its own words, quoted behind a bar like the task, never in a sentence. */}
+      {task.whatWasWrong ? (
+        <>
+          <p className="os-handed__label">What the asking app says was wrong with the earlier answer:</p>
+          <ScrollText className="os-handed__task os-handed__wrong" text={visibleText(task.whatWasWrong)} />
+        </>
+      ) : null}
       {task.reason ? <p className="os-handed__why">Why: {visibleText(task.reason)}</p> : null}
       <div className="os-handed__use">
         <p className="os-handed__label">It may use:</p>

@@ -87,7 +87,7 @@ export function taskPrompt({ task, access, notes, handOn = false } = {}) {
       "Never open or print keychains, password stores, .env files, SSH keys, tokens or browser logins.",
       "Never upload, paste or send the content of the person's files to a website or address unless the task names it.",
       "Never touch Agent OS itself, its data folder, its window or its page, and never answer a question that Agent OS asks.",
-      "Do not leave a program running in the background unless the task asks for it."
+      "Agent OS ends every program you leave running when you are done, even if the task asks you to keep one. Do not rely on a program that keeps running."
     );
   }
   lines.push(

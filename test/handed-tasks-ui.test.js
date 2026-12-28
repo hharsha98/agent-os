@@ -260,3 +260,12 @@ test("the component draws the install block and the Choose-an-AI-model button wi
   assert.match(source, /navigateTo\("setup", \{ step: "brain" \}\)/);
   assert.match(source, /yesLabel\(yes, task\)/);
 });
+
+test("full access: its own words, the same extra line as computer, and no Yes without its warning sentences", () => {
+  const f = h.accessText(task({ access: "full" }));
+  assert.equal(f.access, "full");
+  assert.equal(f.text, "This whole Mac: the web, your files, commands, screen, mouse and keyboard.");
+  assert.deepEqual(f.extra, h.accessText(task({ access: "computer", apps: ["A"] })).extra);
+  assert.equal(h.yesState(task({ access: "full", warnings: [] }), NOW, NOW + 5000, false).why, "blocked");
+  assert.equal(h.yesState(task({ access: "full" }), NOW, NOW + 5000, false).disabled, false);
+});

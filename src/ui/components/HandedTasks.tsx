@@ -57,7 +57,7 @@ import ChatAnswerCard from "./ChatAnswerCard";
 import { CHAT_ANSWERED_IN_TEXT, answeredInText, showsChatCard } from "../chatAnswerShared";
 import "../handedTasks.css";
 
-const ACCESS_ICON = { talk: MessageSquare, web: Globe, computer: Monitor } as const;
+const ACCESS_ICON = { talk: MessageSquare, web: Globe, computer: Monitor, full: Monitor } as const;
 
 // A box of plain text that scrolls when it is tall. Once it really scrolls, the keys can reach it to read the rest.
 function ScrollText({ text, className }: { text: string; className: string }) {
@@ -226,7 +226,7 @@ function WorkingRow({ task, now, lost, onStopped }: { task: TaskView; now: numbe
     }
   }
   const installing = task.state === "installing";
-  const computer = task.access === "computer" && !installing && !lost;
+  const computer = (task.access === "computer" || task.access === "full") && !installing && !lost;
   const activity = activityView(task);
   return (
     <div className={`os-handed__work${computer ? " os-handed__work--bar" : ""}`} data-handed-work={task.id}>

@@ -68,6 +68,16 @@ const TOOLS_BY_TOOLSET = {
   web: { web: ["web_extract", "web_search"] },
   computer_use: { computer_use: ["computer_use"] }
 };
+// What Hermes reports for a full task (several tool groups at once).
+export const FULL_TOOLS = {
+  web: ["web_extract", "web_search"],
+  file: ["patch", "read_file", "search_files", "write_file"],
+  terminal: ["process_manage", "terminal"],
+  code_execution: ["execute_code"],
+  computer_use: ["computer_use"],
+  vision: ["vision_analyze"],
+  todo: ["todo_list"]
+};
 
 // A gateway on a free local port. `script` hooks:
 //   describeParams        what runtime.describe lists (default: includes toolsets and ignore_rules)
@@ -77,11 +87,14 @@ const TOOLS_BY_TOOLSET = {
 //   runtimeCheck          what setup.runtime_check answers: a function returning the result, or "silent" (never answers).
 //                         Without it the method is "not found", as on an older Hermes.
 //   closeError            session.close answers "method not found" (as on the real version)
+//   processes             background commands the session owns: [{ session_id, command, status }]; process.list shows them,
+//                         process.stop ends them (unless processStop is "fails" = they stay, or "missing" = Hermes lacks the call)
+//   processList           "missing" -> process.list answers "method not found"
 //   staleOnce             the first session.interrupt fails with stale_generation and the generation moves on
 export async function startFakeGateway(script = {}) {
   const calls = [];
   const sockets = new Set();
-  const state = { generation: 1, running: false, messages: [], staleLeft: script.staleOnce ? 1 : 0, toolset: "todo" };
+  const state = { generation: 1, running: false, messages: [], staleLeft: script.staleOnce ? 1 : 0, toolset: "todo", processes: (script.processes || []).map((entry) => ({ ...entry })) };
   const server = new WebSocketServer({
     host: "127.0.0.1",
     port: 0,
@@ -126,7 +139,7 @@ export async function startFakeGateway(script = {}) {
           state.toolset = params.toolsets?.[0] || "todo";
           const info = script.info
             ? script.info(state.toolset)
-            : { tools: TOOLS_BY_TOOLSET[state.toolset] || {}, mcp_servers: [], yolo: false, approval_mode: "manual", model: "test-model" };
+            : { tools: params.toolsets?.length > 1 ? FULL_TOOLS : TOOLS_BY_TOOLSET[state.toolset] || {}, mcp_servers: [], yolo: false, approval_mode: "manual", model: "test-model" };
           return reply({ stored_session_id: "sess1", execution_generation: state.generation, ...(info === undefined ? {} : { info }) });
         }
         case "session.info":
@@ -155,6 +168,13 @@ export async function startFakeGateway(script = {}) {
           if (script.interruptTakesMs) setTimeout(() => (state.running = false), script.interruptTakesMs);
           else state.running = false;
           return reply({ ok: true });
+        case "process.list":
+          if (script.processList === "missing") return fail(-32601, "Method not found");
+          return reply({ processes: state.processes });
+        case "process.stop":
+          if (script.processStop === "missing") return fail(-32601, "Method not found");
+          if (script.processStop !== "fails") for (const entry of state.processes) entry.status = "exited";
+          return reply({ killed: state.processes.length, delegations: 0 });
         case "session.close":
           if (script.closeError !== false) return fail(-32601, "Method not found");
           return reply({ ok: true });

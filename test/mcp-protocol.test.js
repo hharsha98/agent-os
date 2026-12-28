@@ -183,7 +183,7 @@ test("tool definitions: nine tools, the three task tools have an output shape, a
   assert.deepEqual(give.inputSchema.properties.agent.enum, ["hermes", "openclaw"]);
   assert.match(give.inputSchema.properties.agent.description, /the one the person named, otherwise hermes/);
   assert.match(give.inputSchema.properties.agent.description, /tell the person the reason, and ask before you do the job another way/);
-  assert.deepEqual(give.inputSchema.properties.access.enum, ["talk", "web", "computer"]);
+  assert.deepEqual(give.inputSchema.properties.access.enum, ["talk", "web", "computer", "full"]);
   assert.match(give.inputSchema.properties.access.description, /least that is enough/);
   assert.match(give.inputSchema.properties.task.description, /the helper does not see this chat/);
   assert.equal(give.inputSchema.properties.apps.maxItems, 3);

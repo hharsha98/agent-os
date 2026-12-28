@@ -111,7 +111,7 @@ async function ownRun(manager, runId) {
 // What give_task allows for an agent: only when it is installed and its adapter says it can limit its tools for that kind of task.
 function taskAccessFor(adapter, detected) {
   if (!detected?.installed || AGENTS_THAT_CANNOT_LIMIT.includes(adapter.id) || typeof adapter.taskSupport !== "function" || typeof adapter.buildTaskRun !== "function") return [];
-  const wanted = process.platform === "darwin" ? ["talk", "web", "computer"] : ["talk", "web"];
+  const wanted = process.platform === "darwin" ? ["talk", "web", "computer", "full"] : ["talk", "web"];
   return wanted.filter((access) => {
     try {
       return adapter.taskSupport(detected, access)?.ok === true;

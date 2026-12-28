@@ -68,7 +68,7 @@ function runAttach(hermesPath, args, env, timeoutMs) {
   return new Promise((resolve, reject) => {
     execFile(hermesPath, args, { env, timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout) => {
       // The error's own text can hold the command's output, so it is never passed on.
-      if (error) reject(plainError("Hermes could not attach to its gateway."));
+      if (error) reject(plainError("Hermes could not attach to its gateway.", { attachFailed: true }));
       else resolve(String(stdout));
     });
   });
@@ -239,12 +239,55 @@ export function workState(resumed) {
   return Array.isArray(resumed.pending) && resumed.pending.length > 0 ? "queued" : "idle";
 }
 
+// ---- the commands a session started (a full task only) ------------------------------------------------------------
+// Ending the turn does not end the commands Hermes started in the background. Hermes lists them (process.list) and can
+// stop all of a session's own (process.stop). A program that detached itself (nohup, setsid) is not in that list.
+
+// -> { ok, running: [{ command }] }. ok is false when Hermes does not know the call or does not answer in the known shape.
+export async function listProcesses(gateway, sessionId, { timeoutMs = 3000 } = {}) {
+  try {
+    const answer = await gateway.rpc("process.list", { session_id: sessionId }, { timeoutMs });
+    if (!Array.isArray(answer?.processes)) return { ok: false, running: [] };
+    const running = answer.processes
+      .filter((entry) => entry && typeof entry === "object" && String(entry.status ?? "").toLowerCase() === "running")
+      .map((entry) => ({ command: typeof entry.command === "string" ? entry.command : "" }));
+    return { ok: true, running };
+  } catch {
+    return { ok: false, running: [] };
+  }
+}
+
+// Stops the session's commands and waits until none is listed as running. True only when Hermes itself says so.
+export async function endProcesses(gateway, sessionId, { waitMs = 3000 } = {}) {
+  const deadline = Date.now() + waitMs;
+  const quick = { timeoutMs: Math.max(1000, waitMs) };
+  try {
+    await gateway.rpc("process.stop", { session_id: sessionId }, quick);
+  } catch {
+    return false; // unknown to this Hermes, or it failed: never "ended"
+  }
+  for (;;) {
+    const listed = await listProcesses(gateway, sessionId, quick);
+    if (!listed.ok) return false;
+    if (!listed.running.length) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(200);
+  }
+}
+
 // Interrupts a session and waits for it to stop. A session.interrupt fails with "stale_generation" unless it names
 // the current generation, so session.resume always comes first and its number is the one used. The interrupt is sent
 // again for a new generation (text that was still waiting has begun by then).
-// `ended` is true only when Hermes itself says that nothing runs and nothing waits.
+// `ended` is true only when Hermes itself says that nothing runs and nothing waits. With `processes` (a full task) it
+// also needs the session's commands to be stopped and gone.
 // -> { interrupted: boolean, ended: boolean }
-export async function interruptSession(gateway, sessionId, { waitMs = 4000 } = {}) {
+export async function interruptSession(gateway, sessionId, { waitMs = 4000, processes = false, processWaitMs = 3000 } = {}) {
+  const result = await interruptTurn(gateway, sessionId, { waitMs });
+  if (!processes || !result.ended) return result;
+  return { ...result, ended: await endProcesses(gateway, sessionId, { waitMs: processWaitMs }) };
+}
+
+async function interruptTurn(gateway, sessionId, { waitMs }) {
   let sentFor = null;
   let stale = 0;
   // A gateway that says nothing must not hold a Stop up for long.
@@ -271,14 +314,15 @@ export async function interruptSession(gateway, sessionId, { waitMs = 4000 } = {
 }
 
 // The same for callers with no connection (an ordinary run's Stop): connects, interrupts, closes. Never throws.
-export async function interruptHermesSession({ hermesPath, env, sessionId, timeoutMs = 5000 }) {
+export async function interruptHermesSession({ hermesPath, env, sessionId, timeoutMs = 5000, processes = false }) {
   let gateway = null;
   try {
     gateway = await connectGateway({ hermesPath, env, timeoutMs });
-    const result = await interruptSession(gateway, sessionId, { waitMs: Math.max(1000, timeoutMs - 1000) });
+    const result = await interruptSession(gateway, sessionId, { waitMs: Math.max(1000, timeoutMs - 1000), processes });
     return { ended: result.ended };
   } catch (error) {
-    return { ended: false, error: String(error?.message || "Hermes could not be interrupted.") };
+    // `noGateway`: attaching failed and none was started, so no gateway answers: nothing of Hermes runs (best reading of a failed attach).
+    return { ended: false, error: String(error?.message || "Hermes could not be interrupted."), ...(error?.attachFailed === true ? { noGateway: true } : {}) };
   } finally {
     gateway?.close();
   }

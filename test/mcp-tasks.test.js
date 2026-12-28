@@ -328,7 +328,7 @@ test("list_agents says which agents can take tasks and with what access", async 
     const text = (await modernTool("list_agents")).content[0].text;
     const agents = JSON.parse(text.slice(text.indexOf("\n\n") + 2)).agents;
     const by = Object.fromEntries(agents.map((a) => [a.id, a]));
-    const expectedAccess = process.platform === "darwin" ? ["talk", "web", "computer"] : ["talk", "web"];
+    const expectedAccess = process.platform === "darwin" ? ["talk", "web", "computer", "full"] : ["talk", "web"];
     assert.deepEqual([by.hermes.canTakeTasks, by.hermes.access], [true, expectedAccess]);
     assert.deepEqual([by.openclaw.canTakeTasks, by.openclaw.access], [false, []]);
     assert.match(text, /^Agents on this computer\./);

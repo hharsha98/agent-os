@@ -19,7 +19,7 @@ export type TaskState =
   | "timed_out"
   | "interrupted";
 
-export type TaskAccess = "talk" | "web" | "computer";
+export type TaskAccess = "talk" | "web" | "computer" | "full";
 
 // Why Yes is not possible right now (waiting tasks only).
 export interface TaskBlock {

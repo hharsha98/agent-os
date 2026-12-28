@@ -505,7 +505,8 @@ var NO_INPUT = { type: "object", properties: {}, additionalProperties: false };
 var TASK_ACCESS_HELP = {
   talk: "talk: the helper only thinks and answers. It reads nothing outside the task text and uses no tools.",
   web: "web: the helper may search the web and read web pages. It cannot touch files or apps.",
-  computer: "computer: the helper may look at and control the apps named in apps on this Mac, with the screen, mouse and keyboard."
+  computer: "computer: the helper may look at and control the apps named in apps on this Mac, with the screen, mouse and keyboard.",
+  full: "full: the helper may use the web, the person's files, commands and the whole screen of this Mac together. Choose it when the task needs files or commands, or more than one of these."
 };
 var TASK_OUTPUT_SCHEMA = {
   type: "object",
@@ -616,14 +617,14 @@ var TOOLS = [
         },
         access: {
           type: "string",
-          enum: ["talk", "web", "computer"],
-          description: `What the helper may use. Choose the least that is enough. ${TASK_ACCESS_HELP.talk} ${TASK_ACCESS_HELP.web} ${TASK_ACCESS_HELP.computer}`
+          enum: ["talk", "web", "computer", "full"],
+          description: `What the helper may use. Choose the least that is enough. ${TASK_ACCESS_HELP.talk} ${TASK_ACCESS_HELP.web} ${TASK_ACCESS_HELP.computer} ${TASK_ACCESS_HELP.full}`
         },
         apps: {
           type: "array",
           items: { type: "string" },
           maxItems: 3,
-          description: "Only for computer: the names of the apps the helper needs, 1 to 3, for example Notes. Agent OS opens them after the person's Yes."
+          description: "For computer: the names of the apps the helper needs, 1 to 3, for example Notes. Optional for full (0 to 3). Agent OS opens them after the person's Yes."
         },
         reason: { type: "string", maxLength: 500, description: "Optional: why the person needs this, in one or two sentences. It is shown on the question." }
       },

@@ -11,7 +11,13 @@
 // This module imports nothing, so routes and the task manager can both use it without a loop. The task manager is the
 // only one that sets it, and it clears it on every way a computer task can end.
 let workingTaskId = null;
+let workingAccess = null;
 let endIsUnconfirmed = false;
+
+// The kinds of task that use the screen (and so take the lock): app control, and full access.
+export function usesScreen(access) {
+  return access === "computer" || access === "full";
+}
 
 export const COMPUTER_TASK_LOCK_MESSAGE =
   "A helper is controlling this Mac right now. You can change this when it is done, or stop it first.";
@@ -19,8 +25,9 @@ export const COMPUTER_TASK_LOCK_MESSAGE =
 export const UNCONFIRMED_LOCK_MESSAGE =
   "Hermes has not confirmed that it stopped, so it may still be controlling this Mac. Open the warning in the Agent OS window first: press Stop again, or say there that it has stopped.";
 
-export function setComputerTaskWorking(id, { unconfirmed = false } = {}) {
+export function setComputerTaskWorking(id, { unconfirmed = false, access = "computer" } = {}) {
   workingTaskId = typeof id === "string" && id ? id : null;
+  workingAccess = workingTaskId ? access : null;
   endIsUnconfirmed = workingTaskId !== null && unconfirmed === true;
 }
 
@@ -28,9 +35,17 @@ export function isComputerTaskWorking() {
   return workingTaskId !== null;
 }
 
+export const FULL_TASK_LOCK_MESSAGE = "A helper has full access to this Mac right now. Only Stop and No work until it is done.";
+
+// A full task holds the lock: working, or over but not confirmed. Then the server refuses every change except the short list below.
+export function isFullTaskHolding() {
+  return workingTaskId !== null && workingAccess === "full";
+}
+
 // The answer a route sends when it refuses because of the lock.
 export function computerTaskLockBody() {
-  return { ok: false, error: "computer_task_working", message: endIsUnconfirmed ? UNCONFIRMED_LOCK_MESSAGE : COMPUTER_TASK_LOCK_MESSAGE };
+  const message = endIsUnconfirmed ? UNCONFIRMED_LOCK_MESSAGE : isFullTaskHolding() ? FULL_TASK_LOCK_MESSAGE : COMPUTER_TASK_LOCK_MESSAGE;
+  return { ok: false, error: "computer_task_working", message };
 }
 
 // For the two safety switches in server/index.js (the gate, machine control): goes before the handler and refuses only

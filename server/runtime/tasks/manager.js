@@ -30,13 +30,14 @@ import { withTaskLine } from "../runs/task-line.js";
 import { printAlertLine } from "../sessions/signals.js";
 import { appRefused, appRefusedMessage, cleanAppName, isBrowserApp, resolveApp as defaultResolveApp, resolvedAppRefused } from "./apps.js";
 import { getHelperSetup, installLines } from "./helper-setup.js";
-import { COMPUTER_TASK_LOCK_MESSAGE, setComputerTaskWorking, UNCONFIRMED_LOCK_MESSAGE } from "./lock.js";
+import { COMPUTER_TASK_LOCK_MESSAGE, setComputerTaskWorking, UNCONFIRMED_LOCK_MESSAGE, usesScreen } from "./lock.js";
 import { createTaskStore, holdsLock, isOpenState, TASK_ID_PATTERN } from "./store.js";
 
 export const TASK_AGENTS = ["hermes", "openclaw"];
 // Agents that cannot be held to the apps named on the card, so a task is refused for every access. For now: OpenClaw.
 export const AGENTS_THAT_CANNOT_LIMIT = ["openclaw"];
-export const TASK_ACCESS = ["talk", "web", "computer"];
+export const TASK_ACCESS = ["talk", "web", "computer", "full"];
+export { usesScreen };
 export const MAX_TASK_CHARS = 8000;
 export const MAX_REASON_CHARS = 500;
 export const MAX_WAITING = 5;
@@ -109,6 +110,9 @@ export const NOTES = {
   installStopped:
     "Hermes was being installed when this was stopped, and the task was not started. Whatever the installer already put on the computer may still be there: open Setup to see what is there.",
   longInstall: "The install took longer than 10 minutes. This task controls an app, so Agent OS asks again before it starts.",
+  longInstallFull: "The install took longer than 10 minutes. This task has full access to this Mac, so Agent OS asks again before it starts.",
+  detached: "A program that detached itself may still be running.",
+  programUnchecked: "Agent OS could not check whether a program it started is still running.",
   noModel: "Hermes is installed but has no AI model yet. Choose one in Setup, then answer Yes.",
   cut: `\n\n[Agent OS cut this answer at ${MAX_ANSWER_CHARS} characters.]`
 };
@@ -119,6 +123,11 @@ const YES_BLOCKED_BY_COMPUTER_TASK =
 
 // ---- small pure helpers (exported for the tests) ------------------------------------------------
 
+function macOnlyMessage(access, withAdvice) {
+  if (access === "full") return "Full access works only on a Mac for now. Use talk or web instead.";
+  return `Controlling an app works only on a Mac for now.${withAdvice ? " Use talk or web instead." : ""}`;
+}
+
 function agentName(agent) {
   return AGENT_NAMES[agent] || agent;
 }
@@ -127,13 +136,30 @@ function agentName(agent) {
 // Level 2 (Machine control) stays off, so voice control and everything else that needs it stays closed. The sentence is on
 // the card and in the chat's question and is part of the fingerprint, so nobody can say Yes without it.
 export const ONE_TASK_CONTROL = "This allows app control for this one task only, until it ends (10 minutes at most). Stop ends it at once.";
-const allowsOneTaskControl = (record) => record.access === "computer" && (record.warnings || []).includes(ONE_TASK_CONTROL);
+// A full task: the same idea, for the whole Mac, with 30 minutes at most.
+export const ONE_TASK_FULL_TEXT = (name) =>
+  `This lets ${name} use this whole Mac for this one task, until it ends (30 minutes at most): the web, your files, commands, and the screen, mouse and keyboard.`;
+const allowsOneTaskControl = (record) =>
+  (record.access === "computer" && (record.warnings || []).includes(ONE_TASK_CONTROL)) ||
+  (record.access === "full" && (record.warnings || []).includes(ONE_TASK_FULL_TEXT(agentName(record.agent))));
 
 // The sentences the card shows about where the task's content goes. Written here and only here, and part of the
 // fingerprint, so the window cannot show a softer text than the one the Yes was given for.
 export function warningsFor({ agent, access, apps = [] }) {
   const name = agentName(agent);
   if (access === "web") return [`The task goes to the AI model ${name} uses and to its web search service.`];
+  if (access === "full") {
+    const lines = [
+      ONE_TASK_FULL_TEXT(name),
+      "It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. If Hermes itself asks before a dangerous step, Agent OS says No.",
+      `What it reads, in files and on the screen, goes to the AI model ${name} uses.`
+    ];
+    for (const app of apps) {
+      const appName = typeof app === "string" ? app : app.name;
+      if (isBrowserApp(appName)) lines.push(`${appName} is a browser: the helper can see and use every website you are signed in to there.`);
+    }
+    return lines;
+  }
   if (access === "computer") {
     const lines = [
       ONE_TASK_CONTROL,
@@ -188,10 +214,13 @@ const WEB_TOOL = /web|browse|search|fetch|crawl|scrape|http|url/i;
 const COMPUTER_TOOL = /computer/i;
 
 // The one honest sentence or two about how a task ended. From the event log, never from the helper's own word.
-export function resultNote({ state, access, toolsUsed = [], unconfirmed = false, stoppedByPerson = false }) {
+export function resultNote({ state, access, toolsUsed = [], unconfirmed = false, stoppedByPerson = false, leftover = null, leftoverUnchecked = false }) {
   const parts = [];
   if (state === "done") {
     parts.push(NOTES.notChecked);
+    // A full task: a command it started that still runs is said, never stopped (the task may have asked for it).
+    if (access === "full" && typeof leftover === "string") parts.push(`A program it started is still running: ${leftover}.`);
+    else if (access === "full" && leftoverUnchecked) parts.push(NOTES.programUnchecked);
     if (access === "web" && !toolsUsed.some((tool) => WEB_TOOL.test(tool.name))) parts.push(NOTES.noWeb);
     if (access === "computer" && !toolsUsed.some((tool) => COMPUTER_TOOL.test(tool.name))) parts.push(NOTES.noScreen);
   } else if (state === "failed") {
@@ -206,6 +235,8 @@ export function resultNote({ state, access, toolsUsed = [], unconfirmed = false,
     parts.push("Agent OS was closed while the helper worked. The work may be unfinished, so check it yourself before relying on it.");
   }
   if (unconfirmed && ["done", "failed", "stopped", "timed_out", "interrupted"].includes(state)) parts.push(NOTES.unconfirmed);
+  // Hermes's list does not show a program that detached itself (nohup, setsid), so the end is never claimed to be clean.
+  if (access === "full" && (["stopped", "timed_out", "interrupted", "failed"].includes(state) || (state === "done" && unconfirmed))) parts.push(NOTES.detached);
   return parts.join(" ");
 }
 
@@ -307,13 +338,16 @@ export function createTaskManager(deps = {}) {
 
   // The flag lock.js keeps: set while a computer task is working, and after that until its end is certain.
   function syncLock() {
-    let working = null;
-    let unconfirmed = null;
+    const working = [];
+    const unconfirmed = [];
     for (const record of records.values()) {
-      if (record.access === "computer" && record.state === "working") working = record.id;
-      else if (holdsLock(record)) unconfirmed = record.id;
+      if (usesScreen(record.access) && record.state === "working") working.push(record);
+      else if (holdsLock(record)) unconfirmed.push(record);
     }
-    lock(working || unconfirmed, { unconfirmed: !working && unconfirmed !== null });
+    // A full task that holds the lock decides what the lock refuses (lock.js), so it comes first.
+    const isFull = (record) => record.access === "full";
+    const holder = working.find(isFull) || unconfirmed.find(isFull) || working[0] || unconfirmed[0] || null;
+    lock(holder?.id ?? null, { unconfirmed: holder !== null && !working.includes(holder), access: holder?.access });
   }
 
   // The one place a record changes. Mutates now, then saves and tells whoever waits.
@@ -378,8 +412,8 @@ export function createTaskManager(deps = {}) {
     if ((!gate || gate.level < 1) && record.firstTime !== true) {
       return { blocked: { code: "execution_gate_off", message: "Agent OS is at Look only. In Agent OS, open Safety and choose level 1 (Run agents) first." } };
     }
-    if (record.access === "computer") {
-      if (platform !== "darwin") return { blocked: { code: "mac_only", message: "Controlling an app works only on a Mac for now." } };
+    if (usesScreen(record.access)) {
+      if (platform !== "darwin") return { blocked: { code: "mac_only", message: macOnlyMessage(record.access, false) } };
       // A question without the sentence about app control was not a Yes to it: that one still needs level 2.
       if (!allowsOneTaskControl(record) && !(await machineControlActive())) {
         return {
@@ -391,7 +425,7 @@ export function createTaskManager(deps = {}) {
       }
     }
     const others = [...records.values()].filter((other) => other.id !== record.id && other.state === "working");
-    if (others.some((other) => other.access === "computer")) {
+    if (others.some((other) => usesScreen(other.access))) {
       return { blocked: { code: "computer_task_working", message: YES_BLOCKED_BY_COMPUTER_TASK } };
     }
     if ([...records.values()].some(holdsLock)) {
@@ -548,10 +582,10 @@ export function createTaskManager(deps = {}) {
       return refuse("agent_not_installed", await notInstalledMessage(agent, `${name} can be installed on Agent OS's Setup page, but it can't be limited to one task yet, so Agent OS won't hand tasks to it.`));
     }
     if (typeof access !== "string" || !TASK_ACCESS.includes(access)) {
-      return refuse("invalid_access", "The access must be talk, web or computer.");
+      return refuse("invalid_access", "The access must be talk, web, computer or full.");
     }
-    if (access === "computer" && platform !== "darwin") {
-      return refuse("mac_only", "Controlling an app works only on a Mac for now. Use talk or web instead.");
+    if (usesScreen(access) && platform !== "darwin") {
+      return refuse("mac_only", macOnlyMessage(access, true));
     }
     // A Hermes that is not there yet cannot say what it can limit; that is checked after the install, before the task starts.
     if (!missing) {
@@ -572,8 +606,11 @@ export function createTaskManager(deps = {}) {
     if (access === "computer" && (given.length < 1 || given.length > 3)) {
       return refuse("invalid_apps", "A computer task needs 1 to 3 app names, for example Notes or Safari.");
     }
-    if (access !== "computer" && given.length > 0) {
-      return refuse("invalid_apps", "Only a computer task can name apps. Leave the apps out for talk and web.");
+    if (given.length > 3) {
+      return refuse("invalid_apps", "A task can name at most 3 apps.");
+    }
+    if (!usesScreen(access) && given.length > 0) {
+      return refuse("invalid_apps", "Only a computer or full task can name apps. Leave the apps out for talk and web.");
     }
     for (const given_name of given) {
       const clean = cleanAppName(given_name);
@@ -888,8 +925,8 @@ export function createTaskManager(deps = {}) {
     }
     // A task that controls an app does not start by itself after a long install: the person may be using the Mac by now.
     const waited = now() - Date.parse(record.installStartedAt || "");
-    if (record.access === "computer" && Number.isFinite(waited) && waited > expiryMs) {
-      await backToQuestion(record, { dropInstall: true, note: LONG_INSTALL_NOTE });
+    if (usesScreen(record.access) && Number.isFinite(waited) && waited > expiryMs) {
+      await backToQuestion(record, { dropInstall: true, note: record.access === "full" ? NOTES.longInstallFull : LONG_INSTALL_NOTE });
       return;
     }
     await launch(record, again.detected);
@@ -920,7 +957,7 @@ export function createTaskManager(deps = {}) {
         recent.push(line);
         record.activity = recent.slice(-ACTIVITY_LINES);
       }) || (() => {});
-    if (record.access === "computer") {
+    if (usesScreen(record.access)) {
       const byThisYes = allowsOneTaskControl(record);
       const offsAtStart = switchedOffCount();
       live.controlTimer = setInterval(async () => {
@@ -996,7 +1033,7 @@ export function createTaskManager(deps = {}) {
     try {
       const detected = await adapter.detect();
       if (!detected?.installed) return false;
-      return (await adapter.interruptTask({ detected, sessionId }))?.ended === true;
+      return (await adapter.interruptTask({ detected, sessionId, access: record.access }))?.ended === true;
     } catch {
       return false;
     }
@@ -1005,6 +1042,10 @@ export function createTaskManager(deps = {}) {
   // What the run's stored events say happened. The helper's own word counts for nothing here.
   function outcomeOf(record, live, meta, events, unconfirmed) {
     const toolsUsed = toolsUsedFrom(events);
+    // A full task: what the runner found still running when it ended (events with data.leftover / data.leftoverUnchecked).
+    const left = events.find((event) => event?.type === "system" && typeof event.data?.leftover === "string");
+    const leftover = left ? oneLine(left.data.leftover, 60) : null;
+    const leftoverUnchecked = events.some((event) => event?.type === "system" && event.data?.leftoverUnchecked === true);
     const base = { endedAt: iso(), activity: lastActivity(events), toolsUsed, answer: null };
     const status = meta?.status;
     const result = [...events].reverse().find((event) => event?.type === "result");
@@ -1015,7 +1056,7 @@ export function createTaskManager(deps = {}) {
       if (!result || !text || (outcome !== undefined && outcome !== "completed")) {
         return finish("failed", resultNote({ state: "failed", access: record.access, toolsUsed, unconfirmed }));
       }
-      return { ...finish("done", resultNote({ state: "done", access: record.access, toolsUsed, unconfirmed })), answer: cutAnswer(text) };
+      return { ...finish("done", resultNote({ state: "done", access: record.access, toolsUsed, unconfirmed, leftover, leftoverUnchecked })), answer: cutAnswer(text) };
     }
     if (live.controlLost) return finish("stopped", unconfirmed ? `${NOTES.controlLostOnly} ${NOTES.unconfirmed}` : NOTES.controlLost);
     const state = ["stopped", "timed_out", "interrupted"].includes(status) ? status : "failed";
@@ -1071,8 +1112,43 @@ export function createTaskManager(deps = {}) {
   async function acceptEnd(id) {
     const record = await getRecord(id);
     if (!record) return null;
+    if (holdsLock(record) && record.access === "full") {
+      // A full helper can do much more than click, so the person's word is not enough: Hermes is asked again first.
+      const verdict = await askAboutFullEnd(record);
+      if (verdict.refused) return { refused: verdict.refused };
+      await update(record, { endAccepted: true, ...(verdict.confirmed ? { unconfirmed: false, note: NOTES.laterConfirmed } : {}) });
+      return toView(record);
+    }
     if (holdsLock(record)) await update(record, { endAccepted: true });
     return toView(record);
+  }
+
+  // Same path as the late interrupt: the session is over AND no command of it is listed as running. -> { confirmed } (released),
+  // { released } when no gateway answers at all (checked without starting one), or { refused: { code, message } }.
+  async function askFullEnd(record) {
+    const adapter = adapters[record.agent];
+    const meta = record.runId ? await runs().getRun(record.runId).catch(() => null) : null;
+    const events = record.runId ? (await Promise.resolve(runs().readEvents(record.runId, 0)).catch(() => null)) || [] : [];
+    const sessionId = sessionIdOf(meta, events);
+    if (!sessionId) return { ended: true }; // Hermes never got the task
+    if (typeof adapter?.interruptTask !== "function") return { ended: false, error: "no answer" };
+    try {
+      const detected = await adapter.detect();
+      if (!detected?.installed) return { ended: false, noGateway: true };
+      return (await adapter.interruptTask({ detected, sessionId, access: "full" })) || { ended: false, error: "no answer" };
+    } catch {
+      return { ended: false, error: "no answer" };
+    }
+  }
+
+  async function askAboutFullEnd(record) {
+    const answer = await askFullEnd(record);
+    if (answer.ended === true) return { confirmed: true };
+    if (answer.noGateway === true) return { confirmed: false };
+    if (answer.error || answer.ended === undefined) {
+      return { refused: { code: "hermes_no_answer", message: "Hermes did not answer, so Agent OS can't tell. Quit Hermes, then press this again." } };
+    }
+    return { refused: { code: "hermes_still_working", message: "Hermes says it is still working on this. Press Stop again." } };
   }
 
   // Resolves with the task's view when its state changes, or after `seconds`, or when `signal` aborts.

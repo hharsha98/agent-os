@@ -114,6 +114,9 @@ export interface AccessText {
 export function accessText(task: Pick<TaskView, "agent" | "access" | "apps">): AccessText {
   if (task.access === "talk") return { access: "talk", text: "Nothing. It can only think and answer.", extra: [] };
   if (task.access === "web") return { access: "web", text: "Only the web: search and read pages. No files, no apps.", extra: [] };
+  if (task.access === "full") {
+    return { access: "full", text: "This whole Mac: the web, your files, commands, screen, mouse and keyboard.", extra: [WHILE_WORKING_NOTE] };
+  }
   if (task.agent === "openclaw") {
     return { access: "computer", text: "Everything OpenClaw is set up to use on this Mac.", extra: [WHILE_WORKING_NOTE] };
   }
@@ -226,8 +229,8 @@ export function yesState(task: TaskView, shownAt: number, now: number, busy: boo
   if (task.blockedBy) {
     return { disabled: true, why: "blocked", message: task.blockedBy.message, openSafety: wantsOpenSafety(task) };
   }
-  // A web or computer task must come with the sentences that say where its data goes; without them Yes is not offered.
-  if ((task.access === "computer" || task.access === "web") && taskWarnings(task).length === 0) {
+  // A web, computer or full task must come with the sentences that say where its data goes; without them Yes is not offered.
+  if ((task.access === "computer" || task.access === "full" || task.access === "web") && taskWarnings(task).length === 0) {
     return { disabled: true, why: "blocked", message: NO_WARNINGS_MESSAGE, openSafety: false };
   }
   if (task.install && installLinesOf(task).length === 0) {

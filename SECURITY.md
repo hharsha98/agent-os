@@ -60,6 +60,20 @@ What keeps the connection narrow:
 - **If Agent OS crashes,** its small helper program tells Hermes to stop. If both are ended at the same moment, for example by force quitting both, nobody can stop Hermes until Agent OS is opened again: Hermes may go on with the task until then. When Agent OS starts again, it tells Hermes to stop that task and says whether Hermes confirmed it.
 - **OpenClaw is refused**, because Agent OS cannot limit it to one app or to reading.
 
+### Full access (`full`)
+
+A `full` task lets Hermes use the web, files, commands and the whole screen of this Mac together, for one task (30 minutes at most), after one Yes on a card with its own three sentences. Mac only.
+
+What the code enforces: the tool list is checked before the task text is sent (no browser, memory, messaging or MCP groups); the screen refuses the apps Agent OS never allows; Hermes's own "this is dangerous, may I?" questions are always answered No; a brake stops a task whose tool names a place with keys or passwords; Stop ends Hermes's background commands too and says "stopped" only on Hermes's word; and while a full task works, or is not confirmed as stopped, every change over Agent OS's own address is refused except Stop, No, switching things off and the page's own sign-in (`server/runtime/tasks/full-lock-guard.js`: a short table, everything else refused, also routes added later). "It has stopped" first asks Hermes again.
+
+Open risks, plainly:
+
+1. **A helper with full access runs as your own account.** It could edit files on disk: Agent OS's data and settings, the plug-in's folder, Claude Code's settings. Agent OS refuses changes through its own server meanwhile, but cannot stop edits on disk.
+2. **A program that detaches itself** (`nohup`, `setsid`) can outlive the task and act after the lock is gone. Hermes's list does not show it.
+3. **The screen.** It could click in a chat window of another app. The app refusals cover Agent OS and Claude's own apps, but a browser window that shows the Agent OS page is covered only by the server's refusal above.
+4. **A web page or file could talk it into sending a file out.** The rule against it is an instruction to the model, not a lock.
+5. **The secret-places check is a brake, not a lock.** It reads the tool when it starts; a script can build a path in pieces.
+
 Limits you should know:
 
 - **Looking is checked after the fact.** Hermes asks before it clicks or types, but not before it takes a picture of a window. If it takes a picture of an app that was not named, Agent OS stops the task, but that picture has already gone to the AI model.

@@ -3,6 +3,7 @@
 // The file name is the task id, so the id is checked against a strict pattern BEFORE any path is built.
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { usesScreen } from "./lock.js";
 import { ensurePrivateDir, readJson, runtimePaths, writeJson } from "../store.js";
 
 export const TASK_ID_PATTERN = /^task_[a-z0-9_]{10,60}$/;
@@ -16,7 +17,7 @@ export function isOpenState(state) {
 // An app task that is over here, but Hermes never confirmed that it stopped, and the person has not said so either: it might
 // still be clicking, so it keeps the lock (lock.js).
 export function holdsLock(task) {
-  return task.access === "computer" && !isOpenState(task.state) && task.unconfirmed === true && task.endAccepted !== true;
+  return usesScreen(task.access) && !isOpenState(task.state) && task.unconfirmed === true && task.endAccepted !== true;
 }
 
 export function createTaskStore({ dir } = {}) {

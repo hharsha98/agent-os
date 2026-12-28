@@ -42,6 +42,7 @@ import {
   pageKeyFromSubprotocols,
   parseHostHeader
 } from "../local-session.js";
+import { isFullTaskHolding } from "../tasks/lock.js";
 import { isSessionId } from "./errors.js";
 
 // ws closes a socket that sends a bigger message (close code 1009).
@@ -240,6 +241,8 @@ function serveAttachment(ws, sessionId, manager) {
   ws.on("message", (data, isBinary) => {
     const frame = parseClientFrame(data, isBinary);
     if (!frame) return;
+    // A helper with full access could type into a terminal session through here: while one holds the lock, nothing is typed.
+    if (isFullTaskHolding() && frame.t === "in") return;
     ready.then((ok) => {
       if (ok && !closed) dispatch(manager, sessionId, attachmentId, frame);
     });

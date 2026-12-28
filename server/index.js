@@ -1,3 +1,4 @@
+import { fullTaskLockGuard } from "./runtime/tasks/full-lock-guard.js";
 import express from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -273,6 +274,9 @@ const bindHost = bindAddress();
 app.use(hostAllowlistMiddleware());
 app.use(originCheckMiddleware());
 app.use(securityHeadersMiddleware());
+// While a helper has FULL access to this Mac, every change over HTTP is refused except Stop, No and switching things off
+// (tasks/full-lock-guard.js). Before every route on purpose: /hooks, /mcp, /chat and everything under /api.
+app.use(fullTaskLockGuard());
 // Claude Code's hook endpoints (spec SP4, Task X2a). Claude calls them, not a
 // browser, so they sit outside the cookie-gated /api/ prefix and check a
 // bearer token per session instead; they come before the 2 MB JSON parser

@@ -92,6 +92,11 @@ export function createTasksRouter({ manager, isWindow, chatStatus = () => getCha
         res.status(404).json({ error: "not_found" });
         return;
       }
+      // A full task: Hermes still works, or did not answer. The lock stays.
+      if (task.refused) {
+        res.status(409).json({ error: task.refused.code, message: task.refused.message });
+        return;
+      }
       res.json({ task });
     } catch (error) {
       next(error);

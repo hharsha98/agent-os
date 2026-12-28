@@ -2,13 +2,15 @@
 // (see detect.js) rather than hard-coded, because Hermes ships new flags
 // every few days.
 import { promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { cliCwd } from "../cli-cwd.js";
 import { getConfiguredValue, getStoredConnectionConfig } from "../connections.js";
 import { envWithoutServerSecrets, runCommand } from "../safety.js";
-import { expandHome } from "../store.js";
+import { expandHome, runtimePaths } from "../store.js";
 import { interruptHermesSession } from "./hermes-gateway.js";
+import { TOOL_GROUPS } from "./hermes-task-tools.js";
 import {
   cachedFeatures,
   hermesFallbackPaths,
@@ -483,9 +485,10 @@ async function safetyAction(actionId, detected) {
 
 // ---- a task handed over by a connected app (server/runtime/tasks/manager.js) ------------------------------------
 
-const TASK_TIMEOUT_MS = 10 * 60 * 1000;
-const TASK_BUDGET_SECONDS = 600;
-const TASK_TOOLSETS = { talk: "todo", web: "web", computer: "computer_use" };
+// How long the WORK may take. A full task may do more things together, so it gets 30 minutes; the others 10.
+const TASK_LIMIT_MINUTES = { talk: 10, web: 10, computer: 10, full: 30 };
+// The Hermes tool groups per kind of task; the names are written once, in the task runner.
+const TASK_TOOLSETS = TOOL_GROUPS;
 const TASK_RUNNER = path.join(path.dirname(fileURLToPath(import.meta.url)), "hermes-task-runner.mjs");
 
 // Can this Hermes limit its tools for one task, and be reached the documented way? If not, Agent OS does not hand it
@@ -517,7 +520,23 @@ export function taskPrompt({ task, access, apps = [] } = {}) {
   ];
   if (access === "talk") lines.push("You have no tools.");
   else if (access === "web") lines.push("You can only search and read public web pages. Give the address of every page you used.");
-  else if (access === "computer") {
+  else if (access === "full") {
+    const first = names[0] || "the app you need";
+    lines.push(
+      "You may use the web, files, commands and the screen of this Mac. Pick the quickest that works: a file or a command before the screen, the screen only when nothing else does.",
+      "In your answer, say which files you changed and which web pages you used.",
+      "Delete or overwrite something only if the task asks for exactly that.",
+      "Never open or print keychains, password stores, .env files, SSH keys, tokens or browser logins.",
+      "Never upload, paste or send the content of the person's files to a website or address unless the task names it.",
+      "Never touch Agent OS itself, its data folder, its window or its page, and never answer a question that Agent OS asks.",
+      "Do not leave a program running in the background unless the task asks for it.",
+      names.length ? `These apps were opened for you: ${names.join(", ")}.` : "",
+      // As exact arguments: Hermes's tool leads with "program", and it once wrote capture('Calculator') as program code and gave up.
+      `When you use the screen, your first call must be computer_use with exactly these arguments: ${JSON.stringify({ action: "capture", app: first })}. "capture" is an action of its own, never code inside action "program". If a call answers that it needs a captured window, make this capture call. If you lose the window, capture the app you need again.`,
+      "If capture finds no window with that name, call list_apps: macOS may show the app under a translated name.",
+      "Read results from the window; do not work them out yourself."
+    );
+  } else if (access === "computer") {
     const first = names[0] || "the app";
     lines.push(
       `These apps were opened for you: ${names.join(", ") || "none"}. Work only in them.`,
@@ -531,7 +550,7 @@ export function taskPrompt({ task, access, apps = [] } = {}) {
   lines.push(
     'End your answer with a line "Checked:" (what you saw yourself and where) and a line "Not checked:" (what you did not check). If something did not work, say so plainly.'
   );
-  return lines.join("\n");
+  return lines.filter((line) => line !== "").join("\n");
 }
 
 // The lines the task runner prints -> run events (contract: docs/superpowers/specs, tasks).
@@ -574,6 +593,11 @@ function parseTaskLine(line) {
     }
     case "error":
       return [{ type: "error", text: String(evt.message ?? "The task failed."), ...(typeof evt.code === "string" && /^[a-z_]{1,40}$/.test(evt.code) ? { code: evt.code } : {}) }];
+    case "programs":
+      // A command a full task started is still running when it ended (or Agent OS could not check). The manager's note reads `data`.
+      return evt.checked === true
+        ? [{ type: "system", text: `A program it started is still running: ${String(evt.command ?? "")}`, data: { leftover: String(evt.command ?? "") } }]
+        : [{ type: "system", text: "Agent OS could not check whether a program it started is still running.", data: { leftoverUnchecked: true } }];
     case "stopped":
       return [
         {
@@ -591,13 +615,16 @@ function parseTaskLine(line) {
 async function buildTaskRun({ taskId, task, access, apps = [], detected, runDir }) {
   const home = await resolveHermesHome();
   const title = `Agent OS task ${taskId}`;
+  const minutes = TASK_LIMIT_MINUTES[access] || 10;
   const job = {
     hermesPath: detected.path,
-    toolset: TASK_TOOLSETS[access],
+    toolsets: TASK_TOOLSETS[access],
     prompt: taskPrompt({ task, access, apps }),
     title,
-    cwd: runDir,
-    budgetSeconds: TASK_BUDGET_SECONDS,
+    // A full task works in the person's home folder, as the person's own account; the others in their own empty folder.
+    cwd: access === "full" ? os.homedir() : runDir,
+    agentOsHome: runtimePaths().root,
+    budgetSeconds: minutes * 60,
     access,
     apps: apps.map((app) => ({ name: app.name, path: app.path }))
   };
@@ -607,23 +634,24 @@ async function buildTaskRun({ taskId, task, access, apps = [], detected, runDir 
     title,
     command: process.execPath,
     args: [TASK_RUNNER],
-    cwd: runDir,
+    cwd: access === "full" ? os.homedir() : runDir,
     env: home ? { HERMES_HOME: home } : {},
     stdin: `${JSON.stringify(job)}\n`,
     keepStdinOpen: true,
     // The runner may need a second connection to stop the work (up to about 15 s). Killed earlier, Hermes would go on.
     gracefulStopMs: 20000,
-    timeoutMs: TASK_TIMEOUT_MS,
+    timeoutMs: minutes * 60 * 1000,
     redact: [home].filter(Boolean),
     parseLine: (line, stream) => (stream === "stdout" ? parseTaskLine(line) : null)
   };
 }
 
 // Ends the work of one handed task in Hermes itself, for when its helper program is gone. `ended` is true only when Hermes says so.
-async function interruptTask({ detected, sessionId }) {
+async function interruptTask({ detected, sessionId, access }) {
   const home = await resolveHermesHome();
   const env = home ? { ...envWithoutServerSecrets(), HERMES_HOME: home } : envWithoutServerSecrets();
-  return interruptHermesSession({ hermesPath: detected.path, env, sessionId, timeoutMs: 6000 });
+  // A full task also needs the commands it started to be gone before Hermes can be said to have stopped.
+  return interruptHermesSession({ hermesPath: detected.path, env, sessionId, timeoutMs: 6000, processes: access === "full" });
 }
 
 export default {

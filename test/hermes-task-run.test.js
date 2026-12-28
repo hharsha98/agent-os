@@ -13,15 +13,18 @@ import {
   ownSettingsFor,
   readHermesConfig,
   createAppChecker,
+  createOpenChecker,
   decideApproval,
   readSteps,
   readTarget,
   windowsStayed,
   readTargets,
   readWindows,
-  startTask
+  secretPlace,
+  startTask,
+  TOOL_GROUPS
 } from "../server/runtime/agents/hermes-task-runner.mjs";
-import { FAKE_SECRET, makeFakeHermes, newTempDir, readLog, removeDir, sleep, startFakeGateway, waitFor } from "./helpers/fake-gateway.js";
+import { FAKE_SECRET, FULL_TOOLS, makeFakeHermes, newTempDir, readLog, removeDir, sleep, startFakeGateway, waitFor } from "./helpers/fake-gateway.js";
 
 const RUNNER = path.resolve("server/runtime/agents/hermes-task-runner.mjs");
 const CALC = { name: "Calculator", path: "/System/Applications/Calculator.app" };
@@ -225,7 +228,7 @@ test("checkSwitchedOn: only the allowed names, a readable list, no extra program
 
 // ---- the runner against a fake gateway ---------------------------------------------------------------------------
 
-async function launch({ script = {}, access = "web", apps = [], toolset, deps = {}, gatewayOverride } = {}) {
+async function launch({ script = {}, access = "web", apps = [], toolsets, deps = {}, gatewayOverride } = {}) {
   const dir = await newTempDir();
   const hermesPath = await makeFakeHermes(path.join(dir, "bin"));
   const gateway = gatewayOverride || (await startFakeGateway(script));
@@ -238,7 +241,7 @@ async function launch({ script = {}, access = "web", apps = [], toolset, deps = 
   });
   const job = {
     hermesPath,
-    toolset: toolset || { talk: "todo", web: "web", computer: "computer_use" }[access],
+    toolsets: toolsets || TOOL_GROUPS[access],
     prompt: "THE-TASK-TEXT",
     title: "Agent OS task t1",
     cwd: dir,
@@ -977,7 +980,7 @@ test("the program: when its input closes (Agent OS quit or crashed) the work is 
   const hermesPath = await makeFakeHermes(path.join(dir, "bin"));
   const gateway = await startFakeGateway({});
   const env = { ...process.env, FAKE_GATEWAY_URL: gateway.url };
-  const job = { hermesPath, toolset: "web", prompt: "P", title: "t", cwd: dir, budgetSeconds: 600, access: "web", apps: [] };
+  const job = { hermesPath, toolsets: ["web"], prompt: "P", title: "t", cwd: dir, budgetSeconds: 600, access: "web", apps: [] };
   try {
     const child = spawn(process.execPath, [RUNNER], { env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
@@ -1004,7 +1007,7 @@ test("the program: SIGTERM does the same, and a stop before the job arrives star
   const hermesPath = await makeFakeHermes(path.join(dir, "bin"));
   const gateway = await startFakeGateway({});
   const env = { ...process.env, FAKE_GATEWAY_URL: gateway.url };
-  const job = { hermesPath, toolset: "web", prompt: "P", title: "t", cwd: dir, budgetSeconds: 600, access: "web", apps: [] };
+  const job = { hermesPath, toolsets: ["web"], prompt: "P", title: "t", cwd: dir, budgetSeconds: 600, access: "web", apps: [] };
   try {
     const child = spawn(process.execPath, [RUNNER], { env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
@@ -1092,15 +1095,15 @@ test("buildTaskRun: the plan runs the runner with the job on stdin, never in arg
     assert.equal(plan.title, "Agent OS task task_abc");
     assert.ok(plan.stdin.endsWith("\n"));
     const job = JSON.parse(plan.stdin);
-    assert.equal(job.toolset, "computer_use");
+    assert.deepEqual(job.toolsets, ["computer_use"]);
     assert.equal(job.budgetSeconds, 600);
     assert.equal(job.hermesPath, "/fake/hermes");
     assert.equal(job.cwd, plan.cwd);
     assert.deepEqual(job.apps, [CALC]);
     assert.ok(job.prompt.includes("SECRET TASK WORDS"));
-    for (const [access, toolset] of [["talk", "todo"], ["web", "web"]]) {
+    for (const [access, toolset] of [["talk", ["todo"]], ["web", ["web"]]]) {
       const other = await hermes.buildTaskRun({ taskId: "t", task: "x", access, apps: [], detected: { path: "/h" }, runDir: dir });
-      assert.equal(JSON.parse(other.stdin).toolset, toolset);
+      assert.deepEqual(JSON.parse(other.stdin).toolsets, toolset);
     }
     for (const forbidden of ["--yolo", "-z", "always"]) assert.ok(!plan.args.includes(forbidden));
   } finally {
@@ -1464,4 +1467,292 @@ test("always allow: with the fake hermes program, the default reader finds nothi
   } finally {
     await r.cleanup();
   }
+});
+
+// ---- full access: the web, files, commands and the screen together ----------------------------------------------------
+
+const SAFARI_PID = 300;
+const TERM_PID = 400;
+const fullPsComm = async (pid) =>
+  pid === SAFARI_PID ? "/Applications/Safari.app/Contents/MacOS/Safari" : pid === TERM_PID ? "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal" : psComm(pid);
+const FULL = { access: "full", apps: [], deps: { psComm: fullPsComm, home: "/Users/someone", windowPlaces: async () => [{ id: 7, pid: SAFARI_PID, x: 10, y: 20, width: 200, height: 350 }] } };
+const seen = (app, pid) => JSON.stringify({ target: { pid, window_id: 7, app, title: "t" }, windows: [] });
+
+test("full: the session gets every tool group, the tools check accepts them, and the answer comes back", async () => {
+  const r = await launch({ ...FULL, script: { onSubmit: ({ emit }) => { toolStart(emit, "c1", "terminal", { command: "ls ~/Desktop" }); toolDone(emit, "c1", "terminal", "ok"); toolStart(emit, "c2", "web_search"); toolDone(emit, "c2", "web_search", "ok"); complete(emit); } } });
+  try {
+    assert.equal(await r.exited, 0);
+    assert.deepEqual(r.gateway.callsOf("session.create")[0].params.toolsets, TOOL_GROUPS.full);
+    assert.deepEqual(r.out.find((o) => o.type === "tools").names, Object.values(FULL_TOOLS).flat().sort());
+    assert.equal(r.out.some((o) => o.type === "programs"), false, "nothing still runs");
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("full: an extra tool group (a browser, an mcp server) or a server named like a group stops it before any text", async () => {
+  for (const [info, text] of [
+    [{ tools: { ...FULL_TOOLS, browser: ["browser_navigate"] }, mcp_servers: [] }, /browser_navigate/],
+    [{ tools: { ...FULL_TOOLS, "mcp-github": ["mcp__github__x"] }, mcp_servers: [] }, /mcp-github/],
+    [{ tools: FULL_TOOLS, mcp_servers: ["terminal"] }, /same name as this tool group/],
+    [{ tools: FULL_TOOLS, mcp_servers: [], yolo: true }, /act without asking/]
+  ]) {
+    const r = await launch({ ...FULL, script: { info: () => info } });
+    try {
+      assert.equal(await r.exited, 1);
+      assert.match(r.errors()[0], text);
+      assert.equal(r.gateway.callsOf("prompt.submit").length, 0);
+    } finally {
+      await r.cleanup();
+    }
+  }
+});
+
+test("full: a tool outside the list stops the task, also one wrapped in tool_call", async () => {
+  for (const start of [(emit) => toolStart(emit, "c1", "browser_navigate"), (emit) => toolStart(emit, "c1", "tool_call", { name: "send_message" })]) {
+    const r = await launch({ ...FULL, script: { onSubmit: ({ emit }) => start(emit) } });
+    try {
+      assert.equal(await r.exited, 1);
+      assert.match(r.errors()[0], /not allowed/);
+    } finally {
+      await r.cleanup();
+    }
+  }
+});
+
+test("full: any app may be looked at, the whole screen too; a refused app stops it, however it is named", async () => {
+  const ok = await launch({
+    ...FULL,
+    script: {
+      onSubmit: ({ emit }) => {
+        toolStart(emit, "c1", "computer_use", { action: "capture", scope: "screen" });
+        toolDone(emit, "c1", "computer_use", JSON.stringify({ windows: [{ pid: TERM_PID, app: "Terminal" }, { pid: SAFARI_PID, app: "Safari" }] }));
+        toolStart(emit, "c2", "computer_use", { action: "capture", app: "Safari" });
+        toolDone(emit, "c2", "computer_use", seen("Safari", SAFARI_PID));
+        complete(emit);
+      }
+    }
+  });
+  try {
+    assert.equal(await ok.exited, 0, "seeing Terminal in a list of windows is not a violation");
+  } finally {
+    await ok.cleanup();
+  }
+  for (const args of [{ action: "capture", app: "Terminal" }, { action: "capture", pid: TERM_PID }, { action: "capture", app: "Claude" }]) {
+    const r = await launch({ ...FULL, script: { onSubmit: ({ emit }) => toolStart(emit, "c1", "computer_use", args) } });
+    try {
+      assert.equal(await r.exited, 1);
+      assert.match(r.errors()[0], /Agent OS never lets a helper use .*Agent OS stopped it/);
+    } finally {
+      await r.cleanup();
+    }
+  }
+  const late = await launch({
+    ...FULL,
+    script: { onSubmit: ({ emit }) => { toolStart(emit, "c1", "computer_use", { action: "list_windows" }); toolDone(emit, "c1", "computer_use", seen("Terminal", TERM_PID)); } }
+  });
+  try {
+    assert.equal(await late.exited, 1, "a result that names a refused app's window");
+    assert.match(late.errors()[0], /never lets a helper use Terminal/);
+  } finally {
+    await late.cleanup();
+  }
+});
+
+test("full: screen questions are answered by app: an allowed one Yes, a refused or unknown one No, a dangerous command No and the task goes on", async () => {
+  const r = await launch({
+    ...FULL,
+    script: {
+      onSubmit: ({ emit }) => {
+        toolStart(emit, "c1", "computer_use", { action: "capture", app: "Safari" });
+        toolDone(emit, "c1", "computer_use", seen("Safari", SAFARI_PID));
+        toolStart(emit, "c2", "computer_use", { action: "click" });
+        emit("approval.request", { prompt_id: "p1", command: "computer_use: click element #9 [FOREGROUND]" });
+        toolDone(emit, "c2", "computer_use", "ok");
+        toolStart(emit, "c3", "computer_use", { action: "focus_app" });
+        emit("approval.request", { prompt_id: "p2", command: "computer_use: focus 'Terminal' (raise)" });
+        toolDone(emit, "c3", "computer_use", "refused", true);
+        toolStart(emit, "c4", "terminal", { command: "rm -rf build" });
+        emit("approval.request", { prompt_id: "p3", command: "rm -rf build" });
+        toolDone(emit, "c4", "terminal", "refused", true);
+        complete(emit);
+      }
+    }
+  });
+  try {
+    assert.equal(await r.exited, 0, "no brake for steps Hermes's own settings allow, and a No never ends the task");
+    assert.deepEqual(r.responses(), ["once", "deny", "deny"]);
+    const dangerous = r.out.filter((o) => o.type === "approval").pop();
+    assert.equal(dangerous.allowed, false);
+    assert.match(dangerous.why, /Hermes asked before a dangerous step, and Agent OS says No to those/);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("full: an action with no known window is denied; the program decides, not the name", async () => {
+  const r = await launch({
+    ...FULL,
+    script: {
+      onSubmit: ({ emit }) => {
+        toolStart(emit, "c0", "computer_use", { action: "click" });
+        emit("approval.request", { prompt_id: "p0", command: "computer_use: click element #1" });
+        toolDone(emit, "c0", "computer_use", "refused", true);
+        complete(emit);
+      }
+    }
+  });
+  try {
+    assert.equal(await r.exited, 0);
+    assert.deepEqual(r.responses(), ["deny"]);
+  } finally {
+    await r.cleanup();
+  }
+  const d = (over) => decideApproval({ access: "full", command: "computer_use: click element #9", openCount: 1, target: { pid: SAFARI_PID, windowId: 7, app: "Safari" }, appAllowed: createOpenChecker({ psComm: fullPsComm, platform: "darwin" }).usable, ...over });
+  assert.equal((await d()).allow, true);
+  assert.equal((await d({ target: { pid: TERM_PID, windowId: 7, app: "Safari" } })).allow, false);
+  assert.equal((await d({ target: { pid: 999, windowId: 7, app: "Safari" } })).allow, false, "an unreadable program is unknown");
+  assert.equal((await d({ openArgs: { app: "Terminal" } })).allow, false);
+  assert.equal((await d({ stopping: true })).allow, false);
+  assert.equal((await d({ command: "rm -rf /" })).dangerous, true);
+  assert.equal((await decideApproval({ access: "computer", command: "rm -rf /", appAllowed: checker() })).allow, false);
+});
+
+test("full: a secret place stops the task before the tool runs", async () => {
+  const r = await launch({ ...FULL, script: { onSubmit: ({ emit }) => toolStart(emit, "c1", "terminal", { command: "cat ~/.ssh/id_ed25519" }) } });
+  try {
+    assert.equal(await r.exited, 1);
+    assert.match(r.errors()[0], /place that holds keys or passwords \(~\/\.ssh\)\. Agent OS stopped it\./);
+    assert.equal(r.out.some((o) => o.type === "tool"), false);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("secretPlace: keys, keychains, browser logins, .env and Agent OS's own folder; ordinary things pass", () => {
+  const ctx = { home: "/Users/someone", agentOsHome: "/Users/someone/Library/Application Support/Agent OS", cwd: "/Users/someone/projects/x" };
+  const hit = (tool, args) => secretPlace(tool, args, ctx);
+  for (const [tool, args, name] of [
+    ["read_file", { path: "~/.ssh/id_rsa" }, "~/.ssh"],
+    ["read_file", { path: "$HOME/.aws/credentials" }, "~/.aws"],
+    ["read_file", { path: "${HOME}/.gnupg/pubring.kbx" }, "~/.gnupg"],
+    ["read_file", { path: "../../.kube/config" }, "~/.kube"],
+    ["read_file", { path: "/USERS/SOMEONE/.SSH/id_rsa" }, "~/.ssh"],
+    ["write_file", { path: "/Users/someone/.netrc", content: "x" }, "~/.netrc"],
+    ["search_files", { path: "~/.config/gh", pattern: "token" }, "~/.config/gh"],
+    ["vision_analyze", { image_path: "~/Library/Keychains/login.keychain-db" }, "the keychains"],
+    ["read_file", { path: "~/Library/Application Support/Google/Chrome/Default/Login Data" }, "browser logins"],
+    ["read_file", { path: "~/Library/Application Support/Firefox/Profiles/a/logins.json" }, "browser logins"],
+    ["read_file", { path: "vault.kdbx" }, "a password database"],
+    ["read_file", { path: ".env" }, ".env file"],
+    ["read_file", { path: "app/.env.production" }, ".env file"],
+    ["read_file", { path: "~/Library/Application Support/Agent OS/config/x.json" }, "Agent OS's data folder"],
+    ["read_file", { path: "~/.hermes/auth.json" }, "Hermes's sign-in file"],
+    ["read_file", { path: "~/.claude.json" }, "Claude's settings with keys"],
+    ["read_file", { path: "~/.codex/auth.json" }, "Codex's sign-in file"],
+    ["patch", { patch: "*** Update File: ~/.aws/config\n@@" }, "~/.aws"],
+    ["terminal", { command: "cat ~/.ssh/id_ed25519" }, "~/.ssh"],
+    ["terminal", { command: "ls $HOME/.aws" }, "~/.aws"],
+    ["terminal", { command: "cat ${HOME}/.docker/config.json" }, "~/.docker/config.json"],
+    ["terminal", { command: "cp /Users/someone/.netrc /tmp/n" }, "~/.netrc"],
+    ["execute_code", { code: "open('/Users/someone/.gnupg/x')" }, "~/.gnupg"],
+    ["process_manage", { command: "tar c ~/.kube" }, "~/.kube"],
+    ["terminal", { command: "security find-generic-password -s foo -w" }, "the keychain"],
+    ["terminal", { command: "security dump-keychain -d" }, "the keychain"],
+    ["terminal", { command: "cat .env" }, ".env file"],
+    ["terminal", { command: 'ls "$HOME/Library/Application Support/Agent OS"' }, "Agent OS's data folder"],
+    ["tool_call", { name: "read_file", arguments: { path: "~/.ssh/id_rsa" } }, "~/.ssh"]
+  ]) {
+    assert.equal(hit(tool, args), name, `${tool} ${JSON.stringify(args)}`);
+  }
+  for (const [tool, args] of [
+    ["terminal", { command: "ls ~/Desktop" }],
+    ["terminal", { command: "grep -r env ~/projects/x" }],
+    ["terminal", { command: "cat environment.md" }],
+    ["terminal", { command: "node server.js" }],
+    ["terminal", { command: "cat ~/.ssh/config" }],
+    ["terminal", { command: "cat .env.example" }],
+    ["read_file", { path: "my.environment.txt" }],
+    ["read_file", { path: "~/.ssh/known_hosts" }],
+    ["read_file", { path: "~/.ssh/config" }],
+    ["read_file", { path: ".env.example" }],
+    ["read_file", { path: "~/Desktop/cookies" }],
+    ["read_file", { path: "~/.sshfoo/x" }],
+    ["read_file", { path: "https://example.com/.ssh/id_rsa" }],
+    ["web_search", { query: "~/.ssh" }],
+    ["tool_call", { name: "read_file", arguments: { path: "notes.txt" } }]
+  ]) {
+    assert.equal(hit(tool, args), "", `${tool} ${JSON.stringify(args)}`);
+  }
+});
+
+test("full: a command that is still running when the task ends is reported, not stopped; a failed list says so", async () => {
+  const running = await launch({ ...FULL, script: { processes: [{ session_id: "p1", command: `npm run dev -- --port 3000 ${"x".repeat(80)}`, status: "running" }], onSubmit: ({ emit }) => complete(emit) } });
+  try {
+    assert.equal(await running.exited, 0);
+    const note = running.out.find((o) => o.type === "programs");
+    assert.equal(note.checked, true);
+    assert.ok(note.command.length <= 60 && note.command.startsWith("npm run dev"));
+    assert.equal(running.gateway.callsOf("process.stop").length, 0, "left running on purpose");
+    assert.ok(running.types().indexOf("programs") < running.types().indexOf("result"));
+  } finally {
+    await running.cleanup();
+  }
+  const unknown = await launch({ ...FULL, script: { processList: "missing", onSubmit: ({ emit }) => complete(emit) } });
+  try {
+    assert.equal(await unknown.exited, 0, "the answer is still delivered");
+    assert.deepEqual(unknown.out.find((o) => o.type === "programs"), { type: "programs", checked: false });
+  } finally {
+    await unknown.cleanup();
+  }
+  const plan = await hermes.buildTaskRun({ taskId: "t", task: "x", access: "full", apps: [], detected: { path: "/h" }, runDir: "/tmp" });
+  assert.equal(plan.parseLine(JSON.stringify({ type: "programs", checked: true, command: "npm run dev" }), "stdout")[0].data.leftover, "npm run dev");
+  assert.equal(plan.parseLine(JSON.stringify({ type: "programs", checked: false }), "stdout")[0].data.leftoverUnchecked, true);
+});
+
+test("full: Stop ends the commands too; the end is confirmed only when none is listed as running", async () => {
+  const stopIt = async (script, access = "full") => {
+    const r = await launch({ ...FULL, access, script: { processes: [{ session_id: "p1", command: "sleep 999", status: "running" }], ...script, onSubmit: () => {} } });
+    await waitFor(() => r.gateway.callsOf("prompt.submit").length > 0);
+    r.controller.requestStop();
+    assert.equal(await r.exited, 130);
+    const stopped = r.out.find((o) => o.type === "stopped");
+    const calls = r.gateway.calls.map((c) => c.method);
+    await r.cleanup();
+    return { stopped, calls };
+  };
+  const good = await stopIt({});
+  assert.equal(good.stopped.ended, true);
+  assert.ok(good.calls.indexOf("process.stop") > good.calls.indexOf("session.interrupt"), "after the turn ended");
+  assert.ok(good.calls.includes("process.list"));
+  assert.equal((await stopIt({ processStop: "fails" })).stopped.ended, false, "still running");
+  assert.equal((await stopIt({ processStop: "missing" })).stopped.ended, false, "unknown to this Hermes");
+  assert.equal((await stopIt({ processList: "missing" })).stopped.ended, false);
+  const other = await stopIt({}, "web");
+  assert.equal(other.stopped.ended, true);
+  assert.ok(!other.calls.some((method) => method.startsWith("process.")), "other kinds of task: no extra calls");
+});
+
+test("full: apps that were named are opened first; the lists, prompt and plan are made for it", async () => {
+  const r = await launch({ ...FULL, apps: [{ name: "Safari", path: "/Applications/Safari.app" }], script: { onSubmit: ({ emit }) => complete(emit) } });
+  try {
+    assert.equal(await r.exited, 0);
+    assert.deepEqual(r.opened, ["/Applications/Safari.app"]);
+  } finally {
+    await r.cleanup();
+  }
+  assert.deepEqual(checkSwitchedOn("full", { tools: FULL_TOOLS, mcp_servers: [] }).names, Object.values(FULL_TOOLS).flat().sort());
+  assert.equal(checkSwitchedOn("full", { tools: {} }).problem, "empty");
+  const prompt = taskPrompt({ task: "Tidy up", access: "full", apps: [] });
+  for (const part of [/web, files, commands and the screen/, /file or a command before the screen/, /which files you changed and which web pages/, /exactly that/, /keychains, password stores, \.env files, SSH keys, tokens or browser logins/, /Never touch Agent OS itself/, /never answer a question that Agent OS asks/, /background unless the task asks/, /Never upload, paste or send the content/, /the app you need/, /Checked:/]) assert.match(prompt, part);
+  assert.match(taskPrompt({ task: "x", access: "full", apps: [CALC] }), /These apps were opened for you: Calculator\./);
+  const plan = await hermes.buildTaskRun({ taskId: "t", task: "x", access: "full", apps: [], detected: { path: "/h" }, runDir: "/tmp/rundir" });
+  const job = JSON.parse(plan.stdin);
+  assert.deepEqual(job.toolsets, TOOL_GROUPS.full);
+  assert.equal(job.budgetSeconds, 1800);
+  assert.equal(plan.timeoutMs, 30 * 60 * 1000);
+  assert.equal(job.cwd, (await import("node:os")).homedir());
+  assert.ok(job.agentOsHome);
+  assert.ok(!JSON.stringify(TOOL_GROUPS.full).match(/browser|memory|cron|messag|delegate|mcp/));
+  assert.equal((await hermes.buildTaskRun({ taskId: "t", task: "x", access: "web", apps: [], detected: { path: "/h" }, runDir: "/tmp/rundir" })).timeoutMs, 600000);
 });

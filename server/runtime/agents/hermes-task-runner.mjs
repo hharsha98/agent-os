@@ -18,7 +18,13 @@ import { realpathSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { connectGateway, interruptHermesSession, interruptSession, workState } from "./hermes-gateway.js";
+import os from "node:os";
+import { appRefused } from "../tasks/apps.js";
+import { connectGateway, interruptHermesSession, interruptSession, listProcesses, workState } from "./hermes-gateway.js";
+import { TOOL_GROUPS } from "./hermes-task-tools.js";
+import { secretPlace } from "./secret-places.js";
+
+export { secretPlace, TOOL_GROUPS };
 
 const CLARIFY_ANSWER = "Nobody can answer here. Do what you can without it, and say in your answer what was missing.";
 const OPEN_APP_SETTLE_MS = 1200;
@@ -33,13 +39,19 @@ const META_TOOLS = ["tool_search", "tool_describe", "tool_call"];
 const SWITCHED_ON = {
   talk: ["todo", "todo_list", ...META_TOOLS], // Hermes renamed its checklist to todo_list
   web: ["web_search", "web_extract"],
-  computer: ["computer_use"]
+  computer: ["computer_use"],
+  // Everything a full task may use together: the web, files, commands, code, the screen. No browser group (its vault
+  // holds logins), no memory, cron, messaging, delegation or MCP groups.
+  full: [
+    "web_search", "web_extract", "read_file", "write_file", "patch", "search_files", "terminal", "process_manage",
+    "execute_code", "computer_use", "vision_analyze", "todo", "todo_list", ...META_TOOLS
+  ]
 };
 // The second net (what a tool.start event may name while the task works) is exactly as tight as the first.
 const TOOLS_BY_ACCESS = SWITCHED_ON;
 
-// The Hermes tool group each kind of task is started with.
-const TOOL_GROUP = { talk: "todo", web: "web", computer: "computer_use" };
+// Kinds of task that use the screen, and so get their apps opened first.
+const usesScreen = (access) => access === "computer" || access === "full";
 
 export function allowedToolNames(access) {
   return TOOLS_BY_ACCESS[access] ? [...TOOLS_BY_ACCESS[access]] : [];
@@ -77,14 +89,14 @@ export function checkSwitchedOn(access, info) {
     for (const n of list) names.push(n.replace(/^mcp__/, ""));
   }
   const unique = [...new Set(names)].sort();
-  if ((access === "web" || access === "computer") && !unique.length) return { problem: "empty", names: unique };
+  if ((access === "web" || access === "computer" || access === "full") && !unique.length) return { problem: "empty", names: unique };
   const list = Array.isArray(info?.mcp_servers) ? info.mcp_servers : info?.mcp_servers == null ? [] : null;
   if (list === null) return { problem: "unreadable", names: unique };
   const plain = (name) => String(name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^mcp_/, "");
-  const sameName = list.map((s) => (typeof s === "string" ? s : s?.name)).filter((name) => plain(name) === TOOL_GROUP[access]);
+  const sameName = list.map((s) => (typeof s === "string" ? s : s?.name)).filter((name) => TOOL_GROUPS[access].includes(plain(name)));
   const extra = [...unique.filter((n) => !allowedToolNames(access).includes(n)), ...groups, ...sameName.map((name) => `mcp server ${name}, which has the same name as this tool group: rename it in Hermes`)];
   if (extra.length) return { problem: "extra", names: unique, extra };
-  if (access === "computer" && (info?.yolo === true || info?.approval_mode === "off")) return { problem: "yolo", names: unique };
+  if (usesScreen(access) && (info?.yolo === true || info?.approval_mode === "off")) return { problem: "yolo", names: unique };
   return { names: unique };
 }
 
@@ -291,6 +303,50 @@ export function createAppChecker({ apps, psComm = defaultPsComm, real = realpath
   };
 }
 
+// The checker of a FULL task: any app may be looked at and used, except the ones Agent OS never lets a helper use
+// (appRefused in tasks/apps.js). A program is known by the app folders in its path ("/Applications/Foo.app/Contents/...").
+// -> { usable, refused }, both async and taking { pid, app }:
+//   refused  true only when it is certain that the window belongs to a refused app. Used after an action, and when a
+//            window is only looked at: not knowing is not a violation.
+//   usable   true only when it is known AND not refused. Used before an input: unknown means no.
+export function createOpenChecker({ psComm = defaultPsComm, platform = process.platform, getWindows = () => [] } = {}) {
+  const cache = new Map();
+  const programRefused = (comm) => {
+    const bundles = [...String(comm).matchAll(/\/([^/]+)\.app(?=\/|$)/gi)].map((m) => m[1]);
+    return [...bundles, path.basename(String(comm))].some((name) => appRefused(name));
+  };
+  // -> "refused" | "fine" | "unknown"
+  async function pidState(pid) {
+    const number = Number(pid);
+    if (!Number.isInteger(number) || number <= 1) return "unknown";
+    if (!cache.has(number)) cache.set(number, Promise.resolve(psComm(number)).catch(() => ""));
+    const comm = await cache.get(number);
+    if (!comm) return "unknown";
+    return programRefused(comm) ? "refused" : "fine";
+  }
+  async function state({ pid = null, app = null } = {}) {
+    const hasName = typeof app === "string" && app.trim() !== "";
+    const hasPid = pid !== null && pid !== undefined && pid !== "";
+    if (hasName && appRefused(app)) return "refused";
+    // A process number that cannot be read is unknown, whatever name comes with it.
+    if (hasPid && platform === "darwin") return pidState(pid);
+    if (!hasName) return "unknown";
+    // A translated name: the latest list of windows says which programs carry it.
+    const key = app.trim().toLowerCase();
+    const seen = (getWindows() || []).filter((entry) => String(entry.app).trim().toLowerCase() === key);
+    if (platform === "darwin" && seen.length) {
+      const states = await Promise.all(seen.map((entry) => pidState(entry.pid)));
+      if (states.includes("refused")) return "refused";
+      return states.every((value) => value === "fine") ? "fine" : "unknown";
+    }
+    return "fine";
+  }
+  return {
+    refused: async (target) => (await state(target)) === "refused",
+    usable: async (target) => (await state(target)) === "fine"
+  };
+}
+
 // ---- where the windows are --------------------------------------------------------------------------------------
 // Hermes works out a click from where the window was when it last looked. When the window has moved since (the person
 // dragged it), that click would land on whatever is there now. So the places are read after each look and again just
@@ -343,17 +399,31 @@ function stepsOf(args) {
   return Array.isArray(args?.steps) ? args.steps.filter((step) => step && typeof step === "object") : [];
 }
 
-// Should Hermes's question "may I do this?" be answered Yes? Yes only for a computer task, only while not stopping, only
-// when exactly one computer_use call is open, and only for an approved app:
-//   - bringing an app to the front by name: the name must be approved;
-//   - every input: the window the last result named (`target`) must be approved, and so must any app, process number
+export const DANGEROUS_STEP_WHY = "Hermes asked before a dangerous step, and Agent OS says No to those";
+
+// Should Hermes's question "may I do this?" be answered Yes? Yes only for a task that uses the screen, only while not
+// stopping, only when exactly one computer_use call is open, and only for an allowed app:
+//   - bringing an app to the front by name: the name must be allowed;
+//   - every input: the window the last result named (`target`) must be allowed, and so must any app, process number
 //     or window the call itself names;
-//   - bring_to_front right after an approved focus in the same call goes to that focused app.
+//   - bring_to_front right after an allowed focus in the same call goes to that focused app.
+// What "allowed" means is `appAllowed`: for a computer task the approved apps, for a full task every app that is not refused.
+// A full task also answers the questions that are not screen steps (Hermes calls a command dangerous): always No.
 // Anything unknown is No. Async only because the check of a process number looks at the running program.
 // -> { allow, why, focused? }
-export async function decideApproval({
-  access,
-  apps = [],
+export async function decideApproval(input = {}) {
+  const { access, stopping = false, command = "" } = input;
+  if (access === "full") {
+    // The full branch: its own, so nothing here can loosen the computer branch below.
+    if (stopping) return { allow: false, why: "the task is being stopped" };
+    if (!String(command ?? "").startsWith("computer_use:")) return { allow: false, why: DANGEROUS_STEP_WHY, dangerous: true };
+    return decideScreenStep(input);
+  }
+  if (access !== "computer") return { allow: false, why: "this task has no computer access" };
+  return decideScreenStep(input);
+}
+
+async function decideScreenStep({
   stopping = false,
   command = "",
   openCount = 1,
@@ -364,7 +434,6 @@ export async function decideApproval({
   stayed = async () => true
 } = {}) {
   const text = String(command ?? "");
-  if (access !== "computer") return { allow: false, why: "this task has no computer access" };
   if (stopping) return { allow: false, why: "the task is being stopped" };
   if (!text.startsWith("computer_use:")) return { allow: false, why: "not a computer action" };
   if (openCount !== 1) return { allow: false, why: "no single computer action is open" };
@@ -434,6 +503,12 @@ function defaultOpenApp(appPath) {
   return new Promise((resolve) => {
     execFile(openCommand(), ["-a", appPath], { windowsHide: true }, () => resolve());
   });
+}
+
+// The first words of a command, on one line, at most 60 characters.
+export function leftoverCommand(command) {
+  const flat = String(command ?? "").replace(/\s+/g, " ").trim();
+  return flat.length > 60 ? `${flat.slice(0, 59).trimEnd()}…` : flat;
 }
 
 function lastAssistantText(messages) {
@@ -539,7 +614,11 @@ export function startTask(job, io, deps = {}) {
   const access = job.access;
   const apps = Array.isArray(job.apps) ? job.apps : [];
   const state = { target: null, calls: new Map(), anonymous: 0, windows: [], places: null };
-  const appAllowed = createAppChecker({ apps, psComm: deps.psComm, real: deps.realpath, platform: deps.platform, getWindows: () => state.windows });
+  const full = access === "full";
+  // A computer task may use only its approved apps; a full task any app except the refused ones.
+  const open = full ? createOpenChecker({ psComm: deps.psComm, platform: deps.platform, getWindows: () => state.windows }) : null;
+  const appAllowed = full ? open.usable : createAppChecker({ apps, psComm: deps.psComm, real: deps.realpath, platform: deps.platform, getWindows: () => state.windows });
+  const home = deps.home || os.homedir();
   const isMac = (deps.platform || process.platform) === "darwin";
   const windowPlaces = deps.windowPlaces || defaultWindowPlaces;
   const readConfig = deps.readConfig || ((key) => readHermesConfig({ hermesPath: job.hermesPath, env, key }));
@@ -595,7 +674,9 @@ export function startTask(job, io, deps = {}) {
   }
 
   const lookedAtOther = (name) =>
-    `The helper looked at another app (${name}). Agent OS stopped it. The person only approved ${approvedNames}.`;
+    full
+      ? `Agent OS never lets a helper use ${name}. Agent OS stopped it.`
+      : `The helper looked at another app (${name}). Agent OS stopped it. The person only approved ${approvedNames}.`;
 
   function openComputerCalls() {
     return [...state.calls.values()].filter((call) => call.name === "computer_use");
@@ -613,8 +694,20 @@ export function startTask(job, io, deps = {}) {
     const id = payload.tool_call_id ?? `anon-${(state.anonymous += 1)}`;
     const call = { id, name, args, action: String(args.action ?? ""), approvals: 0, focused: null };
     state.calls.set(id, call);
+    if (full) {
+      const place = secretPlace(name, args, { home, agentOsHome: job.agentOsHome || "", cwd: job.cwd });
+      if (place) return stop(`The helper wanted to open a place that holds keys or passwords (${place}). Agent OS stopped it.`);
+    }
     out({ type: "tool", name, preview: preview(payload.args) });
     if (name !== "computer_use") return;
+    if (full && call.action === "capture") {
+      // Any app, or the whole screen, may be looked at. Only an app Agent OS never lets a helper use is refused.
+      if (typeof args.app === "string" && args.app && (await open.refused({ app: args.app }))) return stop(lookedAtOther(args.app));
+      if (args.pid !== undefined && args.pid !== null && args.pid !== "" && (await open.refused({ pid: args.pid, app: typeof args.app === "string" ? args.app : null }))) {
+        return stop(lookedAtOther(`process ${args.pid}`));
+      }
+      return;
+    }
     if (call.action === "capture") {
       const words = [args.app, args.target, args.scope, args.display].filter((v) => typeof v === "string");
       const hasAnchor = ["app", "pid", "window_id"].some((key) => args[key] !== undefined && args[key] !== null && args[key] !== "");
@@ -641,13 +734,15 @@ export function startTask(job, io, deps = {}) {
     if (windows.length) state.windows = windows;
     const targets = readTargets(payload.result);
     for (const seen of targets) {
-      if (!(await appAllowed({ pid: seen.pid, app: seen.app }))) return stop(lookedAtOther(seen.app));
+      // A full task: only a window that is certainly a refused app's is a violation (a picture of the whole screen may show one).
+      const bad = full ? await open.refused({ pid: seen.pid, app: seen.app }) : !(await appAllowed({ pid: seen.pid, app: seen.app }));
+      if (bad) return stop(lookedAtOther(seen.app));
     }
     const target = targets[0] ?? null;
     if (action === "capture") state.target = failed ? null : target;
     else if (target && !failed) state.target = target;
     if (isMac && target && !failed) state.places = await approvedPlaces();
-    if (failed || !call) return;
+    if (failed || !call || full) return; // the brake below is for app control: a full task may run what Hermes's own settings allow
     // An old "always allow" grant can let an action through with no question. That is never accepted: each step that
     // acted must have had its own question.
     let acted = NEEDS_ASKING.has(action) ? 1 : 0;
@@ -660,15 +755,15 @@ export function startTask(job, io, deps = {}) {
 
   async function onApproval(payload, gw) {
     const command = String(payload.command ?? payload.description ?? "");
-    const open = openComputerCalls();
-    const call = open.length === 1 ? open[0] : null;
-    if (call) call.approvals += 1;
+    const opened = openComputerCalls();
+    const call = opened.length === 1 ? opened[0] : null;
+    if (call && (!full || command.startsWith("computer_use:"))) call.approvals += 1;
     const verdict = await decideApproval({
       access,
       apps,
       stopping: stopping || Boolean(violation),
       command,
-      openCount: open.length,
+      openCount: opened.length,
       openArgs: call?.args ?? {},
       target: state.target,
       focusedApp: call?.focused ?? null,
@@ -753,13 +848,13 @@ export function startTask(job, io, deps = {}) {
     if (!sessionId) return { ended: true };
     if (gateway) {
       try {
-        const result = await interruptSession(gateway, sessionId, { waitMs: STOP_WAIT_MS });
+        const result = await interruptSession(gateway, sessionId, { waitMs: STOP_WAIT_MS, processes: full });
         if (result.ended) return result;
       } catch {
         // fall through to a new connection
       }
     }
-    const fresh = await interruptHermesSession({ hermesPath: job.hermesPath, env, sessionId, timeoutMs: 6000 });
+    const fresh = await interruptHermesSession({ hermesPath: job.hermesPath, env, sessionId, timeoutMs: 6000, processes: full });
     return { ended: Boolean(fresh.ended) };
   }
 
@@ -788,7 +883,7 @@ export function startTask(job, io, deps = {}) {
   }
 
   async function body() {
-    if (access === "computer" && process.platform === "darwin") {
+    if (usesScreen(access) && process.platform === "darwin") {
       for (const app of apps) {
         const appPath = String(app?.path ?? "");
         if (!path.isAbsolute(appPath) || !appPath.endsWith(".app")) throw new Error("One of the apps could not be opened.");
@@ -827,7 +922,7 @@ export function startTask(job, io, deps = {}) {
       request_id: hex32(),
       source: "cli",
       title: String(job.title ?? "Agent OS task"),
-      toolsets: [job.toolset],
+      toolsets: Array.isArray(job.toolsets) ? job.toolsets : TOOL_GROUPS[access] || [],
       ignore_rules: true,
       cwd: job.cwd
     };
@@ -920,6 +1015,12 @@ export function startTask(job, io, deps = {}) {
 
     finished = true;
     await queue;
+    // A full task that ended normally: say if a command it started still runs. It is not stopped (the task may have asked for it).
+    if (full) {
+      const listed = await listProcesses(gateway, sessionId, { timeoutMs: 3000 });
+      if (!listed.ok) out({ type: "programs", checked: false });
+      else if (listed.running.length) out({ type: "programs", checked: true, command: leftoverCommand(listed.running[0].command) });
+    }
     out({ type: "result", ...finalResult });
     gateway.close();
     return exit(finalResult.outcome === "completed" ? 0 : 1);

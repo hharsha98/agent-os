@@ -37,6 +37,12 @@ Every row is done with the real program and a throwaway Agent OS folder. Record 
 | Claude Code, terminal | plug-in | all of the list below |
 | Claude Code, a second session at the same time | plug-in | uses the same server, no second one |
 | Claude Code desktop app | plug-in | pop-up, one task, answer |
+| Full access, questions off (32fd487, real Hermes): open System Settings, click a page in its side bar | works: one Yes, no other question, 28 s; both steps written down as done without asking; no setting changed |
+| Full access, questions off (32fd487, real OpenClaw): the same | works: one Yes, no other question, 20 s; no setting changed |
+| Full access: OpenClaw stuck, Hermes goes on (staged by the task text) | works: Hermes took over 11 s after the start, read the note, answer after 39 s, one Yes |
+| Web access: Hermes stuck, OpenClaw goes on (staged by the task text) | works: answer after 19 s, one Yes. With full access Hermes hands on only when it could not start before any tool ran; that case is tested with stand-ins only |
+| Full access, questions on (b4640ba, real Hermes): a key press in System Settings right after a switch to it | works: got its own question, No was obeyed |
+| Full access, questions on (52de1e9, real OpenClaw): open System Settings Yes, click No | works: the Yes was accepted, the No was obeyed, nothing left running, one run |
 | First Yes in a real set-up | passed 2026-12-28 at af6993b: Yes on the page, Hermes answered in about 5 s, the answer came back to the chat |
 | The question left open in the Claude desktop app | bug: after it expired the pop-up stayed open and give_task kept waiting. Fix written, real 10-minute check still open |
 | OpenClaw 2026.12.22 installed through Setup | installed; the model step failed twice: Setup changes a setting while OpenClaw's service is still restarting. Finished by hand with the same two commands, then it answered in about 5 s. Fix being built |

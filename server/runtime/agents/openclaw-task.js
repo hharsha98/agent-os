@@ -6,10 +6,17 @@
 //   command running, so a stop must be the run manager's graceful one. It writes a `.openclaw` folder into --cwd, so
 //   --cwd is always the run's own folder, never the home folder. It has no screen control here.
 import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 // How long the work may take, in minutes. The same numbers as Hermes's (TASK_LIMIT_MINUTES in hermes.js); a test keeps
 // the two equal. hermes.js is not imported: it does not export them, and the two adapters should not depend on each other.
 export const TASK_LIMIT_MINUTES = Object.freeze({ talk: 10, web: 10, computer: 10, full: 30 });
+
+// The small program between Agent OS and OpenClaw (openclaw-task-runner.mjs). It stops OpenClaw when Agent OS is gone.
+// Only its PATH is computed here and it is never imported: in the packed app the server is one file, and a program file
+// that checks "am I the main file?" must not be part of it (the same as TASK_RUNNER in hermes.js).
+const TASK_RUNNER = path.join(path.dirname(fileURLToPath(import.meta.url)), "openclaw-task-runner.mjs");
 
 // What a task may use, per kind of access, exactly as measured. tools.exec.mode "auto" and "ask" do NOT work in
 // `agent exec` (every command fails), so a full task uses "full" mode together with an explicit tool list. Frozen all
@@ -153,30 +160,43 @@ export function taskEventsFromDocument(doc) {
 // A plan for the run manager. The task text goes in on stdin, never argv. `makeParser` is openclaw.js's
 // wholeDocumentParser (passed in so the two files do not import each other): it collects stdout and, when the run's
 // output ends, turns the one JSON document into events.
-export function buildTaskRun({ taskId, task, access, notes, detected, runDir }, makeParser) {
+export function buildTaskRun({ taskId, task, access, notes, budgetSeconds, detected, runDir }, makeParser) {
   const override = TASK_OVERRIDES[access];
   if (!Object.hasOwn(TASK_OVERRIDES, access) || !override) throw new Error(`OpenClaw cannot run a "${access}" task.`);
-  const minutes = TASK_LIMIT_MINUTES[access];
+  // `budgetSeconds` is what is left of the task's time when this helper takes over from another one: it can only shorten it.
+  const limit = TASK_LIMIT_MINUTES[access] * 60;
+  const seconds = Number.isFinite(budgetSeconds) && budgetSeconds > 0 ? Math.min(limit, Math.floor(budgetSeconds)) : limit;
+  // The runner starts OpenClaw. Its job (the one line on its stdin) holds everything, including the task text, so none
+  // of it is ever in the arguments of either program.
+  const job = {
+    openclawPath: detected.path,
+    args: [
+      "agent", "exec", "--message-file", "-", "--json",
+      "--cwd", runDir,
+      "--timeout", String(seconds),
+      "--config-override", JSON.stringify(override)
+    ],
+    prompt: taskPrompt({ task, access, notes }),
+    // Always the run's own folder: OpenClaw writes a .openclaw folder there.
+    cwd: runDir,
+    budgetSeconds: seconds
+  };
   return {
     agentId: "openclaw",
     kind: "agent",
     title: `Agent OS task ${taskId}`,
-    command: detected.path,
-    args: [
-      "agent", "exec", "--message-file", "-", "--json",
-      "--cwd", runDir,
-      "--timeout", String(minutes * 60),
-      "--config-override", JSON.stringify(override)
-    ],
-    // Always the run's own folder: OpenClaw writes a .openclaw folder there.
+    command: process.execPath,
+    args: [TASK_RUNNER],
     cwd: runDir,
     // The run manager drops Agent OS's own secrets from the environment of every child.
     env: {},
-    stdin: taskPrompt({ task, access, notes }),
-    // SIGTERM ends OpenClaw and its command within a second; SIGKILL would leave the command running.
+    stdin: `${JSON.stringify(job)}\n`,
+    // The runner treats this pipe closing as "stop": Agent OS stopped it, quit or died.
+    keepStdinOpen: true,
+    // The runner sends SIGTERM and waits for OpenClaw (up to 10 s before it kills the tree); killed earlier, OpenClaw would go on.
     gracefulStopMs: 15000,
     // A little over OpenClaw's own --timeout, so it reports "timeout" itself before the manager kills it.
-    timeoutMs: minutes * 60 * 1000 + 60 * 1000,
+    timeoutMs: seconds * 1000 + 60 * 1000,
     ...makeParser(taskEventsFromDocument)
   };
 }

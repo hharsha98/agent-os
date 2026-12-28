@@ -24,7 +24,7 @@ test("the plug-in is built with everything in plugin/, the server bundle, every 
     assert.equal(existsSync(path.join(root, "plugin", "server", "app")), false, "no bundle in plugin/ in git");
     assert.equal((await stat(path.join(out, "server", "start.sh"))).mode & 0o111, 0o111, "start.sh can run");
     const app = path.join(out, "server", "app");
-    for (const file of ["server.mjs", "hermes-task-runner.mjs", "bundle.json", "web/index.html", "agent-os-mcp.mjs"]) assert.ok(existsSync(path.join(app, file)), file);
+    for (const file of ["server.mjs", "hermes-task-runner.mjs", "openclaw-task-runner.mjs", "bundle.json", "web/index.html", "agent-os-mcp.mjs"]) assert.ok(existsSync(path.join(app, file)), file);
     const bundle = JSON.parse(await readFile(path.join(app, "bundle.json"), "utf8"));
     assert.equal(bundle.node, ">=22");
     const prebuilds = (await readdir(path.join(app, "node_modules", "node-pty", "prebuilds"))).sort();

@@ -36,6 +36,12 @@ export function gatewayFeaturesFromHelp(text) {
   };
 }
 
+// What a handed task needs from `agent exec --help` (see openclaw-task.js). A longer word that only starts the same does not count.
+export function taskFeaturesFromHelp(text) {
+  const raw = String(text ?? "");
+  return { configOverride: /--config-override(?![\w-])/.test(raw), timeout: /--timeout(?![\w-])/.test(raw) };
+}
+
 async function detectFeatures(binPath) {
   const [execHelp, agentHelp] = await Promise.all([
     runHelp(binPath, ["agent", "exec", "--help"], 8000),
@@ -47,9 +53,7 @@ async function detectFeatures(binPath) {
     messageFile: /--message-file\b/.test(text),
     cwd: /--cwd\b/.test(text),
     json: /--json\b/.test(text),
-    // What a handed task needs (see openclaw-task.js).
-    configOverride: /--config-override\b/.test(text),
-    timeout: /--timeout\b/.test(text),
+    ...taskFeaturesFromHelp(text),
     ...gatewayFeaturesFromHelp(agentHelp.text)
   };
   if (!execHelp.text.trim() && !agentHelp.text.trim()) features.helpFailed = true;

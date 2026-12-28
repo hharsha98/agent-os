@@ -3,11 +3,12 @@
 // ever started; never the real one.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import openclaw from "../server/runtime/agents/openclaw.js";
+import openclaw, { taskFeaturesFromHelp } from "../server/runtime/agents/openclaw.js";
+import { GRACE_BEFORE_KILL_MS, STOP_AFTER_EXTRA_SECONDS, exitCodeAfter, parseJobLine, stopAfterMs } from "../server/runtime/agents/openclaw-task-runner.mjs";
 import { TASK_LIMIT_MINUTES, TASK_OVERRIDES, neutraliseNotes, taskEventsFromDocument, taskPrompt } from "../server/runtime/agents/openclaw-task.js";
 
 const FEATURES = { agentExec: true, messageFile: true, cwd: true, json: true, configOverride: true, timeout: true };
@@ -54,23 +55,32 @@ test("the work limits are the same minutes as Hermes's", async () => {
   assert.deepEqual({ ...TASK_LIMIT_MINUTES }, hermes);
 });
 
+const RUNNER_PATH = path.resolve("server/runtime/agents/openclaw-task-runner.mjs");
+
 for (const access of ["talk", "web", "full"]) {
-  test(`buildTaskRun (${access}): args hold the override and the limits but never the task or the notes`, async () => {
+  test(`buildTaskRun (${access}): the runner is started; the job line holds the args, and the task is in neither argv`, async () => {
     const runDir = "/run/dir";
     const plan = await openclaw.buildTaskRun({ taskId: "t1", task: SECRET_TASK, access, apps: [], notes: "NOTES-SECRET-456", detected: detected(), runDir });
-    assert.equal(plan.command, "/fake/openclaw");
-    assert.deepEqual(plan.args, [
+    assert.equal(plan.command, process.execPath);
+    assert.deepEqual(plan.args, [RUNNER_PATH]);
+    assert.equal(plan.keepStdinOpen, true);
+    assert.ok(plan.stdin.endsWith("\n") && plan.stdin.indexOf("\n") === plan.stdin.length - 1, "exactly one line");
+    const job = JSON.parse(plan.stdin);
+    assert.equal(job.openclawPath, "/fake/openclaw");
+    assert.deepEqual(job.args, [
       "agent", "exec", "--message-file", "-", "--json", "--cwd", runDir,
       "--timeout", String(TASK_LIMIT_MINUTES[access] * 60),
       "--config-override", JSON.stringify(TASK_OVERRIDES[access])
     ]);
-    assert.ok(!plan.args.join(" ").includes("TASK-TEXT") && !plan.args.join(" ").includes("NOTES-SECRET"));
-    assert.equal(plan.cwd, runDir, "never the home folder");
-    assert.ok(plan.stdin.includes(SECRET_TASK) && plan.stdin.includes("NOTES-SECRET-456"));
+    assert.equal(job.budgetSeconds, TASK_LIMIT_MINUTES[access] * 60);
+    assert.equal(job.cwd, runDir, "never the home folder");
+    assert.ok(job.prompt.includes(SECRET_TASK) && job.prompt.includes("NOTES-SECRET-456"));
+    const argv = JSON.stringify([plan.command, ...plan.args, ...job.args]);
+    assert.ok(!argv.includes("TASK-TEXT") && !argv.includes("NOTES-SECRET"));
+    assert.equal(plan.cwd, runDir);
     assert.equal(plan.gracefulStopMs, 15000);
     assert.equal(plan.agentId, "openclaw");
     assert.deepEqual(plan.env, {});
-    assert.ok(!JSON.stringify(plan.args).includes(os.homedir()) || runDir.startsWith(os.homedir()));
   });
 }
 
@@ -155,7 +165,7 @@ async function runFake(documentText) {
     const child = spawn(plan.command, plan.args, { cwd: plan.cwd, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     child.stdout.on("data", (c) => (out += c));
-    child.stdin.end(plan.stdin);
+    child.stdin.write(plan.stdin); // the runner needs this pipe open until the work is done
     await new Promise((resolve) => child.on("close", resolve));
     for (const line of out.split("\n")) plan.parseLine(line, "stdout");
     const events = await plan.onOutputEnd({ exitCode: 0 });
@@ -177,4 +187,252 @@ test("a fake openclaw that prints no JSON is never finished", async () => {
   const { events } = await runFake("Segmentation fault\n");
   assert.notEqual(outcomeOf(events ?? []), "completed");
   assert.ok(!(events ?? []).some((e) => e.type === "result"));
+});
+
+// ---- feature detection (read from `agent exec --help`) --------------------------------------------------------
+
+test("taskFeaturesFromHelp: --config-override and --timeout are found in the help text, and only there", () => {
+  const help = "Usage: openclaw agent exec [options]\n  --message-file <f>\n  --json\n  --cwd <dir>\n  --timeout <seconds>\n  --config-override <json>\n";
+  assert.deepEqual(taskFeaturesFromHelp(help), { configOverride: true, timeout: true });
+  assert.deepEqual(taskFeaturesFromHelp("  --timeout <seconds>\n"), { configOverride: false, timeout: true });
+  assert.deepEqual(taskFeaturesFromHelp("  --config-override <json>\n"), { configOverride: true, timeout: false });
+  // a longer word that merely starts the same does not count
+  assert.deepEqual(taskFeaturesFromHelp("--timeout-ms --config-overrides-file"), { configOverride: false, timeout: false });
+  assert.deepEqual(taskFeaturesFromHelp(""), { configOverride: false, timeout: false });
+  assert.deepEqual(taskFeaturesFromHelp(undefined), { configOverride: false, timeout: false });
+});
+
+// ---- the runner's small pure parts ----------------------------------------------------------------------------
+
+test("runner: the job line is checked, the stop time is the budget plus 30 s, and the exit code is openclaw's", () => {
+  assert.deepEqual(parseJobLine(JSON.stringify({ openclawPath: "/x/oc", args: ["a"], prompt: "p", cwd: "/c", budgetSeconds: 60 })), {
+    ok: true,
+    job: { openclawPath: "/x/oc", args: ["a"], prompt: "p", cwd: "/c", budgetSeconds: 60 }
+  });
+  for (const bad of ["not json", "[]", "null", JSON.stringify({ args: [], prompt: "p", cwd: "/c", budgetSeconds: 1 }),
+    JSON.stringify({ openclawPath: "/x", args: "no", prompt: "p", cwd: "/c", budgetSeconds: 1 }),
+    JSON.stringify({ openclawPath: "/x", args: [], prompt: 5, cwd: "/c", budgetSeconds: 1 }),
+    JSON.stringify({ openclawPath: "/x", args: [], prompt: "p", cwd: "/c", budgetSeconds: "soon" })]) {
+    assert.equal(parseJobLine(bad).ok, false, bad);
+  }
+  assert.equal(STOP_AFTER_EXTRA_SECONDS, 30);
+  assert.equal(GRACE_BEFORE_KILL_MS, 10000);
+  assert.equal(stopAfterMs(600), 630000);
+  assert.equal(exitCodeAfter(0, null), 0);
+  assert.equal(exitCodeAfter(2, null), 2);
+  assert.equal(exitCodeAfter(null, "SIGTERM"), 143);
+  assert.equal(exitCodeAfter(null, "SIGKILL"), 137);
+});
+
+test("no server file imports a task runner (in the packed app the server is one file, and a runner checks 'am I the main file?')", async () => {
+  const files = [];
+  async function walk(dir) {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) await walk(full);
+      else if (entry.name.endsWith(".js") || entry.name.endsWith(".mjs")) files.push(full);
+    }
+  }
+  await walk(path.resolve("server"));
+  assert.ok(files.length > 20);
+  for (const file of files) {
+    if (/task-runner\.mjs$/.test(file)) continue; // the runners themselves
+    const source = await readFile(file, "utf8");
+    // an import or dynamic import of a runner; a plain path string (as hermes.js and openclaw-task.js build) is fine
+    assert.ok(!/(from\s+|import\s*\(\s*)["'][^"']*task-runner(\.mjs)?["']/.test(source), `${file} imports a task runner`);
+  }
+});
+
+// ---- the runner against a fake `openclaw` -----------------------------------------------------------------------
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function waitFor(check, ms = 5000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const value = await check();
+    if (value) return value;
+    await sleep(25);
+  }
+  return null;
+}
+const readPid = async (file) => waitFor(async () => {
+  try {
+    const n = Number((await readFile(file, "utf8")).trim());
+    return n > 1 ? n : null;
+  } catch {
+    return null;
+  }
+});
+
+// A fake openclaw (a Node script). `body` runs with `dir` (for pid files). It first records its own pid and its argv/stdin.
+async function makeFake(dir, body) {
+  const fake = path.join(dir, "openclaw");
+  await writeFile(
+    fake,
+    `#!${process.execPath}
+import { writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+const dir = ${JSON.stringify(dir)};
+writeFileSync(dir + "/fake.pid", String(process.pid));
+let input = "";
+process.stdin.on("data", (c) => (input += c));
+const stdinDone = new Promise((resolve) => process.stdin.on("end", resolve));
+${body}
+`
+  );
+  await chmod(fake, 0o755);
+  return fake;
+}
+const job = (fake, dir, extra = {}) => `${JSON.stringify({ openclawPath: fake, args: ["agent", "exec", "--json"], prompt: "PROMPT-TEXT", cwd: dir, budgetSeconds: 600, ...extra })}\n`;
+function startRunner(line) {
+  const child = spawn(process.execPath, [RUNNER_PATH], { stdio: ["pipe", "pipe", "pipe"] });
+  const seen = { out: "", err: "", code: undefined };
+  child.stdout.on("data", (c) => (seen.out += c));
+  child.stderr.on("data", (c) => (seen.err += c));
+  const closed = new Promise((resolve) => child.on("close", (code, signal) => { seen.code = code; seen.signal = signal; resolve(seen); }));
+  if (line !== null) child.stdin.write(line);
+  return { child, seen, closed };
+}
+async function inTempDir(fn) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "oc-runner-"));
+  try {
+    await fn(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test("runner: a normal run passes the prompt on stdin, passes output through, and exits with openclaw's code", async () => {
+  await inTempDir(async (dir) => {
+    const fake = await makeFake(dir, `await stdinDone;
+process.stdout.write("DOC:" + input + "\\n");
+process.stderr.write("ERR-LINE\\n");
+writeFileSync(dir + "/argv.json", JSON.stringify(process.argv.slice(2)));
+process.exit(7);`);
+    const { child, seen, closed } = startRunner(job(fake, dir));
+    await closed;
+    assert.equal(seen.code, 7);
+    assert.equal(seen.out, "DOC:PROMPT-TEXT\n");
+    assert.match(seen.err, /ERR-LINE/);
+    assert.deepEqual(JSON.parse(await readFile(path.join(dir, "argv.json"), "utf8")), ["agent", "exec", "--json"]);
+    assert.equal(child.exitCode, 7);
+  });
+});
+
+test("runner: the task text is in argv of neither process", async () => {
+  await inTempDir(async (dir) => {
+    const fake = await makeFake(dir, `writeFileSync(dir + "/cmdline.txt", process.argv.join(" ")); await stdinDone; process.exit(0);`);
+    const { child, closed } = startRunner(job(fake, dir, { prompt: "ARGV-SECRET-999" }));
+    assert.ok(!child.spawnargs.join(" ").includes("ARGV-SECRET-999"));
+    await closed;
+    assert.ok(!(await readFile(path.join(dir, "cmdline.txt"), "utf8")).includes("ARGV-SECRET-999"));
+  });
+});
+
+test("runner: when stdin closes, openclaw gets SIGTERM, and a child it started that follows SIGTERM is gone too; exit waits for it", async () => {
+  await inTempDir(async (dir) => {
+    const fake = await makeFake(dir, `
+const kid = spawn(process.execPath, ["-e", "require('fs').writeFileSync(" + JSON.stringify(dir + "/kid.pid") + ", String(process.pid)); setInterval(()=>{},1000); process.on('SIGTERM',()=>process.exit(0))"], { stdio: "ignore" });
+process.on("SIGTERM", () => { kid.kill("SIGTERM"); kid.once("exit", () => process.exit(143)); });
+setInterval(() => {}, 1000);`);
+    const { child, closed, seen } = startRunner(job(fake, dir));
+    const fakePid = await readPid(path.join(dir, "fake.pid"));
+    const kidPid = await readPid(path.join(dir, "kid.pid"));
+    assert.ok(fakePid && kidPid);
+    child.stdin.end();
+    await closed;
+    assert.equal(seen.code, 143);
+    assert.equal(alive(fakePid), false);
+    assert.equal(await waitFor(() => !alive(kidPid), 2000), true, "the child it started is gone");
+    assert.doesNotMatch(seen.err, /may still be running/);
+  });
+});
+
+test("runner: SIGTERM, SIGINT and SIGHUP to the runner each stop openclaw with SIGTERM", { skip: process.platform === "win32" }, async () => {
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+    await inTempDir(async (dir) => {
+      const fake = await makeFake(dir, `process.on("SIGTERM", () => process.exit(143)); setInterval(() => {}, 1000);`);
+      const { child, closed, seen } = startRunner(job(fake, dir));
+      const fakePid = await readPid(path.join(dir, "fake.pid"));
+      child.kill(signal);
+      child.kill(signal); // a second stop while stopping changes nothing
+      await closed;
+      assert.equal(seen.code, 143, signal);
+      assert.equal(alive(fakePid), false, signal);
+    });
+  }
+});
+
+test("runner: a fake that ignores SIGTERM is ended with SIGKILL after about 10 s, one stderr line says a program may still be running, and the runner does not leave earlier", { timeout: 30000, skip: process.platform === "win32" }, async () => {
+  await inTempDir(async (dir) => {
+    const fake = await makeFake(dir, `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`);
+    const { child, closed, seen } = startRunner(job(fake, dir));
+    const fakePid = await readPid(path.join(dir, "fake.pid"));
+    const started = Date.now();
+    child.stdin.end();
+    await sleep(3000);
+    assert.equal(seen.code, undefined, "still waiting for openclaw to end");
+    assert.equal(alive(fakePid), true);
+    await closed;
+    const took = Date.now() - started;
+    assert.ok(took >= GRACE_BEFORE_KILL_MS - 500 && took < GRACE_BEFORE_KILL_MS + 5000, `took ${took} ms`);
+    assert.equal(alive(fakePid), false);
+    assert.equal(seen.err.split("\n").filter((line) => /may still be running/.test(line)).length, 1);
+  });
+});
+
+test("runner: when the program that started it is killed with SIGKILL, openclaw is gone within 3 s", { timeout: 20000, skip: process.platform === "win32" }, async () => {
+  await inTempDir(async (dir) => {
+    const fake = await makeFake(dir, `process.on("SIGTERM", () => process.exit(143)); setInterval(() => {}, 1000);`);
+    const parentFile = path.join(dir, "parent.mjs");
+    await writeFile(
+      parentFile,
+      `import { spawn } from "node:child_process";
+const runner = spawn(process.execPath, [${JSON.stringify(RUNNER_PATH)}], { stdio: ["pipe", "inherit", "inherit"] });
+runner.stdin.write(${JSON.stringify(job(fake, dir))});
+setInterval(() => {}, 1000);`
+    );
+    const parent = spawn(process.execPath, [parentFile], { stdio: "ignore" });
+    const fakePid = await readPid(path.join(dir, "fake.pid"));
+    assert.ok(fakePid && alive(fakePid));
+    parent.kill("SIGKILL");
+    const gone = await waitFor(() => !alive(fakePid), 3000);
+    assert.equal(gone, true, "the fake openclaw is gone");
+  });
+});
+
+test("runner: stdin closed before the job line starts nothing and exits 130; bad JSON exits 2; a missing openclaw exits 127", async () => {
+  await inTempDir(async (dir) => {
+    const early = startRunner(null);
+    early.child.stdin.end();
+    assert.equal((await early.closed).code, 130);
+
+    const bad = startRunner("this is not json\n");
+    const badSeen = await bad.closed;
+    assert.equal(badSeen.code, 2);
+    assert.match(badSeen.err, /job/i);
+
+    const missing = startRunner(job(path.join(dir, "no-such-openclaw"), dir));
+    const missingSeen = await missing.closed;
+    assert.equal(missingSeen.code, 127);
+    assert.match(missingSeen.err, /openclaw/i);
+  });
+});
+
+test("buildTaskRun: the time left can only shorten the limit", async () => {
+  const plan = async (budgetSeconds) => {
+    const made = await openclaw.buildTaskRun({ taskId: "t1", task: "x", access: "full", budgetSeconds, detected: { path: "/bin/openclaw" }, runDir: "/tmp/run" });
+    const job = JSON.parse(made.stdin);
+    return [job.budgetSeconds, job.args[job.args.indexOf("--timeout") + 1], made.timeoutMs];
+  };
+  assert.deepEqual(await plan(300.9), [300, "300", 360000]);
+  for (const other of [undefined, 0, -5, NaN, 99999]) assert.deepEqual(await plan(other), [1800, "1800", 1860000]);
 });

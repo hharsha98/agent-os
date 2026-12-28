@@ -41,6 +41,9 @@ Every row is done with the real program and a throwaway Agent OS folder. Record 
 | The question left open in the Claude desktop app | bug: after it expired the pop-up stayed open and give_task kept waiting. Fix written, real 10-minute check still open |
 | OpenClaw 2026.12.22 installed through Setup | installed; the model step failed twice: Setup changes a setting while OpenClaw's service is still restarting. Finished by hand with the same two commands, then it answered in about 5 s. Fix being built |
 | OpenClaw limited per task (`agent exec`, tested by hand) | talk: no tools; web: a page yes, a file no; full: files and commands work. SIGTERM ends the running command within about 1 s, SIGKILL leaves it running. No screen control without its Mac app |
+| Full access with the real Hermes (8a8390d): a file, a web page, Calculator and a new file in one task | passed in 65 s after one Yes on the page: 58 x 17 = 986 read from the window, result file correct. Quitting Calculator by script was refused as a risky step, and Hermes said it was still open |
+| Full access, Stop while commands run (8a8390d) | passed: a background command and one Hermes was waiting for were both gone within a second, and Hermes confirmed the end |
+| Full access, changes over HTTP while it works (8a8390d) | refused with 409: Yes to a task, machine control on, allow-start on, a second task. The message for the second task was unreadable in the chat; fix being built |
 | LoopBay | fixed address and key | connect, one task with Yes, one with No, answer |
 | Codex | plug-in | one task, answer (sparingly: small quota) |
 | Cursor | plug-in | one task, answer |

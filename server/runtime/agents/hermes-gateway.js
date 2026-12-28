@@ -270,6 +270,10 @@ export function workState(resumed) {
 // Ending the turn does not end the commands Hermes started in the background. Hermes lists them (process.list) and can
 // stop all of a session's own (process.stop). A program that detached itself (nohup, setsid) is not in that list.
 
+// Hermes does not answer process.list / process.stop for a session that runs with its own settings (ignore_user_config): code 4001 with exactly this
+// message. Nothing else counts (Hermes's other errors may be private or mean something else).
+export const isUnsupported = (error) => error?.code === 4001 && error?.message === "unsupported_projection";
+
 // -> { ok, running: [{ command }] }. ok is false when Hermes does not know the call or does not answer in the known shape;
 // `why` then says how it failed (a code, never Hermes's own text: that may hold private details).
 export async function listProcesses(gateway, sessionId, { timeoutMs = 3000 } = {}) {
@@ -282,7 +286,7 @@ export async function listProcesses(gateway, sessionId, { timeoutMs = 3000 } = {
     return { ok: true, running };
   } catch (error) {
     const code = Number.isInteger(error?.code) ? `code ${error.code}` : null;
-    return { ok: false, running: [], why: error?.timedOut ? "no answer in time" : code || "connection lost" };
+    return { ok: false, running: [], why: error?.timedOut ? "no answer in time" : code || "connection lost", ...(isUnsupported(error) ? { unsupported: true } : {}) };
   }
 }
 
@@ -295,34 +299,42 @@ export async function listProcessesSurely(gateway, sessionId, { timeoutMs = 3000
   }
 }
 
-// Stops the session's commands and waits until none is listed as running. True only when Hermes itself says so.
-export async function endProcesses(gateway, sessionId, { waitMs = 3000 } = {}) {
+// Stops the session's commands and waits until none is listed as running. -> { ended, unsupported }: `ended` is true only when Hermes itself says so;
+// `unsupported` when Hermes answered with its 4001 "unsupported_projection" (it cannot say anything about this session's programs).
+async function endProcessesDetailed(gateway, sessionId, { waitMs = 3000 } = {}) {
   const deadline = Date.now() + waitMs;
   const quick = { timeoutMs: Math.max(1000, waitMs) };
   try {
     await gateway.rpc("process.stop", { session_id: sessionId }, quick);
-  } catch {
-    return false; // unknown to this Hermes, or it failed: never "ended"
+  } catch (error) {
+    return { ended: false, unsupported: isUnsupported(error) }; // unknown to this Hermes, or it failed: never "ended"
   }
   for (;;) {
     const listed = await listProcesses(gateway, sessionId, quick);
-    if (!listed.ok) return false;
-    if (!listed.running.length) return true;
-    if (Date.now() >= deadline) return false;
+    if (!listed.ok) return { ended: false, unsupported: listed.unsupported === true };
+    if (!listed.running.length) return { ended: true, unsupported: false };
+    if (Date.now() >= deadline) return { ended: false, unsupported: false };
     await sleep(200);
   }
+}
+
+// The same, as a plain yes / no. True only when Hermes itself says so.
+export async function endProcesses(gateway, sessionId, options) {
+  return (await endProcessesDetailed(gateway, sessionId, options)).ended;
 }
 
 // Interrupts a session and waits for it to stop. A session.interrupt fails with "stale_generation" unless it names
 // the current generation, so session.resume always comes first and its number is the one used. The interrupt is sent
 // again for a new generation (text that was still waiting has begun by then).
 // `ended` is true only when Hermes itself says that nothing runs and nothing waits. With `processes` (a full task) it
-// also needs the session's commands to be stopped and gone.
-// -> { interrupted: boolean, ended: boolean }
+// also needs the session's commands to be stopped and gone. When Hermes cannot speak about them at all (a session with its own settings: 4001
+// "unsupported_projection") and the turn itself is idle, the answer says so: { ended: false, idle: true, programsUnsupported: true }.
+// -> { interrupted: boolean, ended: boolean, idle?, programsUnsupported? }
 export async function interruptSession(gateway, sessionId, { waitMs = 4000, processes = false, processWaitMs = 3000 } = {}) {
   const result = await interruptTurn(gateway, sessionId, { waitMs });
   if (!processes || !result.ended) return result;
-  return { ...result, ended: await endProcesses(gateway, sessionId, { waitMs: processWaitMs }) };
+  const stopped = await endProcessesDetailed(gateway, sessionId, { waitMs: processWaitMs });
+  return stopped.unsupported ? { ...result, ended: false, idle: true, programsUnsupported: true } : { ...result, ended: stopped.ended };
 }
 
 async function interruptTurn(gateway, sessionId, { waitMs }) {
@@ -357,7 +369,7 @@ export async function interruptHermesSession({ hermesPath, env, sessionId, timeo
   try {
     gateway = await connectGateway({ hermesPath, env, timeoutMs });
     const result = await interruptSession(gateway, sessionId, { waitMs: Math.max(1000, timeoutMs - 1000), processes });
-    return { ended: result.ended };
+    return { ended: result.ended, ...(result.programsUnsupported === true ? { idle: true, programsUnsupported: true } : {}) };
   } catch (error) {
     // `noGateway`: Hermes itself said "gateway absent" (see runAttach); a slow, busy or failing attach proves nothing.
     return { ended: false, error: String(error?.message || "Hermes could not be interrupted."), ...(error?.noGateway === true ? { noGateway: true } : {}) };

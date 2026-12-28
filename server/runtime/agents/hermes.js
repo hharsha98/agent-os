@@ -611,11 +611,23 @@ function parseTaskLine(line) {
       const code = given || errorCodeFor(text);
       return [{ type: "error", text, ...(code ? { code } : {}) }];
     }
-    case "programs":
+    case "programs": {
       // A command a full task started is still running when it ended (or Agent OS could not check). The manager's note reads `data`.
-      return evt.checked === true
-        ? [{ type: "system", text: `A program it started is still running: ${String(evt.command ?? "")}`, data: { leftover: String(evt.command ?? "") } }]
-        : [{ type: "system", text: "Agent OS could not check whether a program it started is still running.", data: { leftoverUnchecked: true, ...(typeof evt.why === "string" && /^[a-z0-9 -]{1,40}$/i.test(evt.why) ? { why: evt.why } : {}) } }];
+      if (evt.checked !== true) {
+        return [{ type: "system", text: "Agent OS could not check whether a program it started is still running.", data: { leftoverUnchecked: true, ...(typeof evt.why === "string" && /^[a-z0-9 -]{1,40}$/i.test(evt.why) ? { why: evt.why } : {}) } }];
+      }
+      // pid and start (never shown) say exactly which program it is, for the later Stop; both or none. A wrapper (the shell around a command) is never worded.
+      const exact = Number.isInteger(evt.pid) && evt.pid > 1 && typeof evt.start === "string" && evt.start.length > 0 && evt.start.length <= 40;
+      const wrapper = exact && evt.wrapper === true;
+      const command = String(evt.command ?? "");
+      return [
+        {
+          type: "system",
+          text: wrapper ? "A shell it started is still running." : `A program it started is still running: ${command}`,
+          data: { leftover: command, ...(exact ? { pid: evt.pid, start: evt.start } : {}), ...(wrapper ? { wrapper: true } : {}) }
+        }
+      ];
+    }
     case "ask":
     case "asked":
     case "system": {

@@ -89,7 +89,9 @@ export const FULL_TOOLS = {
 //   closeError            session.close answers "method not found" (as on the real version)
 //   processes             background commands the session owns: [{ session_id, command, status }]; process.list shows them,
 //                         process.stop ends them (unless processStop is "fails" = they stay, or "missing" = Hermes lacks the call)
-//   processList           "missing" -> process.list answers "method not found"
+//   processList           "missing" -> process.list answers "method not found"; "unsupported" -> code 4001 "unsupported_projection" (a session
+//                         that runs with its own settings); "unsupported-other" -> code 4001 with another message
+//   processStop           the same three words for process.stop, and "fails"
 //   processListFails      how many times process.list fails first (with Hermes's code 5010), then it answers
 //   staleOnce             the first session.interrupt fails with stale_generation and the generation moves on
 export async function startFakeGateway(script = {}) {
@@ -171,10 +173,14 @@ export async function startFakeGateway(script = {}) {
           return reply({ ok: true });
         case "process.list":
           if (script.processList === "missing") return fail(-32601, "Method not found");
+          if (script.processList === "unsupported") return fail(4001, "unsupported_projection");
+          if (script.processList === "unsupported-other") return fail(4001, "unsupported_projection_x");
           if (script.processListFails > 0) return (script.processListFails -= 1), fail(5010, "private detail /Users/someone");
           return reply({ processes: state.processes });
         case "process.stop":
           if (script.processStop === "missing") return fail(-32601, "Method not found");
+          if (script.processStop === "unsupported") return fail(4001, "unsupported_projection");
+          if (script.processStop === "unsupported-other") return fail(4001, "unsupported_projection_x");
           if (script.processStop !== "fails") for (const entry of state.processes) entry.status = "exited";
           return reply({ killed: state.processes.length, delegations: 0 });
         case "session.close":

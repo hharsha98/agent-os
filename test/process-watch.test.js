@@ -2,7 +2,7 @@
 // for OpenClaw, the commands it starts while a question to the person is open.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createChildrenWatch, createTerminalWatch, isShell, listProcesses } from "../server/runtime/agents/process-watch.js";
+import { cleanUpLeftovers, createChildrenWatch, createTerminalWatch, createWorkerWatch, isShell, listProcesses, readStartTime, rememberDescendants } from "../server/runtime/agents/process-watch.js";
 
 const S = "Mon Dec 28 10:00:00 2026";
 const row = (pid, ppid, command, start = S) => ({ pid, ppid, start, command });
@@ -97,4 +97,160 @@ test("children watch: excluded by exact pid AND start time, never by name: anoth
   const named = createChildrenWatch({ rootPid: 100 });
   named.open([ROOT, GATE], { pid: 200, start: S });
   assert.equal(named.check([ROOT, GATE, row(600, 100, "node /app/openclaw-screen-gate.mjs fake")]).ok, false);
+});
+
+// ---- the program of a Hermes task that runs with its own settings (python3 -m agent.managed_worker) ---------------------------
+const GW = row(500, 1, "/opt/py/bin/python3 -m hermes_cli gateway run");
+const OLD_WORKER = row(550, 500, "/opt/py/bin/python3 -m agent.managed_worker", "Mon Dec 28 09:00:00 2026");
+const WORKER = row(600, 500, "/opt/py/bin/python3 -m agent.managed_worker", "Mon Dec 28 10:05:00 2026");
+const SHELL = row(701, 600, "/bin/zsh -lic set +m; __hermes_exit_file=/tmp/x sleep 71", "Mon Dec 28 10:05:03 2026");
+const SLEEP = row(702, 701, "sleep 71", "Mon Dec 28 10:05:03 2026");
+const SHELL_ORPHAN = { ...SHELL, ppid: 1 }; // the worker is gone: launchd has it now
+const withBase = () => {
+  const watch = createWorkerWatch({ hermesHome: "/Users/h/.hermes" });
+  watch.baseline([GW, OLD_WORKER]);
+  return watch;
+};
+
+test("worker watch: a background command outlives the worker; it stays known through its ppid 1, and words show the leaf", () => {
+  const watch = withBase();
+  watch.look([GW, OLD_WORKER, WORKER]);
+  watch.look([GW, OLD_WORKER, WORKER, SHELL, SLEEP]);
+  const after = [GW, OLD_WORKER, SHELL_ORPHAN, SLEEP]; // worker has ended
+  watch.look(after);
+  assert.equal(watch.problem(), null);
+  assert.deepEqual(watch.alive(after).map((e) => e.pid), [701, 702], "both shell and child are known");
+  assert.deepEqual(watch.leaves(after).map((e) => e.command), ["sleep 71"], "only the child is worded, never the wrapper line");
+  const shellOnly = [GW, SHELL_ORPHAN];
+  assert.deepEqual(watch.leaves(shellOnly).map((e) => e.pid), [701], "a shell whose child is gone is itself the leaf");
+});
+
+test("worker watch: nothing left after the worker -> nothing alive and no problem", () => {
+  const watch = withBase();
+  watch.look([GW, WORKER, SHELL, SLEEP]);
+  watch.look([GW]);
+  assert.deepEqual(watch.alive([GW]), []);
+  assert.equal(watch.problem(), null);
+});
+
+test("worker watch: the worker that was already there at the baseline is never ours (pid AND start)", () => {
+  const watch = withBase();
+  watch.look([GW, OLD_WORKER]);
+  assert.equal(watch.problem(), "not seen");
+  const reused = createWorkerWatch();
+  reused.baseline([GW, OLD_WORKER]);
+  reused.look([GW, { ...OLD_WORKER, start: "Mon Dec 28 10:06:00 2026" }]); // same pid, another start: a new worker
+  assert.equal(reused.problem(), null);
+});
+
+test("worker watch: two new workers -> ambiguous; none ever -> not seen; baseline or every look failed -> no look", () => {
+  const two = withBase();
+  two.look([GW, WORKER, row(650, 500, "/opt/py/bin/python3 -m agent.managed_worker --x", "Mon Dec 28 10:05:01 2026")]);
+  assert.equal(two.problem(), "ambiguous");
+  const none = withBase();
+  none.look([GW]);
+  assert.equal(none.problem(), "not seen");
+  const noBase = createWorkerWatch();
+  noBase.baseline(null);
+  noBase.look([GW, WORKER]);
+  assert.equal(noBase.problem(), "no look");
+  const failing = withBase();
+  failing.look(null);
+  failing.look(undefined);
+  assert.equal(failing.problem(), "no look");
+  assert.equal(withBase().problem(), "no look", "no look at all");
+  const some = withBase();
+  some.look(null);
+  some.look([GW, WORKER]);
+  assert.equal(some.problem(), null, "one good look is enough");
+});
+
+test("worker watch: a failed look changes nothing that is known; a program with a reused pid and another start is not alive", () => {
+  const watch = withBase();
+  watch.look([GW, WORKER, SHELL, SLEEP]);
+  watch.look(null);
+  const reused = [GW, { ...SHELL_ORPHAN, start: "Mon Dec 28 11:00:00 2026" }, { ...SLEEP, start: "Mon Dec 28 11:00:00 2026" }];
+  assert.deepEqual(watch.alive(reused), []);
+  assert.deepEqual(watch.alive(null), []);
+});
+
+test("worker watch: Hermes's own screen driver and what is below it are not a program of the task", () => {
+  const watch = withBase();
+  const driver = row(800, 600, "/Users/h/.hermes/tools/cua-driver-0.4/bin/cua-driver serve", "Mon Dec 28 10:05:01 2026");
+  const below = row(801, 800, "/usr/bin/screencapture -x", "Mon Dec 28 10:05:02 2026");
+  const other = row(810, 600, "/Library/x/tools/cua-driver-0.4/bin/cua-driver serve", "Mon Dec 28 10:05:01 2026");
+  const rows = [GW, WORKER, driver, below, SHELL];
+  watch.look(rows);
+  assert.deepEqual(watch.alive(rows).map((e) => e.pid), [701]);
+  const homed = createWorkerWatch({ hermesHome: "/opt/hh" });
+  homed.baseline([GW]);
+  const own = row(820, 600, "/opt/hh/tools/cua-driver-9/cua-driver", "Mon Dec 28 10:05:01 2026");
+  homed.look([GW, WORKER, own, row(821, 820, "child", "Mon Dec 28 10:05:02 2026"), other]);
+  assert.deepEqual(homed.alive([GW, WORKER, own, row(821, 820, "child", "Mon Dec 28 10:05:02 2026"), other]).map((e) => e.pid), [810], "only the path in HERMES_HOME or ~/.hermes/tools counts");
+});
+
+test("worker watch: commandRunning is true only when a shell lives below the worker", () => {
+  const watch = withBase();
+  watch.look([GW, WORKER]);
+  assert.equal(watch.commandRunning([GW, WORKER]), false);
+  const helper = row(900, 600, "/opt/py/bin/python3 -c helper", "Mon Dec 28 10:05:01 2026");
+  assert.equal(watch.commandRunning([GW, WORKER, helper]), false, "the worker's own helper is no command");
+  assert.equal(watch.commandRunning([GW, WORKER, helper, SHELL, SLEEP]), true);
+  assert.equal(watch.commandRunning([GW, OLD_WORKER, SHELL_ORPHAN]), false, "a shell with no new worker above it is not ours to say");
+  assert.equal(watch.commandRunning(null), null, "unreadable is not a No: the caller asks");
+});
+
+test("worker watch: protected pids are the worker, its gateway and never pid 1", () => {
+  const watch = withBase();
+  watch.look([GW, WORKER, SHELL]);
+  const protectedPids = watch.protectedPids([GW, WORKER, SHELL]);
+  assert.ok(protectedPids.has(600) && protectedPids.has(500));
+  assert.ok(!protectedPids.has(701));
+});
+
+// ---- ending remembered programs (moved from the OpenClaw runner) -------------------------------------------------------------
+
+test("cleanUpLeftovers (shared): ends shell AND child by exact pid and start; a reused pid is never signalled; pid <= 1, ourselves and protected pids never", async () => {
+  const live = new Map([[701, "S1"], [702, "S1"], [703, "NEW"], [704, "S1"], [1, "S1"], [process.pid, "S1"]]);
+  const sent = [];
+  const kill = (pid, signal) => {
+    sent.push([pid, signal]);
+    if (signal === "SIGTERM" || signal === "SIGKILL") live.delete(pid);
+  };
+  const readStart = async (pid) => (live.has(pid) ? { state: "ok", start: live.get(pid) } : { state: "gone" });
+  const entries = [
+    { pid: 701, start: "S1", command: "zsh" },
+    { pid: 702, start: "S1", command: "sleep 71" },
+    { pid: 703, start: "OLD", command: "reused" },
+    { pid: 704, start: "S1", command: "gateway" },
+    { pid: 1, start: "S1", command: "init" },
+    { pid: process.pid, start: "S1", command: "me" }
+  ];
+  const result = await cleanUpLeftovers(entries, { kill, readStart, sleep: async () => {}, protect: new Set([704]) });
+  assert.deepEqual(sent, [[701, "SIGTERM"], [702, "SIGTERM"]]);
+  assert.deepEqual(result.ended.map((e) => e.pid), [701, 702]);
+  assert.deepEqual(result.stuck, []);
+  assert.equal(live.get(703), "NEW");
+});
+
+test("cleanUpLeftovers (shared): one that ignores SIGTERM gets SIGKILL after the wait; one that cannot be ended is reported as stuck", async () => {
+  let clock = 0;
+  const live = new Map([[10, "A"], [11, "A"]]);
+  const sent = [];
+  const kill = (pid, signal) => {
+    sent.push([pid, signal]);
+    if (signal === "SIGKILL" && pid === 10) live.delete(pid);
+  };
+  const readStart = async (pid) => (live.has(pid) ? { state: "ok", start: "A" } : { state: "gone" });
+  const result = await cleanUpLeftovers([{ pid: 10, start: "A", command: "a" }, { pid: 11, start: "A", command: "b" }], { kill, readStart, sleep: async (ms) => (clock += ms), now: () => clock });
+  assert.ok(sent.some(([pid, s]) => pid === 10 && s === "SIGKILL"));
+  assert.deepEqual(result.ended.map((e) => e.pid), [10]);
+  assert.deepEqual(result.stuck.map((e) => e.pid), [11]);
+});
+
+test("rememberDescendants and readStartTime are the shared ones", async () => {
+  const remembered = new Map();
+  rememberDescendants([GW, WORKER, SHELL, SLEEP], remembered, 600);
+  assert.deepEqual([...remembered.values()].map((e) => e.pid), [701, 702]);
+  assert.deepEqual(await readStartTime(1, (c, a, o, cb) => cb(null, " Mon Dec 28 10:00:00 2026\n")), { state: "ok", start: "Mon Dec 28 10:00:00 2026" });
 });

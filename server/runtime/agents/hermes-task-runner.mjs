@@ -25,7 +25,7 @@ import { TOOL_GROUPS } from "./hermes-task-tools.js";
 import { secretPlace } from "./secret-places.js";
 import { ASK_TIMEOUT_MS, createQuestionDesk } from "./step-questions.js";
 import { ancestorsOf, defaultProcessList, findAiInside, plainRole } from "./screen-guards.js";
-import { createTerminalWatch, listProcesses as listProcessesWithStart } from "./process-watch.js";
+import { cleanUpLeftovers, createTerminalWatch, createWorkerWatch, listProcesses as listProcessesWithStart } from "./process-watch.js";
 import { fullAppGroup } from "../tasks/apps.js";
 
 export { secretPlace, TOOL_GROUPS };
@@ -35,6 +35,9 @@ const OPEN_APP_SETTLE_MS = 1200;
 const STOP_WAIT_MS = 4000;
 // The quick "can Hermes serve a model right now?" question. A slow answer is treated as no answer.
 const MODEL_CHECK_MS = 20000;
+// A task with its own settings: how long (in 300 ms looks) the worker's helpers get to end, and how many programs are told.
+const PROGRAMS_WAIT_LOOKS = 10;
+const PROGRAMS_MAX = 20;
 const META_TOOLS = ["tool_search", "tool_describe", "tool_call"];
 
 // The tools Hermes may report as switched on (session.create's info.tools), per kind of task. Web gets exactly the two
@@ -644,8 +647,17 @@ export function startTask(job, io, deps = {}) {
   const psWithStart = deps.processWithStart || listProcessesWithStart;
   let terminalTimer = null;
   let terminalsReported = false;
+  // A task with its own settings: Hermes runs it in a worker program of its own and says nothing about its commands (process.list and process.stop answer
+  // 4001), so the programs of the task are found in this same list (one look serves both watches). Used only once `watching` is true.
+  const workerWatch = full ? createWorkerWatch({ hermesHome: env.HERMES_HOME || null }) : null;
+  let watching = false;
+  const freshRows = () => Promise.resolve().then(() => psWithStart()).catch(() => null);
+  const pause = deps.sleep || sleep;
   if (terminalWatch) {
-    const lookOnce = () => Promise.resolve(psWithStart()).then((rows) => terminalWatch.look(rows)).catch(() => {});
+    const lookOnce = () => freshRows().then((rows) => {
+      terminalWatch.look(rows);
+      workerWatch.look(rows);
+    });
     lookOnce();
     terminalTimer = setInterval(lookOnce, deps.terminalLookMs ?? 1000);
     terminalTimer.unref?.();
@@ -880,9 +892,18 @@ export function startTask(job, io, deps = {}) {
     });
     // A full task: a dangerous command is no longer refused at once. The PERSON is asked; Yes is "once", anything else No.
     if (full && verdict.dangerous && !stopping && !violation) {
-      // A command of this task that is still running (Hermes's own list) means the helper has gone on: No at once.
-      const listed = await listProcesses(gateway, sessionId, { timeoutMs: 2000 }).catch(() => ({ ok: false }));
-      const yes = listed.ok && listed.running.length ? desk.refuse("other_step") : await askPerson({ kind: "command", text: command });
+      // A command of this task that is still running (Hermes's own list; with its own settings: a shell below the worker) means the helper has
+      // gone on: No at once. A look that fails asks the person.
+      let running = false;
+      if (watching) {
+        const rows = await freshRows();
+        workerWatch.look(rows);
+        running = workerWatch.commandRunning(rows) === true;
+      } else {
+        const listed = await listProcesses(gateway, sessionId, { timeoutMs: 2000 }).catch(() => ({ ok: false }));
+        running = listed.ok && listed.running.length > 0;
+      }
+      const yes = running ? desk.refuse("other_step") : await askPerson({ kind: "command", text: command });
       verdict = yes ? { allow: true, why: "the person said Yes to this step" } : { allow: false, why: "the person was asked and did not say Yes" };
     }
     // An input into a terminal or an editor (an "ask" app the person said Yes to): refused while an AI works inside it, or
@@ -990,17 +1011,95 @@ export function startTask(job, io, deps = {}) {
   // gone, or does not get there, a new one is opened once and the interrupt is made there: a lost connection must
   // never leave Hermes working.
   async function interruptNow() {
+    const result = await interruptHermes();
+    // With its own settings Hermes cannot end or list the task's commands, so once it says the turn is idle the programs of the worker are ended here.
+    if (!watching || !(result.ended === true || result.idle === true)) return result;
+    return { ended: await endWorkerPrograms() };
+  }
+
+  async function interruptHermes() {
     if (!sessionId) return { ended: true };
     if (gateway) {
       try {
         const result = await interruptSession(gateway, sessionId, { waitMs: STOP_WAIT_MS, processes: full });
-        if (result.ended) return result;
+        if (result.ended || result.programsUnsupported) return result;
       } catch {
         // fall through to a new connection
       }
     }
     const fresh = await interruptHermesSession({ hermesPath: job.hermesPath, env, sessionId, timeoutMs: 6000, processes: full });
-    return { ended: Boolean(fresh.ended) };
+    return { ended: Boolean(fresh.ended), ...(fresh.programsUnsupported === true ? { idle: true, programsUnsupported: true } : {}) };
+  }
+
+  // ---- the programs of a task with its own settings ----
+  const programsTold = new Set();
+  let problemTold = false;
+  function tellProblem(why) {
+    if (problemTold) return;
+    problemTold = true;
+    out({ type: "programs", checked: false, why });
+  }
+  // One line per program that still runs, at most 20: the leaves first, then the shells around them (the later Stop must know all, the notes
+  // never show a wrapper).
+  function tellPrograms(rows) {
+    const leaves = workerWatch.leaves(rows);
+    const wrappers = workerWatch.alive(rows).filter((entry) => !leaves.includes(entry));
+    const list = [...leaves.map((entry) => ({ entry, wrapper: false })), ...wrappers.map((entry) => ({ entry, wrapper: true }))];
+    for (const { entry, wrapper } of list.slice(0, PROGRAMS_MAX)) {
+      const key = `${entry.pid}|${entry.start}`;
+      if (programsTold.has(key)) continue;
+      programsTold.add(key);
+      out({ type: "programs", checked: true, command: leftoverCommand(entry.command), pid: entry.pid, start: entry.start, ...(wrapper ? { wrapper: true } : {}) });
+    }
+    if (list.length > PROGRAMS_MAX) tellProblem("too many");
+  }
+  const problemOf = (rows) => (Array.isArray(rows) ? workerWatch.problem() : "no look");
+
+  // The turn is idle: end what the task left running, by exact pid and start time. -> true only when nothing of it lives and nothing is unclear.
+  async function endWorkerPrograms() {
+    let rows = await freshRows();
+    workerWatch.look(rows);
+    const problem = problemOf(rows);
+    if (problem) {
+      tellProblem(problem);
+      return false;
+    }
+    const protect = workerWatch.protectedPids(rows);
+    const tried = new Set();
+    const observe = async () => workerWatch.look(await freshRows());
+    // A program that is ended may start another one on its way out: new ones are looked for and ended too, in up to 3 more rounds.
+    for (let round = 0; round <= 3; round += 1) {
+      const fresh = workerWatch.alive(rows).filter((entry) => !tried.has(`${entry.pid}|${entry.start}`));
+      if (!fresh.length) break;
+      for (const entry of fresh) tried.add(`${entry.pid}|${entry.start}`);
+      await cleanUpLeftovers(fresh, { kill: deps.kill, readStart: deps.readStart, sleep: deps.sleep, now: deps.now, protect, observe });
+      rows = await freshRows();
+      workerWatch.look(rows);
+    }
+    if (!Array.isArray(rows)) {
+      tellProblem("no look");
+      return false;
+    }
+    if (workerWatch.alive(rows).length) {
+      tellPrograms(rows);
+      return false;
+    }
+    return !workerWatch.problem();
+  }
+
+  // A normal end: what the task left running is NOT ended (it may have asked for it) but told. The worker's helpers need a moment to go, so it is
+  // looked at every 300 ms for up to 3 s.
+  async function tellProgramsAtEnd() {
+    let rows = null;
+    for (let looks = 0; looks <= PROGRAMS_WAIT_LOOKS; looks += 1) {
+      rows = await freshRows();
+      workerWatch.look(rows);
+      if (Array.isArray(rows) && !workerWatch.alive(rows).length) break;
+      if (looks < PROGRAMS_WAIT_LOOKS) await pause(300);
+    }
+    const problem = problemOf(rows);
+    if (problem) return tellProblem(problem);
+    if (workerWatch.alive(rows).length) tellPrograms(rows);
   }
 
   async function recover() {
@@ -1131,7 +1230,21 @@ export function startTask(job, io, deps = {}) {
     }
     if (stopping) return stoppedExit();
 
+    // A fresh look at the workers that are already there, right before the task text goes in: the new one is the task's.
+    if (ownSettings && workerWatch) {
+      workerWatch.baseline(await freshRows());
+      watching = true;
+    }
     await gateway.rpc("prompt.submit", { session_id: sessionId, input_id: hex32(), text: String(job.prompt ?? "") });
+    // The worker starts about half a second later and a short turn may be over before the next look, so it is looked for at once.
+    if (watching) {
+      void (async () => {
+        for (let looks = 0; looks < 10 && !finished && !stopping && ["no look", "not seen"].includes(workerWatch.problem()); looks += 1) {
+          await sleep(300);
+          workerWatch.look(await freshRows());
+        }
+      })();
+    }
 
     while (!finalResult && !stopping && !violation && !failure) {
       if (needRecovery) {
@@ -1165,7 +1278,8 @@ export function startTask(job, io, deps = {}) {
     finished = true;
     await queue;
     // A full task that ended normally: say if a command it started still runs. It is not stopped (the task may have asked for it).
-    if (full) {
+    if (watching) await tellProgramsAtEnd();
+    else if (full) {
       const listed = await listProcessesSurely(gateway, sessionId);
       if (!listed.ok) out({ type: "programs", checked: false, why: listed.why });
       else if (listed.running.length) out({ type: "programs", checked: true, command: leftoverCommand(listed.running[0].command) });

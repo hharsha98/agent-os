@@ -21,7 +21,7 @@
 // It must NEVER be imported by server code: in the packed app the whole server is one file, and the "am I the main
 // file?" check below would be true for it. scripts/build-server-bundle.mjs bundles this file as its own entry, and a
 // test scans server/**/*.js for imports of it. The task text goes in on OpenClaw's stdin, never in argv.
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import { chmodSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import net from "node:net";
@@ -30,7 +30,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { killProcessTree } from "../process-tree.js";
 import { askEventLine } from "./openclaw-ask-line.js";
-import { createChildrenWatch, createTerminalWatch, listProcesses } from "./process-watch.js";
+import {
+  END_WAIT_MS,
+  LOOK_EVERY_MS,
+  STUCK_LINES_MAX,
+  cleanUpLeftovers as shared,
+  createChildrenWatch,
+  createTerminalWatch,
+  listProcesses,
+  readStartTime,
+  rememberDescendants
+} from "./process-watch.js";
 import { ASK_TIMEOUT_MS, createQuestionDesk } from "./step-questions.js";
 import { LEFTOVER_ENDED_LINE, LEFTOVER_STUCK_LINE, LEFTOVER_UNCHECKED_LINE } from "./openclaw-leftover-lines.js";
 
@@ -91,112 +101,21 @@ export function parseJobLine(line) {
 
 // ---- programs OpenClaw left running -----------------------------------------------------------------------------------
 
-export { listProcesses };
-export const LOOK_EVERY_MS = 1000;
-export const END_WAIT_MS = 3000;
-const PS_ENV = { ...process.env, LC_ALL: "C" }; // the start time is always written the same way
+export { listProcesses, readStartTime, rememberDescendants };
+export { LOOK_EVERY_MS, END_WAIT_MS, STUCK_LINES_MAX };
 const normal = (text) => String(text).replace(/\s+/g, " ").trim();
 
-// The start time of one process: { state: "ok", start } | { state: "gone" } | { state: "unknown" }.
-export function readStartTime(pid, run = execFile) {
-  return new Promise((resolve) => {
-    try {
-      run("ps", ["-o", "lstart=", "-p", String(pid)], { env: PS_ENV, timeout: 3000, encoding: "utf8" }, (error, stdout) => {
-        const start = normal(stdout || "");
-        if (!error && start) return resolve({ state: "ok", start });
-        // ps ends with 1 and prints nothing when there is no such process.
-        resolve(error && error.code !== 1 ? { state: "unknown" } : start ? { state: "unknown" } : { state: "gone" });
-      });
-    } catch {
-      resolve({ state: "unknown" });
-    }
-  });
-}
-
-// What to remember from one look: every descendant of `rootPid` (while it runs) or of an already remembered program that is
-// still the same one. `remembered` is a Map "pid|start" -> { pid, start, command }.
-export function rememberDescendants(rows, remembered, rootPid, { ownPid = process.pid } = {}) {
-  const byPid = new Map(rows.map((row) => [row.pid, row]));
-  const known = new Set();
-  if (rootPid && byPid.has(rootPid)) known.add(rootPid);
-  for (const entry of remembered.values()) if (byPid.get(entry.pid)?.start === entry.start) known.add(entry.pid);
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const row of rows) {
-      if (row.pid <= 1 || row.pid === ownPid || row.pid === rootPid || known.has(row.pid) || !known.has(row.ppid)) continue;
-      known.add(row.pid);
-      remembered.set(`${row.pid}|${row.start}`, { pid: row.pid, start: row.start, command: row.command });
-      grew = true;
-    }
-  }
-}
-
-// Ends the remembered programs that still run (same pid AND start time). Writes the lines. Never touches pid <= 1 or itself.
+// The shared clean-up (process-watch.js) with OpenClaw's own words on stderr. Never touches pid <= 1 or itself.
 export async function cleanUpLeftovers(entries, deps = {}) {
   const write = deps.write || ((line) => process.stderr.write(line));
-  const kill = deps.kill || ((pid, signal) => process.kill(pid, signal));
-  const wait = deps.sleep || sleep;
-  const now = deps.now || Date.now;
-  const readStart = deps.readStart || readStartTime;
-  const mine = entries.filter((entry) => Number.isInteger(entry.pid) && entry.pid > 1 && entry.pid !== process.pid);
-  if (!mine.length) return;
-  // The identity is looked at again every time: "same", "other" (a different program now), "gone" or "unknown".
-  const identity = async (entry) => {
-    const read = await readStart(entry.pid);
-    if (read.state === "gone") return "gone";
-    if (read.state !== "ok") return "unknown";
-    return read.start === entry.start ? "same" : "other";
-  };
-  const signal = async (entry, name) => {
-    const who = await identity(entry);
-    if (who === "same") {
-      try {
-        kill(entry.pid, name);
-      } catch {
-        // already gone
-      }
-    }
-    return who;
-  };
-  const touched = [];
-  const stuck = new Set();
-  for (const entry of mine) {
-    const who = await signal(entry, "SIGTERM");
-    if (who === "same") touched.push(entry);
-    else if (who === "unknown") stuck.add(entry);
-  }
-  const deadline = now() + END_WAIT_MS;
-  let left = touched;
-  // A program that is being ended may start another one on its way out. While it still lives that one is its child, so it is looked
-  // at (`observe`) right after the first signal and at every wait: it is remembered then and ended in the next round.
-  await deps.observe?.();
-  while (left.length && now() < deadline) {
-    await wait(150);
-    await deps.observe?.();
-    const next = [];
-    for (const entry of left) {
-      const who = await identity(entry);
-      if (who !== "gone" && who !== "other") next.push(entry);
-    }
-    left = next;
-  }
-  for (const entry of left) if ((await signal(entry, "SIGKILL")) === "unknown") stuck.add(entry);
-  if (touched.length) await wait(200);
-  const ended = [];
-  for (const entry of touched) {
-    const who = await identity(entry);
-    if (who === "same" || who === "unknown") stuck.add(entry);
-    else ended.push(entry);
-  }
+  const { ended, stuck } = await shared(entries, deps);
   const oneLine = (entry) => normal(entry.command).slice(0, 60);
   for (const entry of ended.slice(0, 5)) write(`${LEFTOVER_ENDED_LINE}${oneLine(entry)}\n`);
   // EVERY program that could not be ended gets its own line, up to 20, then one line for the rest. The end of a line carries the
   // process number and start time ("[pid 123, <start>]"): the manager compares those later and does not show them.
-  const stuckList = [...stuck];
-  for (const entry of stuckList.slice(0, STUCK_LINES_MAX)) write(`${LEFTOVER_STUCK_LINE}${oneLine(entry)} [pid ${entry.pid}, ${entry.start}]\n`);
-  if (stuckList.length > STUCK_LINES_MAX) write(`${LEFTOVER_STUCK_LINE}… and ${stuckList.length - STUCK_LINES_MAX} more\n`);
+  for (const entry of stuck.slice(0, STUCK_LINES_MAX)) write(`${LEFTOVER_STUCK_LINE}${oneLine(entry)} [pid ${entry.pid}, ${entry.start}]\n`);
+  if (stuck.length > STUCK_LINES_MAX) write(`${LEFTOVER_STUCK_LINE}… and ${stuck.length - STUCK_LINES_MAX} more\n`);
 }
-export const STUCK_LINES_MAX = 20;
 // After the clean-up the processes are looked at again: a program that a leftover started while it was being ended is a
 // descendant too, and is followed and ended, in up to this many rounds.
 export const CLEANUP_ROUNDS = 3;

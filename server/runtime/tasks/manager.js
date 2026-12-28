@@ -31,6 +31,7 @@ import { getRunManager } from "../runs/run-manager.js";
 import { withTaskLine } from "../runs/task-line.js";
 import { printAlertLine } from "../sessions/signals.js";
 import * as appsModule from "./apps.js";
+import { cleanUpLeftovers } from "../agents/process-watch.js";
 import { appRefused, appRefusedMessage, cleanAppName, isBrowserApp, resolveApp as defaultResolveApp, resolvedAppRefused } from "./apps.js";
 import { getHelperSetup, installLines } from "./helper-setup.js";
 import { COMPUTER_TASK_LOCK_MESSAGE, setComputerTaskWorking, UNCONFIRMED_LOCK_MESSAGE, usesScreen } from "./lock.js";
@@ -170,6 +171,7 @@ export const NOTES = {
     `Agent OS could not end a program OpenClaw left running: ${quotedHelperText(command, 60)}. The lock stays until it is gone: end it yourself, then press "It has stopped".`,
   openclawUnchecked: 'Agent OS could not check for programs OpenClaw left running, so the lock stays. When you are sure none is left, press "It has stopped".',
   openclawGone: "The OpenClaw runner is gone, and no program of it shows as running any more.",
+  programsUnchecked: "Agent OS could not check whether a program it started is still running.",
   programStillRuns: "That program still shows as running, so Agent OS can't tell that it has stopped. End it yourself first.",
   askBeforeOpenClaw: "With full access, Agent OS asks you again before OpenClaw takes over, because OpenClaw does not check commands for danger.",
   programUncheckedHold: "Agent OS could not check whether a program it started is still running. Press Stop to end it.",
@@ -395,7 +397,9 @@ export function programsLeftIn(events, agent = "hermes", meta = null) {
   } else {
     for (const event of events) {
       if (event?.type === "system" && typeof event.data?.leftover === "string") {
-        found.push({ command: oneLine(event.data.leftover, 60), ...(Number.isInteger(event.data.pid) ? { pid: event.data.pid, start: String(event.data.start ?? "") } : {}) });
+        const exact = Number.isInteger(event.data.pid);
+        // A wrapper (the shell around a command) is kept for the later Stop, but never worded.
+        found.push({ command: oneLine(event.data.leftover, 60), ...(exact ? { pid: event.data.pid, start: String(event.data.start ?? "") } : {}), ...(exact && event.data.wrapper === true ? { wrapper: true } : {}) });
       }
     }
     unchecked = events.some((event) => event?.type === "system" && event.data?.leftoverUnchecked === true);
@@ -413,7 +417,7 @@ export function programsLeftIn(events, agent = "hermes", meta = null) {
     }
   }
   return {
-    leftover: found.length ? found[0].command : null,
+    leftover: found.length ? (found.find((entry) => entry.wrapper !== true) || found[0]).command : null,
     leftovers: found.slice(0, 20),
     moreCouldNotEnd: more,
     leftoverUnchecked: unchecked,
@@ -531,12 +535,31 @@ export function createTaskManager(deps = {}) {
   // Does any program that could not be ended still run? The list is checked one by one (by pid and start time when known, else by
   // the command text); an old record holds just one string.
   async function leftoversStillRun(record) {
-    const list = Array.isArray(record.leftoverCommands) && record.leftoverCommands.length ? record.leftoverCommands : typeof record.leftoverCommand === "string" ? [{ command: record.leftoverCommand }] : [];
+    return listStillRuns(Array.isArray(record.leftoverCommands) && record.leftoverCommands.length ? record.leftoverCommands : typeof record.leftoverCommand === "string" ? [{ command: record.leftoverCommand }] : []);
+  }
+  async function listStillRuns(list) {
     for (const entry of list) {
       const running = Number.isInteger(entry.pid) && entry.start ? await programAlive(entry.pid, entry.start) : await commandStillRuns(entry.command);
       if (running) return true;
     }
     return false;
+  }
+  // Ends programs by exact pid and start time (SIGTERM, a wait, SIGKILL). A test gives a fake.
+  const endPrograms = deps.endPrograms || ((entries) => cleanUpLeftovers(entries, {}));
+  // A Hermes task with its own settings can't list or stop its commands. The programs the runner told (pid AND start time, all of them, nothing
+  // unchecked, nothing beyond the list) are then the only thing that can be ended or checked. -> the list, or null when they are not all known.
+  function knownPrograms(record, late = null) {
+    let list = Array.isArray(record.leftoverCommands) ? record.leftoverCommands : [];
+    let unchecked = record.leftoverUnchecked === true;
+    let more = Number(record.leftoverMore) || 0;
+    if (!list.length && !unchecked && late?.events) {
+      const found = programsLeftIn(late.events, "hermes", late.meta ?? null);
+      list = found.leftovers;
+      unchecked = found.leftoverUnchecked;
+      more = found.moreCouldNotEnd;
+    }
+    const exact = list.length > 0 && list.every((entry) => Number.isInteger(entry?.pid) && entry.pid > 1 && typeof entry.start === "string" && entry.start !== "");
+    return exact && !unchecked && more === 0 ? list : null;
   }
   const pluginRefusal = deps.pluginRefusal || (() => getPluginHost()?.refusal() ?? null);
   // The files that decide who may answer or what may start are held steady while a full task holds the lock (permission-files.js).
@@ -1600,7 +1623,14 @@ export function createTaskManager(deps = {}) {
       let unconfirmed = workEnded(meta, events) === "unknown";
       // OpenClaw has no session to ask: its work has ended when its task runner ended without a forced kill. Otherwise it is open.
       if (agentOf(record) === "openclaw") unconfirmed = unconfirmed || openClawEndUnsure(meta, events);
-      else if (unconfirmed && (await askHermesToEnd(record, sessionIdOf(meta, events)))) unconfirmed = false;
+      else if (unconfirmed) {
+        const asked = { meta, events };
+        if (await askHermesToEnd(record, sessionIdOf(meta, events), asked, { end: live.stopCalled === true })) {
+          unconfirmed = false;
+          // The programs the runner told were looked at again by pid and start time and are gone: they no longer hold the lock or show in the note.
+          if (asked.programsGone) events = events.filter((event) => !(event?.type === "system" && typeof event.data?.leftover === "string"));
+        }
+      }
       if (record.state === "stopped" && record.unconfirmed === true) {
         if (!unconfirmed) {
           await update(record, {
@@ -1698,6 +1728,7 @@ export function createTaskManager(deps = {}) {
       helperUnconfirmed: unconfirmed,
       leftoverCommand: programs.leftover,
       leftoverCommands: programs.leftovers,
+      leftoverUnchecked: programs.leftoverUnchecked,
       leftoverMore: programs.moreCouldNotEnd
     };
     // OpenClaw used a tool its access does not allow: the answer can't be relied on, and nothing is handed on.
@@ -1771,7 +1802,8 @@ export function createTaskManager(deps = {}) {
 
   // One more try when nobody confirmed the end (the helper program died, for example): Hermes itself is asked to stop this
   // session. True only when Hermes says that nothing runs any more.
-  async function askHermesToEnd(record, sessionId, late = null) {
+  // `end`: Stop / Stop again may end the programs the record knows when Hermes can't speak about them; the other callers only check them.
+  async function askHermesToEnd(record, sessionId, late = null, { end = false } = {}) {
     // OpenClaw has no session to ask. Late (after a restart, or "Stop again"): its end is confirmed only when the task runner is
     // known to be gone and said nothing about a forced end. In the moment its run ended, the run's own exit says all there is.
     if (agentOf(record) === "openclaw") {
@@ -1784,7 +1816,16 @@ export function createTaskManager(deps = {}) {
     try {
       const detected = await adapter.detect();
       if (!detected?.installed) return false;
-      return (await adapter.interruptTask({ detected, sessionId, access: record.access }))?.ended === true;
+      const answer = await adapter.interruptTask({ detected, sessionId, access: record.access });
+      if (answer?.ended === true) return true;
+      if (answer?.programsUnsupported !== true) return false;
+      // The turn is idle but Hermes can't say anything about the commands. Known programs: ended (by Stop only), and confirmed when none lives.
+      const known = knownPrograms(record, late);
+      if (!known) return false;
+      if (end) await endPrograms(known.filter((entry) => Number.isInteger(entry.pid) && entry.start));
+      const gone = !(await listStillRuns(known));
+      if (gone && late) late.programsGone = true;
+      return gone;
     } catch {
       return false;
     }
@@ -1858,7 +1899,7 @@ export function createTaskManager(deps = {}) {
         });
       }
     } else if (record.unconfirmed === true) {
-      await endLater(record); // "Stop again" on a task whose end is still open
+      await endLater(record, { end: true }); // "Stop again" on a task whose end is still open
     }
     return toView(record);
   }
@@ -1879,7 +1920,7 @@ export function createTaskManager(deps = {}) {
       const verdict = await askAboutFullEnd(record);
       if (verdict.refused) return { refused: verdict.refused };
       // Hermes itself said it is not running (F1's noGateway): the lock opens, but nothing was checked, and the note says so.
-      const absent = !verdict.confirmed ? { note: [record.note, NOTES.hermesAbsent].filter(Boolean).join(" ") } : {};
+      const absent = !verdict.confirmed ? { note: [record.note, verdict.unchecked ? NOTES.programsUnchecked : NOTES.hermesAbsent].filter(Boolean).join(" ") } : {};
       const confirmedNote = agentOf(record) === "openclaw" ? [record.note, NOTES.openclawGone].filter(Boolean).join(" ") : NOTES.laterConfirmed;
       await update(record, { endAccepted: true, ...(verdict.confirmed ? { unconfirmed: record.terminalHold === true, programsHeld: false, note: confirmedNote } : absent) });
       return toView(record);
@@ -1919,6 +1960,14 @@ export function createTaskManager(deps = {}) {
     const answer = await askFullEnd(record);
     if (answer.ended === true) return { confirmed: true };
     if (answer.noGateway === true) return { confirmed: false };
+    // The turn is idle, but Hermes can't say anything about the commands (a task with its own settings). The record's own list decides: known
+    // programs are checked (never ended here); not known = the person's word, with the note that nothing was checked.
+    if (answer.programsUnsupported === true) {
+      const known = knownPrograms(record, null);
+      // Known only in part: one that is known and still lives keeps the lock too.
+      if (!known && !(await leftoversStillRun(record))) return { confirmed: false, unchecked: true };
+      return !known || (await listStillRuns(known)) ? { refused: { code: "program_still_running", message: NOTES.programStillRuns } } : { confirmed: true };
+    }
     if (answer.error || answer.ended === undefined) {
       return { refused: { code: "hermes_no_answer", message: `${helperName(agentOf(record))} did not answer, so Agent OS can't tell. Quit ${helperName(agentOf(record))}, then press this again.` } };
     }
@@ -2027,10 +2076,10 @@ export function createTaskManager(deps = {}) {
 
   // Asks Hermes once more to stop a task whose end is not confirmed, and corrects the note when it confirms. Used by "Stop
   // again" and at the start of Agent OS: the task's own helper stops Hermes when Agent OS goes away, but it may have died too.
-  async function endLater(record) {
+  async function endLater(record, { end = false } = {}) {
     const meta = await runs().getRun(record.runId).catch(() => null);
     const events = (await Promise.resolve(runs().readEvents(record.runId, 0)).catch(() => null)) || [];
-    if (!(await askHermesToEnd(record, sessionIdOf(meta, events), { meta, events }))) return;
+    if (!(await askHermesToEnd(record, sessionIdOf(meta, events), { meta, events }, { end }))) return;
     if (record.unconfirmed !== true || record.terminalHold === true) return; // confirmed by another way meanwhile, or held by a terminal
     const by = record.note?.startsWith(NOTES.personStopped) ? `${NOTES.personStopped} ` : "";
     const note =

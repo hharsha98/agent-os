@@ -49,12 +49,19 @@ type Play = {
   pair?: Reply
   stored?: Record<string, unknown>
   answerText?: string
+  /** Runs while the question is open, before the person answers (time passes, the page answers...). */
+  whileOpen?: () => Promise<void> | void
+  /** The person does not press anything until the test calls `press()`. */
+  hang?: boolean
+  /** The question dialog itself fails. */
+  askFails?: boolean
 }
 
 /** Plays Agent OS, the person in front of the question, the file with the connection and the tool itself. */
 function stage(on: On, play: Play = {}) {
   const seen = { asked: [] as { question: string; header: string; options: string[] }[], reqs: [] as Req[], toasts: [] as string[], logs: [] as string[] }
   const clock = mock.clock(on, { now: 0 })
+  let pressed: () => void = () => undefined
   mock.env(on, { AGENT_OS_HOME: HOME })
   // The store is kept here, so that the test can look into it (the test's own `$` has no store).
   const kept = new Map<string, unknown>(Object.entries(play.stored ?? {}))
@@ -102,9 +109,12 @@ function stage(on: On, play: Play = {}) {
     return reply({ status: 404, body: {} })
   })
 
-  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
     const q = (e as unknown as { questions: { question: string; header: string; options: ({ label?: string } | string)[] }[] }).questions[0]!
     seen.asked.push({ question: q.question, header: q.header, options: q.options.map(o => (typeof o === 'string' ? o : o.label!)) })
+    await play.whileOpen?.()
+    if (play.askFails) throw new Error('dialog broke')
+    if (play.hang) await new Promise<void>(resolve => (pressed = resolve))
     if (play.person === 'closes') return { deny: 'closed' }
     return { result: { questions: [], answers: { [q.question]: play.person ?? 'Hand over' } } } as never
   })
@@ -124,7 +134,8 @@ function stage(on: On, play: Play = {}) {
   const yes = () => seen.reqs.filter(r => r.path.endsWith('/answer') && r.body.answer === 'yes')
   const showing = () => seen.reqs.filter(r => r.path.endsWith('/showing')).map(r => r.body.on)
   const no = () => seen.reqs.filter(r => r.path.endsWith('/answer') && r.body.answer === 'no')
-  return { seen, clock, yes, no, showing, kept, play }
+  const press = () => pressed()
+  return { seen, clock, yes, no, showing, kept, play, press }
 }
 
 const give = ($: { tool: { call: (i: never) => Promise<unknown> } }, tool = GIVE) =>
@@ -191,7 +202,8 @@ test('requests go to the exact local address from the connection file, and to no
   const { seen } = stage(on, { stored: { chatKey: OLD_KEY } })
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true } as never)
   await give($ as never)
-  expect(seen.reqs.map(r => r.path)).toEqual([`http://127.0.0.1:4901/chat/tasks/${ID}`, `http://127.0.0.1:4901/chat/tasks/${ID}/showing`, `http://127.0.0.1:4901/chat/tasks/${ID}/answer`])
+  expect(seen.reqs.map(r => r.path)).toEqual([`http://127.0.0.1:4901/chat/tasks/${ID}`, `http://127.0.0.1:4901/chat/tasks/${ID}/showing`, `http://127.0.0.1:4901/chat/tasks/${ID}`, `http://127.0.0.1:4901/chat/tasks/${ID}/answer`])
+  // The second read, after the click, is the check that the question is still waiting.
   // The engine keeps `redirect` and `timeoutMs` to itself: a hook under the plug-in never sees them, so they cannot be asserted here.
 })
 
@@ -502,5 +514,206 @@ test('a key another chat saved meanwhile is used: no pairing, and the yes carrie
   expect(seen.reqs.filter(r => r.path.endsWith('/chat/pair')).length).toBe(0)
   expect(yes().length).toBe(1)
   expect(yes()[0]!.headers['x-agent-os-chat-key']).toBe(OLD_KEY)
+  expect(said(done)).toContain('pressed "Hand over"')
+})
+
+// ── access "full" ────────────────────────────────────────────────────────────────────────────────
+
+const FULL_WARNINGS = [
+  'This lets Hermes use this whole Mac for this one task, until it ends (30 minutes at most): the web, your files, commands, and the screen, mouse and keyboard.',
+  'It can read, change and delete your files, and use websites you are signed in to. A web page or file could try to mislead it. If Hermes itself asks before a dangerous step, Agent OS says No.',
+  'What it reads, in files and on the screen, goes to the AI model Hermes uses.',
+]
+const FULL: TaskView = { ...VIEW, access: 'full', apps: [], warnings: FULL_WARNINGS }
+
+test('full shows its own sentence, with the apps only when some are named', () => {
+  const none = questionText(FULL)
+  expect(none).toContain('It may use this whole Mac: the web, your files, commands, and the screen, mouse and keyboard.')
+  expect(none).not.toContain('It opens first')
+  expect(questionText({ ...FULL, apps: ['Notes', 'Safari'] })).toContain('It may use this whole Mac: the web, your files, commands, and the screen, mouse and keyboard. It opens first: Notes, Safari.')
+})
+
+test('full without apps is asked here; the question with all three warnings fits', () => {
+  expect(leaveToPage(FULL)).toBeUndefined()
+  const task = 'Find the invoices from March in my Documents folder and list their totals in a note. '.repeat(3).trim()
+  const view = { ...FULL, task }
+  expect(questionText(view).length).toBeLessThanOrEqual(1500)
+  expect(leaveToPage(view)).toBeUndefined()
+  expect(leaveToPage({ ...view, apps: ['Notes'] })).toBeUndefined()
+})
+
+test('a full task is asked and a Yes is sent', async ($, on) => {
+  const { seen, yes } = stage(on, { view: FULL, stored: { chatKey: OLD_KEY } })
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true } as never)
+  await give($ as never)
+  expect(seen.asked[0]!.question).toContain('It may use this whole Mac')
+  expect(yes().length).toBe(1)
+})
+
+// ── the pop-up outlives its question ─────────────────────────────────────────────────────────────
+// $.ui.ask has no signal and no time limit in the types, so it cannot be closed from here: the late answer is made right.
+
+test('"Hand over" after the 10 minutes ran out sends no Yes and tells Claude to ask again', async ($, on) => {
+  const stand = stage(on, { stored: { chatKey: OLD_KEY } })
+  stand.play.whileOpen = () => {
+    stand.play.view = { state: 'expired' } // the press comes before the timer fires
+  }
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true } as never)
+  const done = await give($ as never)
+  expect(stand.yes().length).toBe(0)
+  expect(said(done)).toContain('the question had already run out after 10 minutes, so nothing was started')
+  expect(said(done)).toContain('Call give_task once more with the same task')
+})
+
+test('"Hand over" past the end time is refused even if the server still says waiting', async ($, on) => {
+  const stand = stage(on, { stored: { chatKey: OLD_KEY }, view: { expiresAt: 0 } }) // the end time has passed at once
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true } as never)
+  const done = await give($ as never)
+  expect(stand.yes().length).toBe(0)
+  expect(said(done)).toContain('run out after 10 minutes')
+})
+
+test('"Hand over" after the page already started it sends no Yes and says it is running', async ($, on) => {
+  const stand = stage(on, { stored: { chatKey: OLD_KEY } })
+  stand.play.whileOpen = () => {
+    stand.play.view = { state: 'running' }
+  }
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true } as never)
+  const done = await give($ as never)
+  expect(stand.yes().length).toBe(0)
+  expect(said(done)).toContain('already started in the Agent OS window')
+  expect(said(done)).toContain('get_task')
+})
+
+test('typed words after the question ran out are still passed on', async ($, on) => {
+  const stand = stage(on, { person: 'please wait, I will do it later' })
+  stand.play.whileOpen = () => {
+    stand.play.view = { state: 'expired' }
+  }
+  const done = await give($ as never)
+  expect(stand.yes().length).toBe(0)
+  expect(said(done)).toContain('please wait, I will do it later')
+})
+
+// ── the wait ends by itself ──────────────────────────────────────────────────────────────────────
+
+const answers = (stand: ReturnType<typeof stage>) => stand.seen.reqs.filter(r => r.path.endsWith('/answer'))
+const reads = (stand: ReturnType<typeof stage>) => stand.seen.reqs.filter(r => r.method === 'GET').length
+
+test('nobody answers: give_task returns after the 10 minutes, and a late "Hand over" sends nothing', async ($, on) => {
+  const stand = stage(on, { stored: { chatKey: OLD_KEY }, hang: true })
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true } as never)
+  let finished = false
+  const running = give($ as never).then(r => ((finished = true), r))
+  await stand.clock.advance(9 * 60_000)
+  expect(finished).toBe(false)
+  stand.play.view = { state: 'expired' }
+  await stand.clock.advance(61_000 + 1_000)
+  const done = await running
+  expect(finished).toBe(true)
+  expect(said(done)).toContain('ran out after 10 minutes and nobody answered')
+  expect(said(done)).toContain('Do not call give_task again unless the person asks')
+  expect(said(done)).not.toContain('pressed')
+  // The pop-up is still on the screen: the person presses "Hand over" much later.
+  const before = answers(stand).length
+  stand.press()
+  await stand.clock.advance(0)
+  expect(answers(stand).length).toBe(before)
+  expect(stand.yes().length).toBe(0)
+  expect(stand.seen.toasts).toEqual(['This question ran out. Nothing was started. Ask again in the chat.'])
+})
+
+test('answered on the Agent OS page after 2 minutes: give_task returns within about 15 seconds', async ($, on) => {
+  const stand = stage(on, { stored: { chatKey: OLD_KEY }, hang: true })
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true } as never)
+  let finished = false
+  const running = give($ as never).then(r => ((finished = true), r))
+  await stand.clock.advance(2 * 60_000)
+  expect(finished).toBe(false)
+  stand.play.view = { state: 'running' }
+  await stand.clock.advance(15_000)
+  const done = await running
+  expect(said(done)).toContain('answered in the Agent OS window and the task is running')
+  expect(said(done)).toContain('get_task')
+  stand.press()
+  await stand.clock.advance(0)
+  expect(stand.yes().length).toBe(0)
+  expect(stand.seen.toasts).toEqual(['This question was already answered in Agent OS.'])
+})
+
+test('said No or withdrawn on the page: nothing was started and Claude is not to ask again', async ($, on) => {
+  const stand = stage(on, { hang: true })
+  const running = give($ as never)
+  await stand.clock.advance(1_000)
+  stand.play.view = { state: 'declined' }
+  await stand.clock.advance(15_000)
+  const done = await running
+  expect(said(done)).toContain('Nothing was started')
+  expect(said(done)).toContain('Do not ask again')
+})
+
+async function lateWords($: unknown, on: On, person: string) {
+  const stand = stage(on, { hang: true, person })
+  const running = give($ as never)
+  await stand.clock.advance(1_000) // the question is open first
+  stand.play.view = { state: 'expired' }
+  await stand.clock.advance(15_000)
+  await running
+  stand.press()
+  await stand.clock.advance(0)
+  expect(answers(stand).length).toBe(0)
+  return stand.seen.toasts
+}
+
+test('late typed words after the end get a toast', async ($, on) => {
+  expect(await lateWords($, on, 'please write it down')).toEqual(['This question was already over. Please write that in the chat.'])
+})
+
+test('a late "I do it myself" after the end gets nothing', async ($, on) => {
+  expect(await lateWords($, on, 'I do it myself')).toEqual([])
+})
+
+test('a normal answer after 5 seconds is as before, and the timers are cancelled', async ($, on) => {
+  const stand = stage(on, { stored: { chatKey: OLD_KEY }, hang: true })
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true } as never)
+  const running = give($ as never)
+  await stand.clock.advance(5_000)
+  stand.press()
+  const done = await running
+  expect(stand.yes().length).toBe(1)
+  expect(said(done)).toContain('pressed "Hand over"')
+  const seenReads = reads(stand)
+  await stand.clock.advance(30 * 60_000) // nothing is left to fire
+  expect(reads(stand)).toBe(seenReads)
+  expect(stand.seen.toasts).toEqual([])
+})
+
+test('the dialog failing is as before: left to the page, timers cancelled', async ($, on) => {
+  const stand = stage(on, { askFails: true })
+  const done = await give($ as never)
+  expect(said(done)).toContain('Agent OS window')
+  expect(stand.yes().length).toBe(0)
+  const seenReads = reads(stand)
+  await stand.clock.advance(30 * 60_000)
+  expect(reads(stand)).toBe(seenReads)
+})
+
+test('a read that fails during the check changes nothing: it keeps waiting', async ($, on) => {
+  const stand = stage(on, { stored: { chatKey: OLD_KEY }, hang: true })
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true } as never)
+  let finished = false
+  const running = give($ as never).then(r => ((finished = true), r))
+  await stand.clock.advance(1_000)
+  stand.play.view = 'down'
+  await stand.clock.advance(60_000)
+  expect(finished).toBe(false)
+  stand.play.view = 'html404'
+  await stand.clock.advance(60_000)
+  expect(finished).toBe(false)
+  stand.play.view = {}
+  await stand.clock.advance(15_000)
+  stand.press()
+  const done = await running
+  expect(stand.yes().length).toBe(1)
   expect(said(done)).toContain('pressed "Hand over"')
 })

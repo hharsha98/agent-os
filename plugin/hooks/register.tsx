@@ -37,6 +37,28 @@ const STARTED_CONTEXT =
   'The person pressed "Hand over" in Claude Code. That is their Yes and the task has started, so the answer above, which still says it ' +
   'waits for a Yes in the Agent OS window, is out of date: send them there only if get_task says so later. ' +
   'Call get_task with waitSeconds 45, and again, until finished is true.'
+const EXPIRED_CONTEXT =
+  'The person pressed "Hand over", but the question had already run out after 10 minutes, so nothing was started. ' +
+  'Call give_task once more with the same task: they want it.'
+const RUNNING_CONTEXT =
+  'The person pressed "Hand over", but the task was already started in the Agent OS window, so it is running. ' +
+  'Call get_task with waitSeconds 45, and again, until finished is true.'
+const RAN_OUT_CONTEXT =
+  'The question ran out after 10 minutes and nobody answered it, so nothing was started. ' +
+  'Do not call give_task again unless the person asks you to.'
+const ANSWERED_ON_PAGE_CONTEXT =
+  'The person answered in the Agent OS window and the task is running. ' +
+  'Call get_task with waitSeconds 45, and again, until finished is true.'
+const DECLINED_ON_PAGE_CONTEXT =
+  'The question was answered with No in the Agent OS window, or it was withdrawn. Nothing was started. ' +
+  'Do not ask again, and do not do the task another way unless the person tells you to.'
+const LATE_RAN_OUT_TOAST = 'This question ran out. Nothing was started. Ask again in the chat.'
+const LATE_ANSWERED_TOAST = 'This question was already answered in Agent OS.'
+const LATE_TYPED_TOAST = 'This question was already over. Please write that in the chat.'
+// How often the open question is checked against the server, and how long after the end time the check waits so that the
+// server has marked the question expired.
+const CHECK_EVERY_MS = 15_000
+const GRACE_MS = 1_000
 const MYSELF_CONTEXT =
   'The person pressed "I do it myself". Nothing was handed over. Do not ask again, ' +
   'and do not do the task another way unless the person tells you to.'
@@ -48,7 +70,7 @@ export type TaskView = {
   state: string
   agentLabel: string
   task: string
-  access: 'talk' | 'web' | 'computer'
+  access: 'talk' | 'web' | 'computer' | 'full'
   apps: string[]
   reason?: string | null
   warnings: string[]
@@ -69,7 +91,7 @@ export const isTaskView = (value: unknown): value is TaskView => {
     typeof v.state === 'string' &&
     typeof v.agentLabel === 'string' &&
     typeof v.task === 'string' &&
-    (v.access === 'talk' || v.access === 'web' || v.access === 'computer') &&
+    (v.access === 'talk' || v.access === 'web' || v.access === 'computer' || v.access === 'full') &&
     strings(v.apps) &&
     strings(v.warnings) &&
     typeof v.fingerprint === 'string' &&
@@ -84,12 +106,20 @@ const ACCESS_LINE = {
   web: 'It may search and read the web.',
 } as const
 
+// "full" = web + files + commands + screen together. Its apps are optional: they are only opened first.
+const FULL_LINE = 'It may use this whole Mac: the web, your files, commands, and the screen, mouse and keyboard.'
+
 // Every line of the task starts with a bar. So a task with line breaks cannot pass its own lines off as Agent OS's.
 const quoted = (task: string) => task.split('\n').map(line => `│ ${line}`)
 
 // The question, in the server's words only. Nothing is shortened: the whole task is what a Yes stands for.
 export function questionText(view: TaskView): string {
-  const access = view.access === 'computer' ? `It uses your mouse and keyboard in: ${view.apps.join(', ')}.` : ACCESS_LINE[view.access]
+  const access =
+    view.access === 'computer'
+      ? `It uses your mouse and keyboard in: ${view.apps.join(', ')}.`
+      : view.access === 'full'
+        ? FULL_LINE + (view.apps.length > 0 ? ` It opens first: ${view.apps.join(', ')}.` : '')
+        : ACCESS_LINE[view.access]
   // Agent OS's own lines come first. A long line of the task wraps on the screen without its bar, so what stands below the
   // task's first line could be the task's own words.
   const facts = new Set([access, ...view.warnings, ...(view.install?.lines ?? [])]) // a Set: the server puts the install lines in both
@@ -192,6 +222,16 @@ const parse = (text: string): Record<string, unknown> | undefined => {
 const deadlineOf = (view: TaskView, now: number): number => {
   const at = typeof view.expiresAt === 'number' ? view.expiresAt : Date.parse(String(view.expiresAt ?? ''))
   return Number.isFinite(at) && at > now ? at : now + 10 * 60_000
+}
+
+// Is the question still waiting for a Yes? The pop-up cannot be closed from here (the types give $.ui.ask no signal and no
+// time limit), so an answer can arrive late. This reads the task's state, and the clock when the server gave an end time.
+export function lateness(view: TaskView, now: number): 'waiting' | 'expired' | 'started' | 'over' {
+  if (view.state === 'expired') return 'expired'
+  if (view.state === 'declined' || view.state === 'cancelled') return 'over'
+  if (view.state !== 'waiting_for_yes') return 'started'
+  const at = typeof view.expiresAt === 'number' ? view.expiresAt : Date.parse(String(view.expiresAt ?? ''))
+  return Number.isFinite(at) && now >= at ? 'expired' : 'waiting'
 }
 
 type Outcome =
@@ -324,6 +364,56 @@ async function ask($: EngineInterface, question: string): Promise<string | undef
   }
 }
 
+type Raced = { kind: 'answer'; answer: string | undefined } | { kind: 'over' }
+
+/**
+ * Asks the question and ends the wait when it is over: at its end time, or when the task is no longer waiting for a Yes
+ * (answered on the Agent OS page, stopped). The pop-up itself cannot be closed (the types give $.ui.ask no signal), so it
+ * may stay on the screen; `lateAnswer` is then called with what the person finally presses, and must never answer the server.
+ * $.clock.after and $.clock.every do not use up the hook's own time while the question is open (clock.sleep would).
+ */
+async function askUntilOver(
+  $: EngineInterface,
+  conn: Connection,
+  view: TaskView,
+  question: string,
+  lateAnswer: (answer: string | undefined) => void,
+): Promise<Raced> {
+  const now = await $.clock.now()
+  let end: (r: Raced) => void = () => undefined
+  const over = new Promise<Raced>(resolve => {
+    end = resolve
+  })
+  const asked = ask($, question).then((answer): Raced => ({ kind: 'answer', answer })) // ask never rejects
+  let reading = false // one read at a time
+  const check = () => {
+    if (reading) return
+    reading = true
+    readTask($, conn, view.id)
+      .then(latest => {
+        if (latest && latest.state !== 'waiting_for_yes') end({ kind: 'over' })
+      })
+      .catch(() => undefined) // a failed read changes nothing
+      .finally(() => {
+        reading = false
+      })
+  }
+  const timers = [
+    $.clock.after(Math.max(0, deadlineOf(view, now) - now) + GRACE_MS, () => end({ kind: 'over' })),
+    $.clock.every(CHECK_EVERY_MS, check),
+  ]
+  try {
+    const first = await Promise.race([asked, over])
+    if (first.kind === 'over') {
+      // Whatever the person presses later is handled here, in the background.
+      void asked.then(late => lateAnswer(late.kind === 'answer' ? late.answer : undefined)).catch(() => undefined)
+    }
+    return first
+  } finally {
+    for (const timer of timers) timer.cancel()
+  }
+}
+
 async function conversation<R extends Done>($: EngineInterface, done: R, signal?: AbortSignal): Promise<R> {
   const id = findTaskId(done)
   if (!id) return done
@@ -339,13 +429,42 @@ async function conversation<R extends Done>($: EngineInterface, done: R, signal?
   // Agent OS need not bring its page forward while the question is here; it does so when the question is closed.
   const showing = (on: boolean) => call($, conn, 'POST', `/chat/tasks/${view.id}/showing`, { on })
   await showing(true)
-  const answer = await ask($, questionText(view))
+  let endedAs: 'expired' | 'answered' = 'expired' // what a late press is told; set when the wait ends
+  const toastLate = (answer: string | undefined) => {
+    try {
+      if (answer === undefined || answer === MYSELF) return
+      if (answer === HAND_OVER) $.ui.toast(endedAs === 'expired' ? LATE_RAN_OUT_TOAST : LATE_ANSWERED_TOAST)
+      else $.ui.toast(LATE_TYPED_TOAST)
+    } catch {
+      // Nothing more can be done for a press that comes after the end.
+    }
+  }
+  const raced = await askUntilOver($, conn, view, questionText(view), toastLate)
+  if (raced.kind === 'over') {
+    // The wait ended by itself. Read the task once more to say what became of it.
+    await showing(false)
+    const latest = await readTask($, conn, view.id)
+    const at = await $.clock.now()
+    const how = latest ? lateness(latest, at) : at >= deadlineOf(view, 0) ? 'expired' : 'waiting'
+    endedAs = how === 'expired' || how === 'waiting' ? 'expired' : 'answered'
+    if (how === 'expired') return withContext(done, RAN_OUT_CONTEXT)
+    if (how === 'started') return withContext(done, ANSWERED_ON_PAGE_CONTEXT)
+    if (how === 'over') return withContext(done, DECLINED_ON_PAGE_CONTEXT)
+    return withContext(done, PAGE_CONTEXT)
+  }
+  const answer = raced.answer
   if (answer === undefined) {
     await showing(false)
     return withContext(done, PAGE_CONTEXT)
   }
 
   if (answer === HAND_OVER) {
+    // The pop-up may have stood open past the end of the question, or the person may have answered on the page meanwhile.
+    const latest = await readTask($, conn, view.id)
+    const late = latest ? lateness(latest, await $.clock.now()) : 'waiting'
+    if (late === 'expired') return withContext(done, EXPIRED_CONTEXT)
+    if (late === 'started') return withContext(done, RUNNING_CONTEXT)
+    if (late === 'over') return withContext(done, 'The person pressed "Hand over", but the task was no longer waiting, so nothing was started.', PAGE_CONTEXT)
     const outcome = await answerYes($, conn, view, signal)
     if (outcome.kind === 'started') return withContext(done, STARTED_CONTEXT)
     if (outcome.kind === 'refused-by-server') {

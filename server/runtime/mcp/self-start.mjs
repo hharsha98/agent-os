@@ -224,6 +224,8 @@ export async function removeUnusedCopies({ home, keep }) {
 // ---- the lock ---------------------------------------------------------------------------------------------------
 
 async function tryCreate(file, content) {
+  // On a new computer the data folder is not there yet, and the lock is the first thing written into it.
+  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   try {
     const handle = await fs.open(file, "wx", 0o600);
     try {

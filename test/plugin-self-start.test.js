@@ -297,6 +297,22 @@ test("the lock is made with `wx`: exactly one of many acquires it, and a release
   }
 });
 
+test("a new computer: the data folder does not exist yet; the first tool call makes it, private, and starts one server", skip, async () => {
+  const plugin = await makePlugin();
+  try {
+    await rm(plugin.data, { recursive: true, force: true });
+    const program = startProgram(plugin);
+    const reply = await program.tool(1, "list_agents");
+    assert.equal(reply.error, undefined, JSON.stringify(reply.error));
+    assert.equal(textOf(reply), "fake answered list_agents from 0.4.3");
+    assert.equal((await plugin.starts()).length, 1);
+    assert.equal((await stat(plugin.data)).mode & 0o777, 0o700);
+    await program.end();
+  } finally {
+    await plugin.cleanup();
+  }
+});
+
 test("without app/ next to the program everything is as before: a tool call says Agent OS is not open and starts nothing", skip, async () => {
   const plugin = await makePlugin({ withApp: false });
   try {

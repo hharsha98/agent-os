@@ -59,7 +59,8 @@ test("end to end: the plug-in starts Agent OS, the page opens at a one-time addr
   let serverPid = null;
   try {
     await Promise.all([rm(home, { recursive: true, force: true })]);
-    for (const folder of [home, data, bin]) await (await import("node:fs/promises")).mkdir(folder, { recursive: true, mode: 0o700 });
+    // `data` is not made here: on a new computer the Agent OS data folder does not exist yet.
+    for (const folder of [home, bin]) await (await import("node:fs/promises")).mkdir(folder, { recursive: true, mode: 0o700 });
     // A run gets only an allow-listed environment, so the gateway's address is written into the fake Hermes itself.
     const fakeHermes = await makeFakeHermes(bin);
     const script = await readFile(fakeHermes, "utf8");

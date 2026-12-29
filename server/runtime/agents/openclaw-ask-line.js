@@ -11,6 +11,8 @@ export const ASKED_BY = ["person", "timeout", "stopped", "too_late", "nobody_the
 // that says more were done. The fixed words are checked here, so no other text can pass as one of these lines.
 export const QUIET_PREFIX = "Did this without asking (your setting): ";
 export const QUIET_MORE_LINE = "More steps like this are not listed.";
+// The only words a screen step may be called ("Show the work"). Never text from the model, so nothing typed can show up on the strip.
+export const STEP_WORDS = ["Clicking", "Typing", "Pressing keys", "Scrolling", "Dragging", "Filling in a field", "Using a menu", "Looking at the window", "Working in the window"];
 export const isEventWord = (word) => typeof word === "string" && /^[0-9a-f]{32}$/.test(word);
 
 export function askEventLine(event, word) {
@@ -68,6 +70,19 @@ export function askEventFromObject(evt) {
     return { type: "asked", id, allowed: evt.allowed, by: evt.by };
   }
   if (evt.type === "system" && evt.data && typeof evt.data === "object") return systemEvent(evt.data, evt.text);
+  // "Show the work": which app a step goes to, and which app was brought to the front. Field by field, like everything else here.
+  if (evt.type === "working_in") {
+    const app = String(evt.app ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 40);
+    const out = { type: "working_in" };
+    if (app) out.app = app;
+    if (STEP_WORDS.includes(evt.step)) out.step = evt.step;
+    return app || out.step ? out : null;
+  }
+  if (evt.type === "showing") return Number.isInteger(evt.pid) && evt.pid > 1 && evt.pid < 2147483647 ? { type: "showing", pid: evt.pid } : null;
+  if (evt.type === "raised") {
+    const bundle = typeof evt.bundle === "string" && evt.bundle.length <= 300 && /^\/[^\u0000-\u001f]*\.app$/.test(evt.bundle) ? evt.bundle : "";
+    return bundle ? { type: "raised", bundle } : null;
+  }
   return null;
 }
 

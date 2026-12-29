@@ -164,6 +164,8 @@ export async function makeTaskStack(overrides = {}) {
   // The permission files a full task holds steady live in this folder, never in the real Agent OS folder.
   const configDir = path.join(dir, "config");
   await mkdir(configDir, { recursive: true });
+  // The switches (questions, key, show the work) are read from the Agent OS folder: a test without its own never reads the person's.
+  process.env.AGENT_OS_HOME ??= dir;
   const runManager = fakeRunManager();
   const hermes = fakeAdapter("hermes", "Hermes Agent");
   // `openclawTasks: true`: OpenClaw can be handed tasks (like the real one: not for the screen). Off by default.

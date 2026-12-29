@@ -10,7 +10,7 @@ export const MCP_REVOKE_TITLE = "Revoke the key?";
 export const MCP_REVOKE_WORDS = "Revoke the key? The other app stops working until you create a new one.";
 export const MCP_SWITCH_LABEL = "Let connected apps start runs and ask for tasks";
 export const MCP_SWITCH_HELP =
-  "Off: other apps can only look. On: they can start read-only Claude Code runs, and ask you to hand a task to Hermes or OpenClaw. Every handed task waits for your Yes.";
+  "Off: other apps can only look. On: they can start read-only Claude Code runs, and ask you to hand a task to Hermes or OpenClaw. Every handed task waits for your Yes, unless you turned that off for apps with your key.";
 export const MCP_LOCAL_HEADING = "Programs on this Mac";
 export const MCP_LOCAL_TAG = "Recommended";
 export const MCP_LOCAL_INTRO =

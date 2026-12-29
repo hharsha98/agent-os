@@ -5,7 +5,7 @@ import path from "node:path";
 import { heldBytes, noteOwnWrite } from "./tasks/permission-files.js";
 import { refuseRealFolderInTests } from "./tasks/real-folder-guard.js";
 
-export const RUNTIME_VERSION = "0.4.3";
+export const RUNTIME_VERSION = "0.4.4";
 const runtimeContext = new AsyncLocalStorage();
 
 export function expandHome(value) {

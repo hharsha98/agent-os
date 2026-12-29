@@ -60,6 +60,9 @@ import Banner from "./Banner";
 import { CopyButton, SnippetTabs } from "./ConnectSnippets";
 import type { Snippet } from "./ConnectSnippets";
 import SafetyAlwaysReady from "./SafetyAlwaysReady";
+import SafetyKeyYes from "./SafetyKeyYes";
+import SafetyFullAutonomy from "./SafetyFullAutonomy";
+import SafetyShowWork from "./SafetyShowWork";
 import SafetyStepQuestions from "./SafetyStepQuestions";
 import SetupModal from "./SetupModal";
 
@@ -78,6 +81,8 @@ export default function SafetyConnectedApps() {
   const [locked, setLocked] = useState(false);
   // "The button in Claude Code may say Yes for you": null where the server has no such thing (an older one).
   const [chat, setChat] = useState<ChatAnswerStatus | null>(null);
+  // "Full autonomy" is on: "Don't ask me during a full task" is then included in it (its own saved value does not change).
+  const [autonomyOn, setAutonomyOn] = useState(false);
   const alive = useRef(true);
 
   useEffect(() => {
@@ -333,7 +338,13 @@ export default function SafetyConnectedApps() {
             <p className="os-saf-mcp__note" role="status" data-testid="not-clean-stop">{NOT_CLEAN_STOP_TEXT}</p>
           ) : null}
 
-          <SafetyStepQuestions />
+          <SafetyStepQuestions includedInAutonomy={autonomyOn} />
+
+          <SafetyFullAutonomy onStatus={setAutonomyOn} />
+
+          {status?.keySet ? <SafetyKeyYes keyId={status.keyCreatedAt} /> : null}
+
+          <SafetyShowWork />
 
           {chat ? (
             <div className="os-saf-mcp__block" role="group" aria-labelledby="os-saf-mcp-chat-title" data-testid="chat-answer-block">

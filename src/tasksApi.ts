@@ -7,6 +7,10 @@ import { usableChatAnswer } from "./ui/chatAnswerShared";
 import { withTimeout } from "./ui/homeShared";
 import { usableStepAnswer } from "./ui/stepQuestionsShared";
 import type { StepQuestionsStatus } from "./ui/stepQuestionsShared";
+import { usableKeyYesAnswer, usableShowWorkAnswer } from "./ui/keyYesShared";
+import type { KeyYesStatus, ShowWorkStatus } from "./ui/keyYesShared";
+import { usableFullAutonomyAnswer } from "./ui/fullAutonomyShared";
+import type { FullAutonomyStatus } from "./ui/fullAutonomyShared";
 
 export type TaskState =
   | "waiting_for_yes"
@@ -66,8 +70,12 @@ export interface TaskView {
   warnings?: string[];
   // The first task a server started by the plug-in is asked for: Yes also turns on level 1 (the card says so).
   firstTime?: boolean;
+  // The card said that the helper works with full autonomy (the person's switch in Safety). Missing on an older server = false.
+  autonomy?: boolean;
   // Where the Yes was given: the Agent OS window, or the button in Claude Code ("chat"). Null (or missing, on an older server) before a Yes.
-  answeredIn?: "chat" | "window" | null;
+  answeredIn?: "chat" | "window" | "key" | null;
+  // The task came with the key the person made on the Safety page (never the local key). Missing on an older server = false.
+  withKey?: boolean;
   // The task is over for Agent OS, but Hermes has not confirmed that it stopped.
   unconfirmed?: boolean;
   // Because of that nothing can be opened wider, until Hermes confirms or the person says here that it has stopped.
@@ -167,11 +175,12 @@ export async function revokeChatAnswer(): Promise<ChatAnswerStatus | null> {
 
 // Sends the person's answer together with the fingerprint of the text that was on the card. If the text has changed
 // since, the server answers 409 text_changed and starts nothing.
-export function answerTask(id: string, answer: "yes" | "no", fingerprint: string): Promise<{ task: TaskView }> {
+// `remember` is only sent together with a Yes ("Don't ask here again for apps with my key"); the server decides whether it counts.
+export function answerTask(id: string, answer: "yes" | "no", fingerprint: string, remember = false): Promise<{ task: TaskView; remembered?: boolean }> {
   return withTimeout(
-    request<{ task: TaskView }>(`/api/tasks/${encodeURIComponent(id)}/answer`, {
+    request<{ task: TaskView; remembered?: boolean }>(`/api/tasks/${encodeURIComponent(id)}/answer`, {
       method: "POST",
-      body: JSON.stringify({ answer, fingerprint })
+      body: JSON.stringify({ answer, fingerprint, ...(remember && answer === "yes" ? { remember: true } : {}) })
     }),
     TASK_LIMITS_MS.answer
   );
@@ -221,6 +230,56 @@ export async function getStepQuestions(): Promise<StepQuestionsStatus | null> {
 // ask:false turns the questions off: only the confirmation of the Safety page sends it. A refusal throws (409 while a full task works).
 export async function setStepQuestions(ask: boolean): Promise<StepQuestionsStatus> {
   const answer = usableStepAnswer(await withTimeout(request<unknown>("/api/tasks/step-questions", { method: "PUT", body: JSON.stringify({ ask }) }), TASK_LIMITS_MS.list));
+  if (!answer) throw new Error(UNREADABLE);
+  return answer;
+}
+
+// "Start tasks from apps with my key without asking" (Safety). null = the server does not know the switch (an older one): the page hides it.
+export async function getKeyYes(): Promise<KeyYesStatus | null> {
+  try {
+    return usableKeyYesAnswer(await withTimeout(request<unknown>("/api/tasks/key-yes"), TASK_LIMITS_MS.list));
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+// on:true is only sent by the confirmation of the Safety page. A refusal throws (409 while a full task works).
+export async function setKeyYes(on: boolean): Promise<KeyYesStatus> {
+  const answer = usableKeyYesAnswer(await withTimeout(request<unknown>("/api/tasks/key-yes", { method: "PUT", body: JSON.stringify({ on }) }), TASK_LIMITS_MS.list));
+  if (!answer) throw new Error(UNREADABLE);
+  return answer;
+}
+
+// "Full autonomy" (Safety). null = the server does not know the switch (an older one): the page hides it.
+export async function getFullAutonomy(): Promise<FullAutonomyStatus | null> {
+  try {
+    return usableFullAutonomyAnswer(await withTimeout(request<unknown>("/api/tasks/full-autonomy"), TASK_LIMITS_MS.list));
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+// on:true is only sent by the confirmation of the Safety page. A refusal throws (409 while a full task works).
+export async function setFullAutonomy(on: boolean): Promise<FullAutonomyStatus> {
+  const answer = usableFullAutonomyAnswer(await withTimeout(request<unknown>("/api/tasks/full-autonomy", { method: "PUT", body: JSON.stringify({ on }) }), TASK_LIMITS_MS.list));
+  if (!answer) throw new Error(UNREADABLE);
+  return answer;
+}
+
+// "Show the work on my screen" (Safety). null = the server does not know the switch: the page hides it.
+export async function getShowWork(): Promise<ShowWorkStatus | null> {
+  try {
+    return usableShowWorkAnswer(await withTimeout(request<unknown>("/api/tasks/show-work"), TASK_LIMITS_MS.list));
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+export async function setShowWork(show: boolean): Promise<ShowWorkStatus> {
+  const answer = usableShowWorkAnswer(await withTimeout(request<unknown>("/api/tasks/show-work", { method: "PUT", body: JSON.stringify({ show }) }), TASK_LIMITS_MS.list));
   if (!answer) throw new Error(UNREADABLE);
   return answer;
 }

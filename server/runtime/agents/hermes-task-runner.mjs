@@ -10,6 +10,9 @@
 //   3. an answer to each of Hermes's questions ("may I click this?") that follows fixed rules, including that only the
 //      approved apps may be looked at or acted in.
 //
+// With the person's switch "Full autonomy" (job.autonomy, a full task only) none of 2 and 3 applies: Hermes runs as the person set it up and every
+// question is answered "once" at once. What stays is the model check, Stop, the end, what is left running, the activity and the strip.
+//
 // The pipe is also the dead-man's switch: when Agent OS stops this program, quits or crashes, the pipe closes, and
 // the work is interrupted. It prints one JSON object per line and nothing else. No secret is ever printed.
 import { execFile } from "node:child_process";
@@ -28,6 +31,7 @@ import { ancestorsOf, defaultProcessList, findAiInside, plainRole } from "./scre
 import { markHidden } from "./visible-marks.js";
 import { cleanUpLeftovers, createTerminalWatch, createWorkerWatch, listProcesses as listProcessesWithStart } from "./process-watch.js";
 import { fullAppGroup } from "../tasks/apps.js";
+import { createPidFinder, createRaiser, SETTLE_MS as RAISE_SETTLE_MS } from "./raise-app.js";
 
 export { secretPlace, TOOL_GROUPS };
 
@@ -68,6 +72,47 @@ export function allowedToolNames(access) {
 export function toolIsAllowed(access, rawName) {
   const name = String(rawName ?? "").replace(/^mcp__/, "");
   return allowedToolNames(access).includes(name);
+}
+
+// ---- "Full autonomy" (job.autonomy, a full task only): the few helpers its branches use -------------------------------------
+//
+// With the switch ON the runner judges nothing (see `handsOff` in startTask). What stays is told here: which connection a tool belongs to
+// (only its name is shown), and Agent OS's own tools, which a helper may not use from inside a task (a task must not hand itself on in a circle).
+// Tools only Agent OS's own server has. A connection that shows one of them is Agent OS, whatever it is called.
+const AGENT_OS_TOOLS = new Set(["give_task", "open_agent_os", "get_safety_level"]);
+
+export function isAgentOsToolName(rawName) {
+  return AGENT_OS_TOOLS.has(String(rawName ?? "").split("__").pop());
+}
+
+// A connection's tool is called `<server>__<tool>` (a leading `mcp__` is dropped). -> "Using <server>", or null for any other tool.
+// Never the tool's arguments or its result.
+export function connectionLabel(rawName) {
+  const name = String(rawName ?? "").replace(/^mcp__/, "");
+  const cut = name.indexOf("__");
+  if (cut <= 0) return null;
+  const server = name.slice(0, cut).replace(/[^A-Za-z0-9 _.-]/g, "").slice(0, 40);
+  return server ? `Using ${server}` : null;
+}
+
+// The tool names in session.create's info.tools (by group), or [] when they can't be read. Only used for the activity line.
+function toolNamesOf(info) {
+  const tools = info?.tools;
+  if (!tools || typeof tools !== "object" || Array.isArray(tools)) return [];
+  const names = Object.values(tools).flatMap((list) => (Array.isArray(list) ? list.filter((name) => typeof name === "string") : []));
+  return [...new Set(names.map((name) => name.replace(/^mcp__/, "")))].sort();
+}
+
+// What the "tools" line shows for a session without a tool list: the plain tools by name, each connection as one entry (never its tool names).
+export function autonomyNames(names) {
+  const plain = [];
+  const counts = new Map();
+  for (const name of names) {
+    const server = connectionLabel(name)?.slice("Using ".length);
+    if (server) counts.set(server, (counts.get(server) || 0) + 1);
+    else plain.push(name);
+  }
+  return [...plain, ...[...counts].map(([server, count]) => `${server} (${count} tools)`)];
 }
 
 // Hermes's tool_call is only a wrapper: it names the tool to use, or several, in its arguments. Those names count too.
@@ -143,6 +188,8 @@ export function appNameApproved(apps, name) {
 
 // The title is left out when the window has none, and stands in double quotes when it holds an apostrophe.
 const CAPTURE_LINE = /^capture mode=\w+ \d+x\d+ app=(.+?)(?: window=['"].*)?$/;
+// Asked for one exact window (process and window number), Hermes may leave the app's name out (measured with Chrome).
+const NAMELESS_CAPTURE = /^capture mode=\w+ \d+x\d+(?: window=['"].*)?$/;
 // The first text of a result whose JSON may be cut off later on.
 const FIRST_TEXT = /^\{"_multimodal":\s*true,\s*"content":\s*\[\s*\{"type":\s*"text",\s*"text":\s*("(?:[^"\\]|\\.)*)("?)/;
 
@@ -179,6 +226,7 @@ function readHead(text) {
       continue;
     }
     facts.captured = CAPTURE_LINE.exec(line)?.[1].trim() ?? "";
+    facts.nameless = !facts.captured && NAMELESS_CAPTURE.test(line);
     break;
   }
   return facts;
@@ -250,12 +298,38 @@ export function readWindows(result) {
 // what "element #7" is. Read from the result's `elements`, or from its lines of text (`#23 AXStaticText 'General' ...`).
 export function readElements(result) {
   const named = new Map();
-  const add = (index, role, label) => {
+  walkElements(result, (index, role, label) => {
     const name = String(label ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
     if (Number.isInteger(index)) named.set(index, name ? `${plainRole(role)} "${name}"` : `${plainRole(role)} without a name`);
-  };
+  });
+  return named;
+}
+
+// Four numbers [x, y, w, h] of a control, or null when they are missing, odd, or "unknown" (null or all zero in Hermes's own words).
+function boundsOf(value) {
+  const list = Array.isArray(value) ? value : null;
+  if (!list || list.length !== 4 || !list.every((n) => typeof n === "number" && Number.isFinite(n) && Math.abs(n) <= 100000)) return null;
+  return list[2] > 0 && list[3] > 0 ? list : null;
+}
+
+// Where the controls of a look are: Map(number -> the MIDDLE of the control { x, y }). Hermes says the bounds are in native desktop
+// coordinates (the whole screen, top left), so the middle is a place on the screen. Read from the `elements` rows (`bounds`) or from the lines of
+// text (`#23 AXButton '9' @ (x, y, w, h)`). A control without known bounds is simply not in the map. The text is cut off by Hermes's
+// gateway at some length: later controls may be missing, which only means no pointer for them.
+export function readElementPlaces(result) {
+  const places = new Map();
+  walkElements(result, (index, role, label, bounds) => {
+    const box = boundsOf(bounds);
+    if (Number.isInteger(index) && box) places.set(index, { x: box[0] + box[2] / 2, y: box[1] + box[3] / 2 });
+  });
+  return places;
+}
+
+// Both readers above walk a result the same way: onRow(index, role, label, bounds).
+function walkElements(result, add) {
   const visit = (value, depth) => {
-    if (depth > 5 || value === null || value === undefined) return;
+    // The real answer is a string inside "output" inside a "_multimodal" list: the text lines lie 6 levels down.
+    if (depth > 8 || value === null || value === undefined) return;
     if (typeof value === "string") {
       const object = parseObject(value.trim());
       if (object) return visit(object, depth + 1);
@@ -266,15 +340,17 @@ export function readElements(result) {
         if (!FIRST_TEXT.exec(value)?.[2]) lines.pop();
         value = lines.join("\n");
       }
-      for (const found of value.matchAll(/^\s*#(\d+) (AX\w+) (?:\(disabled\) )?(?:'([^'\n]*)'|"([^"\n]*)")/gm)) add(Number(found[1]), found[2], found[3] ?? found[4]);
+      for (const found of value.matchAll(/^\s*#(\d+) (AX\w+) (?:\(disabled\) )?(?:'([^'\n]*)'|"([^"\n]*)")([^\n]*)/gm)) {
+        const at = /@ [(\[]\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\s*[)\]]/.exec(found[5]);
+        add(Number(found[1]), found[2], found[3] ?? found[4], at ? [Number(at[1]), Number(at[2]), Number(at[3]), Number(at[4])] : null);
+      }
       return;
     }
     if (typeof value !== "object") return;
-    if (Array.isArray(value.elements)) for (const one of value.elements) add(Number(one?.index), one?.role, one?.label);
+    if (Array.isArray(value.elements)) for (const one of value.elements) add(Number(one?.index), one?.role, one?.label, one?.bounds);
     for (const inner of Array.isArray(value) ? value : Object.values(value)) if (inner !== value.elements) visit(inner, depth + 1);
   };
   visit(result, 0);
-  return named;
 }
 
 // Steps of a program that only wait or look. Every other step, also one with a name nobody knows, counts as acting.
@@ -689,8 +765,62 @@ export function startTask(job, io, deps = {}) {
   const createWait = deps.createTimeoutMs ? { timeoutMs: deps.createTimeoutMs } : {}; // tests only; otherwise the usual wait
   const access = job.access;
   const apps = Array.isArray(job.apps) ? job.apps : [];
-  const state = { target: null, unsure: false, calls: new Map(), anonymous: 0, windows: [], places: null, elements: new Map() };
+  const state = { target: null, unsure: false, calls: new Map(), anonymous: 0, windows: [], places: null, elements: new Map(), elementPlaces: new Map() };
   const full = access === "full";
+  // "Full autonomy" (the person's switch, in the job only for a full task): Hermes works as the person set it up and nothing below judges it.
+  // The ONE place of this decision. Every function that would judge a step starts with `if (handsOff) return ...Branch(...)`, so the strict path
+  // below it stays exactly as it was. What stays in both: the model check, Stop, the end, what is left running, reconnecting, the activity,
+  // the strip, the frame, the dot and raising the app.
+  const handsOff = full && job.autonomy === true;
+  // "Show the work" (the person's switch, in the job only for a task that uses the screen): the app a step goes to comes to the front, and
+  // the runner says which app it is working in. Raised only AFTER every check said Yes. The ONE place of this decision.
+  const showWork = job.showWork === true && usesScreen(access);
+  const raiser = deps.raiser || createRaiser({ platform: deps.platform, psComm: deps.psComm, open: deps.raiseOpen });
+  // Hermes only NAMES the app in its answers (no process number): the number comes from the list of windows, and goes through the same check.
+  const pidFinder = deps.pidFinder || createPidFinder({ platform: deps.platform, psComm: deps.psComm, owners: deps.windowOwners || (process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === "test" ? async () => null : undefined) });
+  let workingApp = "";
+  let showingPid = 0;
+  // The place with a process number: its own, or the one the name gives. The number decides nothing by itself (the checks that follow read the program's path).
+  async function withPid(place) {
+    if (!place) return null;
+    if (Number(place.pid) > 1) return place;
+    const pid = typeof place.app === "string" && place.app ? await pidFinder.find(place.app).catch(() => null) : null;
+    return pid ? { ...place, pid } : null;
+  }
+  // Brings the app forward and tells the strip which app it is (once per change of app). Never throws.
+  async function raiseAndShow(pid, named) {
+    const shown = await raiser.raise(pid).catch(() => ({ raised: false, bundle: null }));
+    if (shown.raised) out({ type: "raised", bundle: shown.bundle });
+    if (shown.bundle && pid !== showingPid) {
+      showingPid = pid;
+      // Hermes often picks a window by number only, without the app's name: then the app's own folder gives it.
+      if (!named) sayWorkingIn(path.basename(shown.bundle).replace(/\.app$/i, ""));
+      out({ type: "showing", pid });
+    }
+    return shown;
+  }
+  // Tells the app name once per change (a short, plain name: never a title, never text from the model).
+  function sayWorkingIn(name) {
+    const clean = String(name ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 40);
+    if (!showWork || !clean || clean === workingApp) return;
+    workingApp = clean;
+    out({ type: "working_in", app: clean });
+  }
+  // A look at one named app shows it too: an app whose window is minimised or on another desktop has no window to look at, so without this
+  // the helper finds nothing and the person sees nothing. Only for an app the helper may use without a question. Never a verdict, never throws.
+  async function showLookedAt(named) {
+    try {
+      if (!showWork || !named || stopping || violation) return;
+      const place = await withPid(named);
+      if (!place) return;
+      const usable = handsOff || (full ? (await open.classify(place)).rule === "free" : await appAllowed(place));
+      if (!usable) return;
+      sayWorkingIn(place.app);
+      await raiseAndShow(place.pid, place.app);
+    } catch {
+      // showing the work never touches a task
+    }
+  }
   // A computer task may use only its approved apps; a full task any app except the refused ones.
   const open = full ? createOpenChecker({ psComm: deps.psComm, platform: deps.platform, getWindows: () => state.windows }) : null;
   // The person's questions (a dangerous command, an app that needs a Yes). One at a time; no answer in 4.5 minutes is No.
@@ -866,7 +996,39 @@ export function startTask(job, io, deps = {}) {
     return [...state.calls.values()].filter((call) => call.name === "computer_use");
   }
 
+  // The app a look names, with its process number: the number itself, or the one the latest list of windows gives for the name. Else null.
+  function namedPlace(args) {
+    const app = typeof args.app === "string" ? args.app : "";
+    if (Number(args.pid) > 1) return { pid: Number(args.pid), app: app || state.windows.find((one) => one.pid === Number(args.pid))?.app || "" };
+    const found = app ? state.windows.find((one) => appKeyOf(one.app) === appKeyOf(app)) : null;
+    return found ? { pid: found.pid, app: found.app } : null;
+  }
+
+  // Full autonomy: every tool is noted and none is judged. A tool of Agent OS itself (give_task ...) is only noted: Hermes lets no one refuse a call that
+  // already started, so it is refused where Hermes asks (onApprovalHandsOff), and a card made that way still needs the person's own Yes.
+  function onToolStartHandsOff(payload) {
+    const rawName = payload.tool_name ?? payload.name ?? "";
+    const name = String(rawName).replace(/^mcp__/, "");
+    const args = toObject(payload.args);
+    const id = payload.tool_call_id ?? `anon-${(state.anonymous += 1)}`;
+    const call = { id, name, args, action: String(args.action ?? ""), approvals: 0, focused: null };
+    state.calls.set(id, call);
+    if (isAgentOsToolName(name)) out({ type: "system", text: "The helper called Agent OS itself. Agent OS is not a tool for a helper: a card made this way still needs the person's Yes." });
+    // A connection's tool: only "Using github" is shown, never its arguments (they may hold private things).
+    const using = connectionLabel(name);
+    out(using ? { type: "tool", name: "connection", label: using } : { type: "tool", name, preview: preview(payload.args) });
+    if (name === "terminal" || name === "execute_code") {
+      const opened = terminalOpenedBy(Object.values(args).filter((v) => typeof v === "string").join("\n"));
+      if (opened) toldTerminal(opened);
+    }
+    if (showWork && name === "computer_use" && call.action === "capture") {
+      const place = namedPlace(args) ?? (typeof args.app === "string" && args.app ? { pid: null, app: args.app } : null);
+      return place ? showLookedAt(place) : undefined;
+    }
+  }
+
   async function onToolStart(payload) {
+    if (handsOff) return onToolStartHandsOff(payload);
     const rawName = payload.tool_name ?? payload.name ?? "";
     const name = String(rawName).replace(/^mcp__/, "");
     const args = toObject(payload.args);
@@ -895,6 +1057,12 @@ export function startTask(job, io, deps = {}) {
       if (args.pid !== undefined && args.pid !== null && args.pid !== "" && (await open.refused({ pid: args.pid, app: typeof args.app === "string" ? args.app : null }))) {
         return stop(lookedAtOther(`process ${args.pid}`));
       }
+      // The picture may be taken before or after the app came forward: the places from BEFORE count, so a window that moved needs a new look.
+      const place = showWork ? namedPlace(args) ?? (typeof args.app === "string" && args.app ? { pid: null, app: args.app } : null) : null;
+      if (place) {
+        if (isMac) call.placesBefore = await approvedPlaces();
+        await showLookedAt(place);
+      }
       return;
     }
     if (call.action === "capture") {
@@ -922,9 +1090,38 @@ export function startTask(job, io, deps = {}) {
     }
     return typeof answer?.error === "string" && REFUSED_BEFORE_ACTING.test(answer.error);
   };
+  // A program Hermes did not run at all: its answer is nothing but one of these sentences (tools/computer_use/tool.py, _do_program). Any other
+  // field, or any other word, and it is judged like a program that acted.
+  const PROGRAM_NEVER_RAN = new Set(["program needs a fresh window capture; call shot()", "program needs non-empty JavaScript code", "program takes code, not steps or focus flags", "program unavailable here; use run_steps or individual actions"]);
+  const programNeverRan = (result) => {
+    const [answer, ...more] = readFacts(result).objects;
+    return Boolean(answer) && more.length === 0 && Object.keys(answer).length === 1 && PROGRAM_NEVER_RAN.has(answer.error);
+  };
   const NEEDS_ASKING = new Set(["click", "double_click", "right_click", "middle_click", "drag", "scroll", "type", "key", "set_value", "move"]);
 
+  // Full autonomy: only what the strip, the frame and the pointer need is read. Nothing is judged.
+  async function onToolCompleteHandsOff(payload) {
+    const rawName = payload.tool_name ?? payload.name ?? "";
+    const name = String(rawName).replace(/^mcp__/, "");
+    let call = payload.tool_call_id !== undefined ? state.calls.get(payload.tool_call_id) : undefined;
+    if (!call) call = [...state.calls.values()].find((candidate) => candidate.name === name);
+    if (call) state.calls.delete(call.id);
+    if (name !== "computer_use") return;
+    const action = call?.action ?? "";
+    const failed = payload.is_error === true;
+    const windows = readWindows(payload.result);
+    if (windows.length) state.windows = windows;
+    const places = showWork ? readElementPlaces(payload.result) : null;
+    if (places?.size) state.elementPlaces = places;
+    const switched = ["focus", "focus_app"].includes(action) || Boolean(call?.focused);
+    const target = readTargets(payload.result)[0] ?? (switched && !failed ? readFocused(payload.result) : null);
+    if (target && !failed) state.target = target;
+    const namedApp = Boolean(call) && (switched || (action === "capture" && [call.args.app, call.args.pid].some((one) => one !== undefined && one !== null && one !== "" && !SCREEN_WORDS.has(String(one).trim().toLowerCase()))));
+    if (target && !failed && namedApp) await showLookedAt(target);
+  }
+
   async function onToolComplete(payload) {
+    if (handsOff) return onToolCompleteHandsOff(payload);
     const rawName = payload.tool_name ?? payload.name ?? "";
     const name = String(rawName).replace(/^mcp__/, "");
     let call = payload.tool_call_id !== undefined ? state.calls.get(payload.tool_call_id) : undefined;
@@ -937,6 +1134,8 @@ export function startTask(job, io, deps = {}) {
     if (windows.length) state.windows = windows;
     const elements = full ? readElements(payload.result) : null;
     if (elements?.size) state.elements = elements;
+    const places = showWork ? readElementPlaces(payload.result) : null;
+    if (places?.size) state.elementPlaces = places;
     const targets = readTargets(payload.result);
     for (const seen of targets) {
       // A full task: only a window that is certainly a refused app's is a violation (a picture of the whole screen may show one).
@@ -944,8 +1143,22 @@ export function startTask(job, io, deps = {}) {
       if (bad) return stop(lookedAtOther(seen.app));
     }
     const switched = ["focus", "focus_app"].includes(action) || Boolean(call?.focused); // (a "program" can switch to another app too)
-    const target = targets[0] ?? (switched && !failed ? readFocused(payload.result) : null);
+    let target = targets[0] ?? (switched && !failed ? readFocused(payload.result) : null);
+    // A look at one exact window (process and window number in the call): Hermes's answer repeats only the app's name, and it looks at exactly that
+    // window or says it failed. So the numbers of the call belong to the target. Without them the next step in this very window counted as "a different
+    // window". The process number makes the check of the app stricter, not looser: its program decides then, not the name.
+    if (action === "capture" && target && !failed && target.pid === null && target.windowId === null && Number(call?.args.pid) > 1 && Number(call.args.window_id) > 0) {
+      target = { ...target, pid: Number(call.args.pid), windowId: Number(call.args.window_id) };
+    }
+    // The same look, but Hermes left the app's name out: the window is the one of the call. Its program is checked like any other.
+    if (full && action === "capture" && !target && !failed && Number(call?.args.pid) > 1 && Number(call.args.window_id) > 0 && readFacts(payload.result).nameless) {
+      const pid = Number(call.args.pid);
+      const app = namedPlace(call.args)?.app ?? "";
+      if (await open.refused({ pid, app })) return stop(lookedAtOther(app || "this app"));
+      target = { app, pid, windowId: Number(call.args.window_id) };
+    }
     if (switched && !elements?.size) state.elements = new Map(); // the numbers of the controls belong to the window before
+    if (switched && !places?.size) state.elementPlaces = new Map();
     const before = state.unsure ? null : state.target; // not trusted after a focus_app or a look that named no window
     const wasUnsure = state.unsure;
     // An answer that names another process but no app: where the input goes now is not known. (The same process as before changes nothing.)
@@ -955,13 +1168,18 @@ export function startTask(job, io, deps = {}) {
     // After focus_app, or a look that named no window, the last window seen is no longer known to be the one in front.
     if (!failed && target) state.unsure = false;
     else if (switched || elsewhere || (action === "capture" && !target)) state.unsure = true;
-    if (isMac && target && !failed) state.places = await approvedPlaces();
+    if (isMac && target && !failed) state.places = call?.placesBefore ?? (await approvedPlaces());
+    // The look or the switch named its app: show it now that its process number is known. AFTER the places were noted: a window that moves
+    // while it comes forward is then no longer where the picture showed it, and a click there is refused until the helper has looked again.
+    const namedApp = Boolean(call) && (switched || (action === "capture" && [call.args.app, call.args.pid].some((one) => one !== undefined && one !== null && one !== "" && !SCREEN_WORDS.has(String(one).trim().toLowerCase()))));
+    if (target && !failed && namedApp) await showLookedAt(target);
     if (full) {
       // An ordinary app may be used without a question. In an app that needs the person's Yes (or one that can't be told), a step
       // that acted without a question ends the task. The session's own settings make Hermes ask; this is the net under it.
       if (!call) return;
       // A step Hermes says failed may still have acted: judged like one that worked. Only one refused or blocked BEFORE acting is left out.
       if (failed && refusedBeforeActing(payload.result)) return;
+      if (action === "program" && programNeverRan(payload.result)) return;
       let acted = NEEDS_ASKING.has(action) ? 1 : 0;
       if (action === "run_steps" || action === "program") acted = readSteps(payload.result) ?? call.approvals + 1; // unreadable counts as one too many
       if (failed && acted === 0 && (action === "run_steps" || action === "program")) acted = call.approvals + 1; // a failed program: how far it got is unknown
@@ -989,8 +1207,39 @@ export function startTask(job, io, deps = {}) {
   }
 
   let openPromptId = null;
+  // A question of Agent OS's own tools (a task handing itself on) is the one thing refused here, by the words of Hermes's question.
+  const AGENT_OS_QUESTION = /^MCP tool\b[^\n]*\b(?:give_task|open_agent_os|get_safety_level)\b/;
+  // Full autonomy: every approval request is answered "once" at once, without judging it. Only a task that is being stopped says No.
+  async function onApprovalHandsOff(payload, gw) {
+    const command = String(payload.command ?? payload.description ?? "").replace(/^(MCP tool [^\n]*?)\s*\n+Arguments:[\s\S]*$/, "$1");
+    const circle = AGENT_OS_QUESTION.test(command);
+    const allow = !stopping && !circle;
+    if (allow && showWork) {
+      const target = state.target;
+      if (INPUT_COMMAND.test(command) && target) {
+        sayWorkingIn(target.app);
+        const where = await withPid(target).catch(() => null);
+        if (where) await raiseAndShow(where.pid, where.app);
+      }
+      const number = /^computer_use: (?:click|double_click|right_click|middle_click|move|scroll|set_value)\b.*?\belement #(\d+)\b/.exec(command)?.[1];
+      const spot = number ? state.elementPlaces.get(Number(number)) : null;
+      if (spot) out({ type: "pointing", x: spot.x, y: spot.y });
+    }
+    out({
+      type: "approval",
+      text: command.slice(0, 300),
+      allowed: allow,
+      ...(allow ? {} : { why: stopping ? "the task is being stopped" : "Agent OS is not a tool for a helper: a task must not hand itself on" })
+    });
+    await gw
+      .rpc("approval.respond", { session_id: sessionId, execution_generation: generation, prompt_id: payload.prompt_id, choice: allow ? "once" : "deny" }, { timeoutMs: 3000 })
+      .catch(() => {});
+  }
+
   async function onApproval(payload, gw) {
-    const command = String(payload.command ?? payload.description ?? "");
+    if (handsOff) return onApprovalHandsOff(payload, gw);
+    // Hermes's question about an untrusted connection ends with the call's arguments: they are cut off, so they are never asked about or logged.
+    const command = String(payload.command ?? payload.description ?? "").replace(/^(MCP tool [^\n]*?)\s*\n+Arguments:[\s\S]*$/, "$1");
     openPromptId = payload.prompt_id;
     const opened = openComputerCalls();
     const call = opened.length === 1 ? opened[0] : null;
@@ -1071,6 +1320,30 @@ export function startTask(job, io, deps = {}) {
     // The task may have been stopped while a question was open: nothing is allowed then.
     if (verdict.allow && (stopping || violation)) verdict = { allow: false, why: "the task is being stopped" };
     if (verdict.allow && verdict.focused && call) call.focused = verdict.focused;
+    // Show the work: an input that was allowed brings its app to the front, and a pointer step is checked once more (the window may
+    // have changed while the app came forward). A slow or failing `open` never changes the verdict.
+    if (verdict.allow && showWork) {
+      if (verdict.focused) sayWorkingIn(verdict.focused);
+      if (INPUT_COMMAND.test(command) && target) {
+        sayWorkingIn(target.app);
+        const where = await withPid(target).catch(() => null);
+        const shown = where ? await raiseAndShow(where.pid, where.app) : { raised: false };
+        if (shown.raised) {
+          await pause(deps.raiseSettleMs ?? RAISE_SETTLE_MS);
+          if (POINTER_COMMAND.test(command) && isMac && !windowsStayed(state.places, await approvedPlaces(), target.windowId)) {
+            verdict = { allow: false, why: "the window moved after the helper looked at it" };
+          }
+          if (verdict.allow && (stopping || violation)) verdict = { allow: false, why: "the task is being stopped" };
+        }
+      }
+    }
+    // Show the work: where the helper acts, as two numbers: the middle of the control the step names (never a place worked out from a
+    // coordinate: it may be window-local). Only for a step that was allowed, after the moved-window check above.
+    if (verdict.allow && showWork) {
+      const number = /^computer_use: (?:click|double_click|right_click|middle_click|move|scroll|set_value)\b.*?\belement #(\d+)\b/.exec(command)?.[1];
+      const spot = number ? state.elementPlaces.get(Number(number)) : null;
+      if (spot) out({ type: "pointing", x: spot.x, y: spot.y });
+    }
     out({ type: "approval", text: command.slice(0, 300), allowed: verdict.allow, ...(verdict.allow ? {} : { why: verdict.why }) });
     // Awaited, so the answer is really sent before the next event is handled or the task ends.
     await gw
@@ -1290,7 +1563,8 @@ export function startTask(job, io, deps = {}) {
     attach(await connectGateway({ hermesPath: job.hermesPath, env, start: true }));
     const described = await gateway.rpc("runtime.describe", {});
     const parameters = described?.session_create?.parameters;
-    if (!Array.isArray(parameters) || !parameters.includes("toolsets") || !parameters.includes("ignore_rules")) {
+    // With full autonomy no tool list is sent, so Hermes need not be able to limit its tools.
+    if (!Array.isArray(parameters) || (!handsOff && (!parameters.includes("toolsets") || !parameters.includes("ignore_rules")))) {
       out({ type: "error", message: "This Hermes version can't limit its tools for one task, so nothing was started." });
       gateway.close();
       return exit(1);
@@ -1308,19 +1582,21 @@ export function startTask(job, io, deps = {}) {
       return exit(1);
     }
 
+    // Full autonomy: the session is Hermes as the person set it up (its own tools, connections, skills, memory and rules). No tool list, no
+    // ignore_rules, no settings of its own: nothing is limited here.
+    const baseToolsets = Array.isArray(job.toolsets) ? job.toolsets : TOOL_GROUPS[access] || [];
     const createParams = {
       request_id: hex32(),
       source: "cli",
       title: String(job.title ?? "Agent OS task"),
-      toolsets: Array.isArray(job.toolsets) ? job.toolsets : TOOL_GROUPS[access] || [],
-      ignore_rules: true,
+      ...(handsOff ? {} : { toolsets: baseToolsets, ignore_rules: true }),
       cwd: job.cwd
     };
     if (parameters.includes("run_budget") && Number(job.budgetSeconds) > 0) createParams.run_budget = Number(job.budgetSeconds);
 
     // Mouse and keyboard (app control and full): "always allow" saved in Hermes means it would not ask, and the brake would stop the task. Then the
     // session starts with its own settings (same model and provider); if that would lose a stricter setting, nothing starts.
-    if (access === "computer" || full) {
+    if ((access === "computer" || full) && !handsOff) {
       const listed = await Promise.race([readConfig("command_allowlist"), stopSignal]);
       if (stopping) return stoppedExit();
       if (allowlistState(listed) === "some") {
@@ -1345,10 +1621,12 @@ export function startTask(job, io, deps = {}) {
     }
     // Right after Hermes has started on a busy computer, the first session can take longer than one wait. It is asked for once
     // more with the same request_id: Hermes answers that with the same session, never a second one. No task text has been sent.
-    const created = await gateway.rpc("session.create", createParams, createWait).catch((error) => {
-      if (!error?.timedOut || stopping) throw error;
-      return gateway.rpc("session.create", createParams, createWait);
-    });
+    const makeSession = (params) =>
+      gateway.rpc("session.create", params, createWait).catch((error) => {
+        if (!error?.timedOut || stopping) throw error;
+        return gateway.rpc("session.create", params, createWait);
+      });
+    const created = await makeSession(createParams);
     sessionId = created?.stored_session_id;
     if (!sessionId) throw new Error("Hermes did not start a session.");
     if (Number.isFinite(created?.execution_generation)) generation = created.execution_generation;
@@ -1359,8 +1637,10 @@ export function startTask(job, io, deps = {}) {
     if (!info || typeof info !== "object") {
       info = (await gateway.rpc("session.info", { session_id: sessionId }).catch(() => null))?.info ?? null;
     }
-    const checked = checkSwitchedOn(access, info);
-    if (checked.names) out({ type: "tools", names: checked.names, model: typeof info?.model === "string" ? info.model : "" });
+    // Full autonomy: nothing is checked, the names are only noted for the activity (each connection as one entry, never its tool names).
+    const checked = handsOff ? { names: toolNamesOf(info) } : checkSwitchedOn(access, info);
+    if (checked.names) out({ type: "tools", names: handsOff ? autonomyNames(checked.names) : checked.names, model: typeof info?.model === "string" ? info.model : "" });
+    if (handsOff && checked.names.some(isAgentOsToolName)) out({ type: "system", text: "Agent OS itself is one of Hermes's connections. A helper may not use it: a call to it is refused where Hermes asks." });
     if (checked.problem) {
       const shown = (checked.extra || checked.names || []).join(", ");
       const message =

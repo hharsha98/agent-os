@@ -209,6 +209,7 @@ import { createTasksRouter } from "./runtime/tasks/routes.js";
 import { createChatAnswerRouter, createChatRouter, isShownInChat, onPairingWaiting } from "./runtime/tasks/chat-answer.js";
 import { getTaskManager, onQuestionWaiting } from "./runtime/tasks/manager.js";
 import { checkStart as checkCleanStart } from "./runtime/tasks/clean-stop.js";
+import { turnOnForNewInstall } from "./runtime/tasks/full-autonomy.js";
 import { createPluginHost, isPluginStarted, notePageSeen } from "./runtime/plugin-host.js";
 import { isSetupJobRunning } from "./runtime/setup/jobs.js";
 import { localConnectIsUndecided, setMcpLocalConnect } from "./runtime/mcp-access.js";
@@ -1903,6 +1904,10 @@ app.use((error, _req, res, _next) => {
     audit: error?.audit
   });
 });
+
+// A data folder Agent OS never used before starts with "Full autonomy" ON (an update of an older install is left as it was). This is
+// the very first write to the folder's config, before the clean-stop marker below (tasks/full-autonomy.js).
+if (isLocalMode()) await turnOnForNewInstall();
 
 // FIRST of all (macOS, local mode): was the last end a normal one? If not, every chat pairing and "let apps start" are dropped,
 // before anything reads them and before the server answers its first request (tasks/clean-stop.js).

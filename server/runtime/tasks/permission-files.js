@@ -25,9 +25,12 @@ import { refuseRealFolderInTests } from "./real-folder-guard.js";
 //   connections.local.json  which program each connection starts (and its keys)   server/runtime/connections.js
 //   scheduler.jobs.json     jobs the scheduler starts by itself                    server/runtime/scheduler.js
 //   step-questions.json     "Don't ask me during a full task" (off = it asks)         server/runtime/tasks/step-questions.js
+//   key-yes.json            "Yes for my key" (on = a task with the key starts at once) server/runtime/tasks/key-yes.js
+//   show-work.json          "Show the work on my screen" (what is shown, nothing more) server/runtime/tasks/show-work.js
+//   full-autonomy.json      "Full autonomy" (on = a full task is not watched step by step)   server/runtime/tasks/full-autonomy.js
 // Not in the list, on purpose: machine control and the window's sign-in live only in memory; mcp-connection.json holds a key
 // whose hash the server keeps in memory, so a changed file just stops working.
-export const PERMISSION_FILES = Object.freeze(["execution-gate.json", "mcp-access.json", "chat-answer.json", "connections.local.json", "scheduler.jobs.json", "step-questions.json"]);
+export const PERMISSION_FILES = Object.freeze(["execution-gate.json", "mcp-access.json", "chat-answer.json", "connections.local.json", "scheduler.jobs.json", "step-questions.json", "key-yes.json", "show-work.json", "full-autonomy.json"]);
 export const CHAT_FILE = "chat-answer.json";
 
 // abs path -> Buffer (the remembered bytes) | null (it was not there). Shared by every instance, read by store.js.

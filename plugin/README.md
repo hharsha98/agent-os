@@ -20,6 +20,12 @@ You don't need the plug-in. The connection alone does the same work: see [Connec
 - **End.** The server ends by itself after 30 minutes with nothing waiting or working, no page open and no call from a program. It also ends, once nothing works, when the plug-in has been removed or when the Agent OS app has taken over.
 - **After you remove the plug-in.** Claude Code may leave the old folder in place and mark it with a small `.orphaned_at` file; that counts as removed too. The server ends by itself when idle (it waits while a page or a chat call was seen in the last two minutes) and takes away its key file, its lock and its copy. What stays is the Agent OS data folder (`~/.hermes-agent-os`, or the folder you chose): your settings, the list of tasks and the log. Delete that folder yourself if you want everything gone.
 
+## Full autonomy (on for a new install)
+
+A new install starts with **Full autonomy** on. A full task of Hermes or OpenClaw then works as if it were you: every app, file, website you are signed in to, command and connection. It can send, buy, change and delete, and a bad web page or file could trick it. Agent OS does not check or ask in between. You still give one Yes per task, and you can press Stop at any time. Full tasks (the whole computer) are for the Mac only.
+
+If you update from an earlier version, nothing is switched on for you: it stays as it was. To restrict it, turn Full autonomy off under Safety. Agent OS then watches a full task step by step, keeps the helper out of password apps and Agent OS itself, asks before it uses a terminal, another AI app or System Settings, and ends the task after 30 minutes. More in [SECURITY.md](../SECURITY.md).
+
 ## Always ready (optional, Mac only)
 
 Apps that cannot start Agent OS themselves, such as LoopBay, reach it only at the fixed address `127.0.0.1:47329` with a key. For them there is a switch under Safety, Connected apps: **Always ready**. It is off until you turn it on, and only in the Agent OS window.

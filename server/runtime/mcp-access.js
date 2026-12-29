@@ -13,6 +13,7 @@
 // private file. That key counts ONLY while the switch is on. The start switch belongs to "a key or the local way in".
 import crypto from "node:crypto";
 import { readJson, runtimePaths, writeJson } from "./store.js";
+import { switchKeyYesOff } from "./tasks/key-yes.js";
 
 const CONFIG_FILE = "mcp-access.json";
 const KEY_PREFIX = "aos_mcp_";
@@ -88,6 +89,8 @@ export function createMcpKey() {
     const config = await readConfig();
     const next = { ...config, keyHash: sha256(key).toString("hex"), keyCreatedAt: new Date().toISOString() };
     await save(next);
+    // "Start tasks from apps with my key without asking" was said for the old key: a new key starts from "ask" again.
+    await switchKeyYesOff();
     return { key, ...publicStatus(next) };
   });
 }
@@ -99,6 +102,7 @@ export function revokeMcpKey() {
     const config = await readConfig();
     const next = { ...config, keyHash: null, keyCreatedAt: null, allowStart: config.localConnect && config.allowStart };
     await save(next);
+    await switchKeyYesOff();
     return publicStatus(next);
   });
 }
@@ -127,6 +131,7 @@ export function dropAfterUncleanStop(at = new Date().toISOString()) {
     const config = await readConfig();
     const next = { ...config, allowStart: false, notCleanAt: at };
     await save(next);
+    await switchKeyYesOff();
     return publicStatus(next);
   });
 }

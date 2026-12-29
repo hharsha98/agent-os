@@ -1,62 +1,62 @@
 <h1 align="center">Agent OS</h1>
 
 <p align="center">
-  <strong>Agent OS is a desktop control room for AI agents: install, configure, launch, watch and stop Hermes Agent, OpenClaw, Claude Code, Codex and Cursor from one window, safely by default.</strong>
+  <strong>Agent OS is a plug-in that lets Claude Code, Codex, Cursor or any MCP app hand a task to Hermes or OpenClaw, which then do it on your computer by themselves.</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/hharsha98/agent-os/releases/latest"><img src="https://img.shields.io/badge/Download-latest_release-111318?style=for-the-badge" alt="Download the latest release" /></a>
+  <a href="#install"><img src="https://img.shields.io/badge/Install-the_plug--in-111318?style=for-the-badge" alt="Install the plug-in" /></a>
   <a href="#run-from-source"><img src="https://img.shields.io/badge/Run_from-source-ff7a2f?style=for-the-badge" alt="Run from source" /></a>
   <img src="https://img.shields.io/badge/license-MIT-8f96a3?style=for-the-badge" alt="MIT license" />
 </p>
 
-<p align="center"><em>Version 0.4. Unsigned builds. Hand-tested on macOS (Apple silicon) only.</em></p>
+<p align="center"><em>Version 0.4. Hand-tested on macOS (Apple silicon) only.</em></p>
+
+## Install
+
+You need Node 22 or newer (`node --version` shows it). For Claude Code, run these two lines:
+
+```
+claude plugin marketplace add hharsha98/agent-os#plugin
+claude plugin install agent-os@agent-os
+```
+
+Codex, Cursor and any other MCP app: see [Connect the Agent OS MCP server](docs/CONNECT-MCP.md) (the plug-in's own page, [plugin/README.md](plugin/README.md), has the lines for Codex and Cursor).
+
+> **Read this before you install. Full autonomy is on from the start.** On a new install, Hermes and OpenClaw work as if they were you: every app, file, website you are signed in to, command and connection. They can send, buy, change and delete, and open places with passwords and keys. Agent OS does not check or ask in between. A bad web page or file could trick them. You still say Yes once per task, and you can press Stop at any time. **To restrict it, turn Full autonomy off under Safety** (see [Full autonomy](#full-autonomy) below for what the restricted mode does).
+
+## Your first task
+
+1. In your chat (Claude Code, Codex, Cursor...), ask for something that needs the computer, for example: "Ask Hermes to read https://example.com and tell me its headline."
+2. The chat shows the exact task. Press **Hand over** (or **Yes** on the Agent OS page). Nothing starts before that.
+3. Watch it work. A task that uses an app shows a blue frame around that app and a small bar with Stop. The page in your browser (the Agent OS page, opened for you) shows each step.
+4. The answer comes back into the same chat.
+
+If Hermes is not on your computer yet, the card says so and asks whether Agent OS should install it first. Full tasks (the whole computer, with screen, mouse and keyboard) work on a Mac only. Elsewhere, a full task is refused and the answer says so.
+
+## Full autonomy
+
+- **New install: on.** A data folder that Agent OS never used before starts with Full autonomy on, because people need this tool for it.
+- **Update from an earlier version: unchanged.** Nothing is switched on for you. If it was off, it stays off until you turn it on in Safety.
+- **What on means.** A full task is not watched or asked in between. The helper may use every app, file, signed-in website, command and connection it has. It can send, buy, change and delete. A task may last up to 4 hours. Agent OS only starts it, shows what it does, keeps **Stop** and ends what the task left running.
+- **What it risks.** A mistake, or a trick text on a web page or in a file, could make the helper send a message, spend money or delete files in any account or folder you can reach.
+- **How to restrict it.** Turn Full autonomy off under Safety. Agent OS then watches a full task step by step, keeps the helper out of password apps and Agent OS itself, asks you before it uses a terminal, another AI app or System Settings (unless you turned those questions off), and ends the task after 30 minutes. These checks are a brake, not a wall. Only the Agent OS page can turn it on; a connected app never can.
+
+The details are in [SECURITY.md](SECURITY.md).
+
+## The desktop app (stopped)
+
+Agent OS also came as a desktop app (Mac, Windows and Linux). It is stopped: there will be no new versions. The last one is 0.4.3, on the [releases page](https://github.com/hharsha98/agent-os/releases). Use the plug-in instead. The desktop code stays in this repository (`desktop/`) for now.
 
 ![Agent OS Home page in a dark theme, version v0.4.0. An amber strip at the top says Claude Code in notes-app wants to use Write, that Agent OS never answers for you, and offers Open session. The headline says Claude Code is waiting for you. A ring diagram has an amber line lit to Claude Code, and a table lists Hermes Agent, OpenClaw, Claude Code, Codex CLI and Cursor Agent with their brains and status: Claude Code is Waiting for you, Hermes is Idle and the others are Ready. The top bar shows Level 1 Run agents, a Waiting for you (1) badge and a Hold to stop all button.](docs/screenshots/v2/home.png)
 
-<sub>Home, recorded on the author's own Mac with Safety on "Look only", so nothing is running.</sub>
-
----
-
-## Download
-
-Get the installer for your computer from the [latest release](https://github.com/hharsha98/agent-os/releases/latest). The first public version, v0.3.0, came out on 1 October 2026.
-
-Which file is yours:
-
-| Your computer | Download |
-| --- | --- |
-| Mac with an Apple chip (M1, M2, M3, M4...), macOS 13.5 or newer | the `.dmg` with `aarch64` in its name |
-| Mac with an Intel chip, macOS 13.5 or newer | the `.dmg` with `x64` in its name |
-| Windows 10 or 11 | the `setup.exe` |
-| Linux (Debian, Ubuntu and friends) | the `.deb` |
-| Linux (anything else) | the `.AppImage` |
-
-Not sure which Mac you have? Apple menu > About This Mac. "Chip" means Apple silicon. "Processor" means Intel.
-
-### First launch (the builds are unsigned)
-
-I have not paid for Apple or Microsoft developer certificates, so your computer will warn you the first time. The warning is expected.
-
-- **macOS:** right-click the app, choose **Open**, then click **Open** again. On macOS 15 or newer it may still refuse. Then open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway**.
-- **Windows:** when SmartScreen says "Windows protected your PC", click **More info**, then **Run anyway**.
-- **Linux:** an AppImage needs permission to run: `chmod +x Agent.OS_*.AppImage`, then double-click it or run it from a terminal.
-
-**Check your download (optional).** Each release has a file called `SHA256SUMS.txt` next to the installers. It lists a fingerprint (a SHA-256 hash) for each installer. Save it in the same folder as your download, open a terminal there, and run the line for your system. The long string it prints must match your file's line in `SHA256SUMS.txt`, letter for letter.
-
-- **Mac:** `shasum -a 256 "<the file you downloaded>"`
-- **Linux:** `sha256sum "<the file you downloaded>"`
-- **Windows (PowerShell):** `Get-FileHash ".\<the file you downloaded>" -Algorithm SHA256`
-
-If they differ, delete the file and do not run it. To report a problem, see [SECURITY.md](SECURITY.md).
-
-The first time it opens, Agent OS starts a small private server on your computer. You do not need to install Node or anything else first. The **Setup Assistant** checks your computer and offers to install the five agents. **Nothing is installed until you click for it.** (The desktop app does look up new agent versions by itself. See "Safety by default".)
+<sub>Home page, recorded on the author's own Mac with Safety on "Look only", so nothing is running.</sub>
 
 ---
 
 ## What it does
 
-Agent OS has a sidebar with eight main pages: Home, Sessions, Agents, Runs, Team Room, Workspace, Setup and Safety. A collapsed **Labs** group holds older, experimental pages, including the dry-run Chat. The pages below are the ones built for the desktop app.
+Agent OS has a sidebar with eight main pages: Home, Sessions, Agents, Runs, Team Room, Workspace, Setup and Safety. A collapsed **Labs** group holds older, experimental pages, including the dry-run Chat. The pages below are the pages of the Agent OS page in your browser (the desktop app, now stopped, showed the same pages in its own window).
 
 Version 0.4 has a new look (since 0.4.2 the Labs screens share it too): dark only, a cobalt-blue accent, a new logo (a ring with five dots), and fonts that ship inside the app so it looks the same offline. On a window about 1,366 px wide or less, the menu shrinks to icons. Press ⌘K (Ctrl+K on Windows and Linux) to search pages and actions.
 
@@ -170,6 +170,8 @@ The Safeguards table words each row by the mode that is on, for example "OpenCla
 
 ### Connect your AI program (MCP)
 
+_Note: the list below describes the restricted mode (Full autonomy off). With Full autonomy on, which is the start state of a new install, a full task is not limited in these ways: see [Full autonomy](#full-autonomy)._
+
 Claude Code, Codex, Cursor or any other MCP client (MCP is a common way for AI programs to use tools from other apps) can hand a task to Hermes through Agent OS. You ask in the chat you are already in. Agent OS shows a card with the exact task and what Hermes may use, and nothing starts before you press Yes. Then you see the progress and a Stop button, and the answer comes back into the same chat.
 
 If Hermes is not on this computer yet, the same card says so and asks whether Agent OS should install it first. One Yes runs the same install as the Setup page (official source, the list of what it changes and a rough size are on the card), then the task starts by itself. Hermes still needs an AI model or a sign-in, which only you can choose in Setup; the task waits until then. A computer that already has a Hermes folder, even a broken one, is never installed over: the card sends you to Setup.
@@ -199,6 +201,8 @@ This is what Agent OS passes when you start a **run** from the Runs page (checke
 ---
 
 ## Safety by default
+
+This section is about the three levels and the agent sessions and runs. The helpers that a plug-in hands a task to are different: see [Full autonomy](#full-autonomy), which is on for a new install.
 
 There are three levels. A fresh install is at level 0, "Look only". If you turn on level 1 it is remembered between launches (it is saved in a local config file), until you switch back. Level 2 is never remembered.
 

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { chmod, writeFile } from "node:fs/promises";
 import path from "node:path";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import { interruptHermesSession, saysGatewayAbsent } from "../server/runtime/agents/hermes-gateway.js";
 import { newTempDir, removeDir } from "./helpers/fake-gateway.js";
 

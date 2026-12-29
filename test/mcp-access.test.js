@@ -333,7 +333,7 @@ test("a new key is still refused while a helper controls this Mac, and the answe
   });
 });
 
-test("stdioCommand: this Node and the program next to server.mjs in the bundle, the source file otherwise, --home only for another folder", () => {
+test("stdioCommand: this Node and the program next to server.mjs in the bundle, the source file otherwise, --home only for another folder", { skip: process.platform === "win32" ? "Mac and Linux paths" : false }, () => {
   const defaultHome = "/Users/someone/.hermes-agent-os";
   const base = { execPath: "/Applications/Agent OS.app/Contents/Resources/node/bin/node", defaultHome };
   // In the bundle: sibling of server.mjs, and the data folder is the default.

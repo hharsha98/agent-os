@@ -6,7 +6,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import { actionsInWords, ALLOWED_TOOLS, askRunner, createGate, rowsOfView } from "../server/runtime/agents/openclaw-screen-gate.mjs";
 import { createAppJudge } from "../server/runtime/agents/app-judge.js";
 import { ancestorsOf, findAiInside, programNames, windowsInFront } from "../server/runtime/agents/screen-guards.js";

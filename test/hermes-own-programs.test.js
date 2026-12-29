@@ -3,7 +3,7 @@
 // process list. Fake gateway, fake process list, fake kill: nothing real is started or ended.
 import assert from "node:assert/strict";
 import path from "node:path";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import { startTask, TOOL_GROUPS } from "../server/runtime/agents/hermes-task-runner.mjs";
 import { makeFakeHermes, newTempDir, removeDir, sleep, startFakeGateway, waitFor } from "./helpers/fake-gateway.js";
 

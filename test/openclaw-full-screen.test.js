@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import openclaw from "../server/runtime/agents/openclaw.js";
 import { parseJobLine, openQuestionChannel, writeEventLine } from "../server/runtime/agents/openclaw-task-runner.mjs";
 import { fullHasScreen, fullScreenOverride, taskPrompt, TASK_OVERRIDES } from "../server/runtime/agents/openclaw-task.js";

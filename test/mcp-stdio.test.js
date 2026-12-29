@@ -619,7 +619,7 @@ test("a body over the app's limit comes back as a plain refusal, not a crash", p
 
 // ---- the data folder -----------------------------------------------------------------------------------------------------------
 
-test("the data folder: --home first, then AGENT_OS_HOME, then ~/.hermes-agent-os", () => {
+test("the data folder: --home first, then AGENT_OS_HOME, then ~/.hermes-agent-os", { skip: process.platform === "win32" ? "Mac and Linux paths" : false }, () => {
   assert.deepEqual(parseArgs(["a", "--home", "/x/y", "b"]), { home: "/x/y" });
   assert.deepEqual(parseArgs(["--home=/x/z"]), { home: "/x/z" });
   assert.deepEqual(parseArgs(["--home"]), { home: null });

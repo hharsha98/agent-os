@@ -2,7 +2,7 @@
 // from the call's own arguments), W (unasked steps with an unsure target, failed answers), X (places noted again after a Yes). Fake gateway only.
 import assert from "node:assert/strict";
 import path from "node:path";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import { readFocused, startTask, TOOL_GROUPS } from "../server/runtime/agents/hermes-task-runner.mjs";
 import { makeFakeHermes, newTempDir, removeDir, startFakeGateway, waitFor } from "./helpers/fake-gateway.js";
 

@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import { createGate } from "../server/runtime/agents/openclaw-screen-gate.mjs";
 import { createAppJudge } from "../server/runtime/agents/app-judge.js";
 import { openQuestionChannel, parseJobLine } from "../server/runtime/agents/openclaw-task-runner.mjs";

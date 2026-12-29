@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import openclaw from "../server/runtime/agents/openclaw.js";
 import { askEventFromLine, askEventLine, readEventLine } from "../server/runtime/agents/openclaw-ask-line.js";
 import { cleanUpLeftovers, parseJobLine, writeEventLine } from "../server/runtime/agents/openclaw-task-runner.mjs";

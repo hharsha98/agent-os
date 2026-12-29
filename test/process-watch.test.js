@@ -1,7 +1,7 @@
 // The two looks both runners make at the process list: new programs under a terminal app (never ended, only reported), and,
 // for OpenClaw, the commands it starts while a question to the person is open.
 import assert from "node:assert/strict";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import { cleanUpLeftovers, createChildrenWatch, createTerminalWatch, createWorkerWatch, isShell, listProcesses, readStartTime, rememberDescendants } from "../server/runtime/agents/process-watch.js";
 
 const S = "Mon Dec 28 10:00:00 2026";

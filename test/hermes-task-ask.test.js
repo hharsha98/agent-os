@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import path from "node:path";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import hermes, { taskPrompt } from "../server/runtime/agents/hermes.js";
 import { readElements, startTask, terminalOpenedBy, TOOL_GROUPS } from "../server/runtime/agents/hermes-task-runner.mjs";
 import { makeFakeHermes, newTempDir, removeDir, sleep, startFakeGateway, waitFor } from "./helpers/fake-gateway.js";

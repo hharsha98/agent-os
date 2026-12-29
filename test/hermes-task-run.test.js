@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import hermes, { gatewayAttachFromHelp, taskPrompt } from "../server/runtime/agents/hermes.js";
 import {
   allowlistState,

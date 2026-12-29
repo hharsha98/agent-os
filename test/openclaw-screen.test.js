@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import { findScreenDriver, MIN_DRIVER_VERSION } from "../server/runtime/agents/openclaw-screen.js";
 
 async function withHome(fn) {

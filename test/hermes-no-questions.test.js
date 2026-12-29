@@ -2,7 +2,7 @@
 // at once and written down; the refused ones (never apps, a terminal with an AI) stay refused. Fake gateway and fake `hermes` only.
 import assert from "node:assert/strict";
 import path from "node:path";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import { startTask, TOOL_GROUPS } from "../server/runtime/agents/hermes-task-runner.mjs";
 import { makeFakeHermes, newTempDir, removeDir, startFakeGateway, waitFor } from "./helpers/fake-gateway.js";
 

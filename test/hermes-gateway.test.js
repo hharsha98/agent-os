@@ -2,7 +2,7 @@
 // letting the single-use credential out, and a Stop that survives a stale generation.
 import assert from "node:assert/strict";
 import path from "node:path";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import { attachArgs, connectGateway, interruptHermesSession, interruptSession, parseAttach, workState } from "../server/runtime/agents/hermes-gateway.js";
 import { FAKE_SECRET, makeFakeHermes, newTempDir, readLog, removeDir, startFakeGateway } from "./helpers/fake-gateway.js";
 

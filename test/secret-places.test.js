@@ -1,6 +1,6 @@
 // The brake in secret-places.js: plain spellings of key folders, and searches that walk the whole home folder.
 import assert from "node:assert/strict";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import { secretPlace } from "../server/runtime/agents/secret-places.js";
 
 const ctx = { home: "/Users/someone", agentOsHome: "/Users/someone/.hermes-agent-os", cwd: "/Users/someone/projects/x" };

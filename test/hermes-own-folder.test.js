@@ -5,7 +5,7 @@ import fs from "node:fs";
 import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import { secretPlace, startTask, TOOL_GROUPS } from "../server/runtime/agents/hermes-task-runner.mjs";
 import { makeFakeHermes, newTempDir, removeDir, startFakeGateway } from "./helpers/fake-gateway.js";
 

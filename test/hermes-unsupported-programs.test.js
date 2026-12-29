@@ -1,7 +1,7 @@
 // A Hermes task that runs with its own settings (ignore_user_config) is answered with 4001 "unsupported_projection" for process.list and
 // process.stop. The turn itself can still be idle. Fake gateway only; nothing real is started.
 import assert from "node:assert/strict";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import { connectGateway, interruptHermesSession, interruptSession, listProcesses } from "../server/runtime/agents/hermes-gateway.js";
 import { FAKE_SECRET, makeFakeHermes, newTempDir, removeDir, startFakeGateway } from "./helpers/fake-gateway.js";
 

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test from "./helpers/posix-test.js";
 import { appRefused, fullAppGroup, fullAppRule, resolveApp, resolvedFullAppRule } from "../server/runtime/tasks/apps.js";
 
 test("never: password apps and Agent OS itself, in any spelling", () => {

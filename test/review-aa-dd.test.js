@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, test } from "node:test";
+import { afterEach } from "node:test";
+import { test } from "./helpers/posix-test.js";
 import { folderOfOpenclaw } from "../server/runtime/agents/openclaw-task-runner.mjs";
 import { createChildrenWatch, listProcesses } from "../server/runtime/agents/process-watch.js";
 import { secretPlace } from "../server/runtime/agents/secret-places.js";

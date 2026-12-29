@@ -325,6 +325,7 @@ async function removeUnusedCopies({ home, keep }) {
   }
 }
 async function tryCreate(file, content) {
+  await fs.mkdir(path.dirname(file), { recursive: true, mode: 448 });
   try {
     const handle = await fs.open(file, "wx", 384);
     try {

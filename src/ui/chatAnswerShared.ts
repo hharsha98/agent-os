@@ -23,6 +23,8 @@ export const CHAT_SAFETY_HELP =
   "When this is allowed, one click on Hand over in Claude Code starts the task. Every task started that way is shown here with Stop.";
 
 export const CHAT_ANSWERED_IN_TEXT = "You said Yes in Claude Code";
+// A task that came with the person's key and started without a question, because the person allowed that in Safety.
+export const KEY_ANSWERED_IN_TEXT = "Started without a question: you allowed this for apps with your key.";
 
 // What GET /api/tasks and GET /api/chat-answer answer. Anything else (an older server sends none) counts as "nothing to show".
 export function usableChatAnswer(value: unknown): ChatAnswerStatus | null {
@@ -74,7 +76,8 @@ export function canTakeBack(status: ChatAnswerStatus | null): boolean {
 
 // The row of a working task, and the result, say where the Yes came from.
 export function answeredInText(task: Pick<TaskView, "answeredIn">): string {
-  return task.answeredIn === "chat" ? CHAT_ANSWERED_IN_TEXT : "";
+  if (task.answeredIn === "chat") return CHAT_ANSWERED_IN_TEXT;
+  return task.answeredIn === "key" ? KEY_ANSWERED_IN_TEXT : "";
 }
 
 // Words for a refused request.

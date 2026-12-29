@@ -94,6 +94,8 @@ export const FULL_TOOLS = {
 //   processStop           the same three words for process.stop, and "fails"
 //   processListFails      how many times process.list fails first (with Hermes's code 5010), then it answers
 //   staleOnce             the first session.interrupt fails with stale_generation and the generation moves on
+//   mcpStatus             what mcp.servers.status answers: a function returning the result. Without it the method is "not found".
+//   createFails(params)   a function; when it returns a message, session.create answers that error (a refused tool group)
 export async function startFakeGateway(script = {}) {
   const calls = [];
   const sockets = new Set();
@@ -136,8 +138,12 @@ export async function startFakeGateway(script = {}) {
           if (script.runtimeCheck === undefined) return fail(-32601, "Method not found");
           if (script.runtimeCheck === "silent") return undefined;
           return reply(script.runtimeCheck());
+        case "mcp.servers.status":
+          if (script.mcpStatus === undefined) return fail(-32601, "Method not found");
+          return reply(script.mcpStatus());
         case "session.create": {
           if (script.createDelayMs) await sleep(script.createDelayMs);
+          if (script.createFails?.(params)) return fail(4002, script.createFails(params));
           if (script.createSilent?.()) return undefined;
           state.toolset = params.toolsets?.[0] || "todo";
           const info = script.info

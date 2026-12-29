@@ -9,6 +9,8 @@
 //   one watcher per working task follows its run, keeps the last few progress lines, and at the end turns the run's
 //               stored events into the answer, the tools it really used and an honest note.
 //   stop()   -> withdraws a question, or stops the work.
+//   "Yes for my key" (key-yes.js): when the person turned it on, a task that came with their own key starts at once, through the
+//               same answer() with from "key". Never for the local key, and never for a task that needs the person.
 //
 // Why a Yes can be refused: the safety level may have dropped, app control may have been switched off, the agent may be gone,
 // an app may have been removed. And while a COMPUTER task works, no Yes of any kind can be given: the helper could be
@@ -26,6 +28,11 @@ import path from "node:path";
 import { getExecutionGateStatus, isMachineControlActive, machineControlSwitchedOffCount, setExecutionGateStatus } from "../execution-gate.js";
 import { getMcpAccessStatus, setMcpAllowStart } from "../mcp-access.js";
 import { getAskSteps } from "./step-questions.js";
+import { getShowWork } from "./show-work.js";
+import { getWorkStrip } from "./work-strip.js";
+import { bringBack, bundleOf, frontApp, quitApp, runningBundles, splitLeaveOpen } from "../agents/raise-app.js";
+import { getKeyYes } from "./key-yes.js";
+import { getFullAutonomy } from "./full-autonomy.js";
 import { getPluginHost, isPluginStarted } from "../plugin-host.js";
 import { readJson, runtimePaths, writeJson } from "../store.js";
 import { getRunManager } from "../runs/run-manager.js";
@@ -210,9 +217,9 @@ function cardWarnings(record, { firstCard = record.firstTime === true, screenOf 
   return [
     ...(firstCard ? [FIRST_TIME_WARNING] : []),
     ...(record.install ? record.install.lines : []),
-    ...warningsFor({ agent: record.agent, access: record.access, apps: record.appsResolved, screen: screenOf(record.agent), askSteps: record.askSteps !== false }),
+    ...warningsFor({ agent: record.agent, access: record.access, apps: record.appsResolved, screen: screenOf(record.agent), askSteps: record.askSteps !== false, autonomy: record.autonomy === true }),
     ...(record.handOnTo
-      ? [handOnWarning({ from: record.agent, to: record.handOnTo, access: record.access, fromScreen: screenOf(record.agent), toScreen: screenOf(record.handOnTo), askSteps: record.askSteps !== false })]
+      ? [handOnWarning({ from: record.agent, to: record.handOnTo, access: record.access, fromScreen: screenOf(record.agent), toScreen: screenOf(record.handOnTo), askSteps: record.askSteps !== false, autonomy: record.autonomy === true })]
       : []),
     ...(record.follows ? [followLine()] : [])
   ];
@@ -222,17 +229,23 @@ function cardWarnings(record, { firstCard = record.firstTime === true, screenOf 
 // Level 2 (Machine control) stays off, so voice control and everything else that needs it stays closed. The sentence is on
 // the card and in the chat's question and is part of the fingerprint, so nobody can say Yes without it.
 export const ONE_TASK_CONTROL = "This allows app control for this one task only, until it ends (10 minutes at most). Stop ends it at once.";
-// A full task: the same idea, for the whole Mac, with 30 minutes at most.
-export const ONE_TASK_FULL_TEXT = (name) =>
-  `This lets ${name} use this whole Mac for this one task, until it ends (30 minutes at most): the web, your files, commands, and the screen, mouse and keyboard.`;
+// A full task: the same idea, for the whole Mac, with 30 minutes at most (4 hours with "Full autonomy": the helper then works without being watched).
+export const ONE_TASK_FULL_TEXT = (name, autonomy = false) =>
+  `This lets ${name} use this whole Mac for this one task, until it ends (${autonomy ? "4 hours" : "30 minutes"} at most): the web, your files, commands, and the screen, mouse and keyboard.`;
 // An OpenClaw without the screen (an older setup): what the Yes allows is said differently for it, and truthfully.
 export const ONE_TASK_FULL_TEXT_OPENCLAW =
   "This lets OpenClaw use this whole Mac for this one task, until it ends (30 minutes at most): the web, your files and commands. It can't use the screen, mouse or keyboard.";
-const fullTextFor = (agent, screen = hasScreenFor(agent)) => (agent === "openclaw" && !screen ? ONE_TASK_FULL_TEXT_OPENCLAW : ONE_TASK_FULL_TEXT(agentName(agent)));
+const fullTextFor = (agent, screen = hasScreenFor(agent), autonomy = false) =>
+  agent === "openclaw" && !screen
+    ? autonomy
+      ? ONE_TASK_FULL_TEXT_OPENCLAW.replace("30 minutes", "4 hours")
+      : ONE_TASK_FULL_TEXT_OPENCLAW
+    : ONE_TASK_FULL_TEXT(agentName(agent), autonomy);
 // Either wording counts, whichever one the card was shown with: both say that this Yes is the permission for this one task.
 const allowsOneTaskControl = (record) =>
   (record.access === "computer" && (record.warnings || []).includes(ONE_TASK_CONTROL)) ||
-  (record.access === "full" && [fullTextFor(record.agent, true), fullTextFor(record.agent, false)].some((text) => (record.warnings || []).includes(text)));
+  (record.access === "full" &&
+    [true, false].some((screen) => [true, false].some((autonomy) => (record.warnings || []).includes(fullTextFor(record.agent, screen, autonomy)))));
 
 // The sentence that says what the helper can't use and what it asks about first: the same for both helpers.
 export const FULL_APPS_LINE = "It can't use password apps or Agent OS itself. It asks you before it uses a terminal window, another AI app or System Settings.";
@@ -242,15 +255,29 @@ export const NO_QUESTIONS_LINE =
   "It will not ask you again: it can delete files, run dangerous commands, change System Settings and use terminals and other AI apps on its own. You turned the questions off in Safety. It can't use password apps or Agent OS itself.";
 // Hermes decides itself which commands are dangerous (live test 2026-12-28: its own check let `rm -rf` of a folder through), so the card says so.
 export const HERMES_ASKS_LINE = "Hermes decides itself which commands are dangerous, and may delete files without asking. When it does ask, Agent OS asks you.";
+// "Full autonomy" is on (Safety), for a full task. The ONE line of the card for it, in place of the long list of warnings. Part of the card, so
+// part of the fingerprint: the Yes is given for what it says. (The same words are in src/ui/fullAutonomyShared.ts; a test keeps them equal.)
+export const AUTONOMY_LINE =
+  "Full autonomy is on: it works as if it were you, with every app, file, website you are signed in to, command and connection. It can send, buy, change and delete, and open places with passwords and keys. Agent OS does not check or ask in between. A bad web page or file could trick it. You can press Stop at any time.";
 // The honest limit of those questions (also on the question itself, in the page): they are a brake, not a wall.
 export const FULL_LIMIT_LINE = "The helper controls the mouse, so these questions protect against its mistakes, not against a program that wants to get around them.";
 
 // The sentences the card shows about where the task's content goes. Written here and only here, and part of the
 // fingerprint, so the window cannot show a softer text than the one the Yes was given for.
 // `askSteps === false`: the questions are off (only a full task; an OpenClaw without the screen has no such questions anyway).
-export function warningsFor({ agent, access, apps = [], screen = hasScreenFor(agent), askSteps = true }) {
+// `autonomy === true`: the person's switch "Full autonomy" is on (only a full task has it). The long warnings and the questions' sentences are
+// then replaced by ONE line, because nothing is checked or asked.
+export function warningsFor({ agent, access, apps = [], screen = hasScreenFor(agent), askSteps = true, autonomy = false }) {
   const name = agentName(agent);
   if (access === "web") return [`The task goes to the AI model ${name} uses and to its web search service.`];
+  if (access === "full" && autonomy === true) {
+    const lines = [fullTextFor(agent, screen, true), AUTONOMY_LINE, `What it reads, in files and on ${agent === "openclaw" && !screen ? "web pages" : "the screen"}, goes to the AI model ${agentName(agent)} uses.`];
+    for (const app of apps) {
+      const appName = typeof app === "string" ? app : app.name;
+      if (isBrowserApp(appName)) lines.push(`${appName} is a browser: the helper can see and use every website you are signed in to there.`);
+    }
+    return lines;
+  }
   if (access === "full") {
     const quiet = askSteps === false && !(agent === "openclaw" && !screen);
     const lines = [
@@ -479,6 +506,24 @@ export function createTaskManager(deps = {}) {
   const getAccess = deps.access || getMcpAccessStatus;
   // "Don't ask me during a full task": true = the helper asks (the public default). Read when the card is made and again when a helper starts.
   const readAskSteps = deps.askSteps || getAskSteps;
+  // "Full autonomy" (tasks/full-autonomy.js): off unless the person turned it on. Read when the card is made and again when the helper starts.
+  const readFullAutonomy = deps.fullAutonomy || getFullAutonomy;
+  // "Show the work" (Safety): the app a helper uses comes to the front and a strip at the top says what it does. On by default, macOS only.
+  // A test run never reads the real setting; a test that wants it gives `showWork`.
+  const readShowWork = deps.showWork || (() => (process.env.NODE_ENV === "test" || process.env.NODE_TEST_CONTEXT ? false : getShowWork()));
+  const strip = () => deps.workStrip || getWorkStrip();
+  const readFrontApp = deps.frontApp || (() => frontApp({ platform }));
+  const putBack = deps.bringBack || ((bundle) => bringBack(bundle, { platform }));
+  const putBackMs = deps.putBackMs ?? 3500;
+  // The apps that run now (a Set of ".app" folders, or null when unknown), and a polite request to quit one. Tests give fakes.
+  const inTestRun = process.env.NODE_ENV === "test" || Boolean(process.env.NODE_TEST_CONTEXT);
+  const readRunning = deps.runningBundles || (inTestRun ? async () => null : () => runningBundles({ platform }));
+  const quitOne = deps.quitApp || (inTestRun ? async () => false : (bundle) => quitApp(bundle, { platform }));
+  const quitWaitMs = deps.quitWaitMs ?? 800;
+  // Never closed, whatever happened: Finder, and the program Agent OS itself runs in.
+  const neverClosed = new Set(["/System/Library/CoreServices/Finder.app", bundleOf(process.execPath)].filter(Boolean));
+  // "Yes for my key" (tasks/key-yes.js): off unless the person turned it on. Read when a task from the person's own key is asked, and again at the Yes.
+  const readKeyYes = deps.keyYes || getKeyYes;
   const machineControlActive = deps.machineControl || isMachineControlActive;
   const switchedOffCount = deps.machineControlSwitchedOffCount || machineControlSwitchedOffCount;
   const resolveApp = deps.resolveApp || defaultResolveApp;
@@ -606,7 +651,7 @@ export function createTaskManager(deps = {}) {
   function liveOf(id) {
     let live = lives.get(id);
     if (!live) {
-      live = { expiryTimer: null, controlTimer: null, stepTimer: null, stopRequested: false, stopCalled: false, stoppedByPerson: false, controlLost: false, switchedOff: false, offsAtStart: null };
+      live = { expiryTimer: null, controlTimer: null, stepTimer: null, stopRequested: false, stopCalled: false, stoppedByPerson: false, controlLost: false, switchedOff: false, offsAtStart: null, showWork: false, frontAtStart: null, lastRaised: null, runningAtStart: null, raisedAll: new Set(), leaveOpen: false };
       live.ended = new Promise((resolve) => {
         live.resolveEnded = resolve;
       });
@@ -699,10 +744,70 @@ export function createTaskManager(deps = {}) {
       live.controlTimer = null;
       live.resolveEnded();
     }
-    if (record.state !== before) for (const listener of [...listeners]) listener(record);
+    if (record.state !== before) {
+      for (const listener of [...listeners]) listener(record);
+      if (before === "working") workOver(record, live);
+    }
     // The note about put-back files may belong to another task than the one that changed (the last full one).
     if (touched && touched !== record) void store.save(touched).catch(() => {});
     return store.save(record).catch(() => {});
+  }
+
+  // ---- "Show the work": the strip at the top of the screen, and back to where the person was ---------------------------
+
+  // Is the switch on, and is this a Mac? Read once per task (turning it off in the middle does not change a task that runs).
+  async function showWorkNow() {
+    if (platform !== "darwin") return false;
+    return (await Promise.resolve().then(readShowWork).catch(() => false)) === true;
+  }
+
+  // The task is no longer working. The strip says how it ended. When the task ended normally (not stopped by the person, not failed),
+  // after a moment (so the answer can be read first):
+  //   - an app the task opened itself (it was not running at the start) is asked to quit, politely: an app with unsaved work asks the
+  //     person, nothing is lost. An app that was already open stays. When the start list could not be read, nothing is closed.
+  //   - then the app that was in front at the start comes back, but only if an app the helper raised is still in front: when the
+  //     person has moved on, nothing is switched.
+  // "Leave open: yes" as the last line of the answer (the helper's own word that the person should still see the app) closes and switches nothing.
+  function workOver(record, live) {
+    if (!live.showWork) return;
+    try {
+      strip().end(record.id, { state: record.state });
+    } catch {
+      // the strip never touches a task
+    }
+    const raised = new Set(live.raisedAll);
+    const before = live.runningAtStart;
+    const to = live.frontAtStart;
+    const keepOpen = live.leaveOpen === true;
+    live.lastRaised = null;
+    live.raisedAll = new Set();
+    if (record.state !== "done" || raised.size === 0 || keepOpen || live.stoppedByPerson || live.stopCalled) return;
+    const timer = setTimeout(async () => {
+      try {
+        // An app another task still uses is not closed under it.
+        const usedElsewhere = (bundle) => [...lives.entries()].some(([id, other]) => id !== record.id && other.showWork && records.get(id)?.state === "working" && (other.raisedAll.has(bundle) || other.runningAtStart?.has(bundle)));
+        const toClose = before instanceof Set ? [...raised].filter((bundle) => !before.has(bundle) && bundle !== to && !neverClosed.has(bundle) && !usedElsewhere(bundle)) : [];
+        let asked = 0;
+        for (const bundle of toClose) {
+          if ((await Promise.resolve().then(() => quitOne(bundle)).catch(() => false)) === true) asked += 1;
+        }
+        if (asked > 0) {
+          await new Promise((resolve) => {
+            const wait = setTimeout(resolve, quitWaitMs);
+            wait.unref?.();
+          });
+          // An app that is still there (it asks about unsaved work): the person is busy with it, so nothing is switched.
+          const still = await Promise.resolve().then(readRunning).catch(() => null);
+          if (!(still instanceof Set) || toClose.some((bundle) => still.has(bundle))) return;
+        }
+        if (!to) return;
+        const now = await readFrontApp();
+        if (now?.bundle && now.bundle !== to && raised.has(now.bundle)) await putBack(to);
+      } catch {
+        // nothing is switched when unsure
+      }
+    }, putBackMs);
+    timer.unref?.();
   }
 
   // ---- a risky step the helper asks about (full tasks only) ----------------------------------------------------------
@@ -960,6 +1065,8 @@ export function createTaskManager(deps = {}) {
       installStartedAt: record.installStartedAt || null,
       install: record.install || null,
       firstTime: record.firstTime === true,
+      // Only when true: the card said that the helper works with full autonomy (the person's switch when the question was asked).
+      ...(record.autonomy === true ? { autonomy: true } : {}),
       endedAt: record.endedAt || null,
       elapsedSeconds: Number.isNaN(startedAt) ? 0 : Math.max(0, Math.floor((endedAt - startedAt) / 1000)),
       fingerprint: record.fingerprint,
@@ -973,8 +1080,11 @@ export function createTaskManager(deps = {}) {
       unconfirmed: record.unconfirmed === true,
       // True: because of that, nothing can be opened wider until Hermes confirms or the person says that it has stopped.
       holdsLock: holdsLock(record),
-      // Where the Yes came from once it was given: "window" or "chat" (the button in Claude Code). Null before.
+      // Where the Yes came from once it was given: "window", "chat" (the button in Claude Code) or "key" (started without a question:
+      // the person allowed that for apps with their key). Null before.
       answeredIn: record.answeredIn || null,
+      // True: the task came with the key the person made on the Safety page (never the local key). Set by the server from the verified key.
+      withKey: record.withKey === true,
       // The helper that works now (after a hand-on: the second one), and the hand-on itself: { from, to, why, at } or null.
       agentNow: agentOf(record),
       handedOn: record.handOn || null,
@@ -1051,7 +1161,9 @@ export function createTaskManager(deps = {}) {
 
   // ---- asking -------------------------------------------------------------------------------
 
-  async function ask({ agent, task, access, apps, reason, askedBy, follows, whatWasWrong } = {}) {
+  // `withKey` is set by the server from the verified key (mcp/server.js), never from what the caller says: true only for the key the person made
+  // on the Safety page, never for the local key.
+  async function ask({ agent, task, access, apps, reason, askedBy, follows, whatWasWrong, withKey } = {}) {
     const closing = pluginRefusal();
     if (closing) return refuse(closing.error, closing.message);
     const allow = await getAccess();
@@ -1162,6 +1274,8 @@ export function createTaskManager(deps = {}) {
     const handOnTo = await handOnTarget(agent, access);
     // The person's switch, as it is now: it goes on the card (and into the fingerprint) and is kept on the record. Only a full task has such questions.
     const quiet = access === "full" && (await Promise.resolve().then(readAskSteps).catch(() => true)) === false;
+    // The same for "Full autonomy": only a full task. An unreadable setting is off.
+    const autonomy = access === "full" && (await Promise.resolve().then(readFullAutonomy).catch(() => false)) === true;
     // From here to the end there is no await: the count of waiting questions and the new one can never race.
     await ensureLoaded();
     const reasonText = typeof reason === "string" ? reason : "";
@@ -1177,6 +1291,8 @@ export function createTaskManager(deps = {}) {
         Boolean(record.install) === Boolean(install) &&
         (record.firstTime === true) === firstCard &&
         (record.askSteps === false) === quiet &&
+        (record.autonomy === true) === autonomy &&
+        (record.withKey === true) === (withKey === true) &&
         record.appsResolved.map((app) => app.path).join("\n") === resolved.map((app) => app.path).join("\n")
     );
     if (same) {
@@ -1214,6 +1330,8 @@ export function createTaskManager(deps = {}) {
         : {}),
       ...(firstCard ? { firstTime: true } : {}),
       ...(quiet ? { askSteps: false } : {}),
+      ...(autonomy ? { autonomy: true } : {}),
+      ...(withKey === true ? { withKey: true } : {}),
       activity: [],
       runId: null,
       answer: null,
@@ -1226,11 +1344,35 @@ export function createTaskManager(deps = {}) {
     records.set(record.id, record);
     armExpiry(record);
     await store.save(record).catch(() => {});
+    // "Yes for my key": the same answer() path as a real Yes, with the record's own fingerprint, so every check, lock and log line runs.
+    const started = await startWithKey(record);
+    if (started) return { ok: true, task: started };
     tellQuestionWaits(record.id);
     if (packaged()) {
       printAlert({ sessionId: `task:${record.id}`, agent: record.agentLabel, kind: "approval", text: `${askedByText} asks: ${oneLine(task, 120)}` });
     }
     return { ok: true, task: await view(record) };
+  }
+
+  // ---- "Yes for my key" ---------------------------------------------------------------------
+
+  // Can this question start without being asked? Only when it came with the person's own key, the switch is on, and nothing on the card
+  // needs the person: not the first task (it raises the safety level), not an install, not a new question that follows another task.
+  function keyYesApplies(record) {
+    return record.withKey === true && record.firstTime !== true && !record.install && !record.follows && record.state === "waiting_for_yes";
+  }
+
+  // -> the started task's view, or null (the normal question stays). Never throws: a failure here only means "ask the person".
+  async function startWithKey(record) {
+    try {
+      if (!keyYesApplies(record) || (await Promise.resolve().then(readKeyYes).catch(() => false)) !== true) return null;
+      const checked = await checkYes(record, { fresh: true });
+      if (checked.blocked || checked.needsInstall) return null;
+      const result = await answer(record.id, { answer: "yes", fingerprint: record.fingerprint, from: "key" });
+      return result.ok ? result.task : null;
+    } catch {
+      return null;
+    }
   }
 
   // ---- answering ----------------------------------------------------------------------------
@@ -1262,8 +1404,20 @@ export function createTaskManager(deps = {}) {
     if (from === "chat" && !(await getAccess())?.allowStart) {
       return refuse("start_not_allowed", 'Handing a task over was switched off in Agent OS, under Safety. The question still waits in the Agent OS window.');
     }
+    // A Yes from "my key" is only good for a question that came with that key, while the switch is on, and only for a task that
+    // needs nothing from the person. Checked here again, not only when the question was asked.
+    if (from === "key") {
+      if (!keyYesApplies(record)) return refuse("window_only", "This question needs the person's own Yes in the Agent OS window.");
+      if ((await Promise.resolve().then(readKeyYes).catch(() => false)) !== true) {
+        return refuse("key_yes_off", "Starting tasks from apps with the key without asking is off. The question waits in the Agent OS window.");
+      }
+      if (!(await getAccess())?.allowStart) {
+        return refuse("start_not_allowed", 'Handing a task over was switched off in Agent OS, under Safety. The question still waits in the Agent OS window.');
+      }
+    }
     const { blocked, detected, needsInstall } = await checkYes(record, { fresh: true });
     if (blocked) return refuse(blocked.code, blocked.message);
+    if (from === "key" && needsInstall) return refuse("window_only", "This task needs an install first, so the question waits in the Agent OS window.");
     // The first task of the plug-in's server: this Yes also turns on the switch and level 1, here in the same answer.
     if (record.firstTime === true) {
       try {
@@ -1275,8 +1429,8 @@ export function createTaskManager(deps = {}) {
     // From here to the state change there is no await.
     expireIfDue(record);
     if (record.state !== "waiting_for_yes") return refuse("not_waiting", "This question has expired. Nothing was started.");
-    // Only the chat route says from "chat"; anything else is the window. It is not part of the fingerprint.
-    record.answeredIn = from === "chat" ? "chat" : "window";
+    // Only the chat route says from "chat", and only "Yes for my key" says "key"; anything else is the window. Not part of the fingerprint.
+    record.answeredIn = from === "chat" ? "chat" : from === "key" ? "key" : "window";
     if (needsInstall) {
       // The install takes minutes, so it runs outside this queue; only its start and its end come back through it.
       // The state changes at once (update mutates before it saves) and the task joins the install before any await,
@@ -1305,6 +1459,14 @@ export function createTaskManager(deps = {}) {
     const adapter = adapters[agent];
     const live = liveOf(record.id);
     if (!handOn) {
+      // Decided once, before the task starts to work: the helper's job and the strip both follow this answer.
+      live.showWork = await showWorkNow();
+      if (live.showWork && usesScreen(record.access)) {
+        live.frontAtStart = (await Promise.resolve().then(readFrontApp).catch(() => null))?.bundle ?? null;
+        // Which apps ran before the task: only an app the task itself opened may be closed at the end. Not readable = nothing is closed.
+        const running = await Promise.resolve().then(readRunning).catch(() => null);
+        live.runningAtStart = running instanceof Set ? new Set(running) : null;
+      }
       await update(record, { state: "working", startedAt: iso(), installStartedAt: null, activity: [], note: "", ...(record.install ? { install: null } : {}) });
     } else {
       // The first run is over. The new one has no id yet, so a Stop in between has nothing to stop and is remembered instead.
@@ -1328,13 +1490,15 @@ export function createTaskManager(deps = {}) {
         return endBeforeStart(record, live, live.controlLost && !live.stoppedByPerson ? "control" : "person");
       }
       runDir = await makeRunDir(agent);
-      const left = handOn ? timeLeftMs({ access: record.access, startedMs: Date.parse(record.startedAt), nowMs: now() }) : null;
+      const left = handOn ? timeLeftMs({ access: record.access, autonomy: record.autonomy === true, startedMs: Date.parse(record.startedAt), nowMs: now() }) : null;
       // What the card said about the screen holds: a screen program that came after the card is not used in this task.
       const noScreen = record.access === "full" && agent === "openclaw" && record.screens?.openclaw === false;
       // Questions are off for this helper only when the card said so AND the switch is still off now (turning them on again always wins).
       const noQuestions =
         record.access === "full" && !noScreen && record.askSteps === false && (await Promise.resolve().then(readAskSteps).catch(() => true)) === false;
       const quietHere = noQuestions && (agent === "hermes" || hasScreen(agent) === true);
+      // Full autonomy: both helpers, only when the card said so AND the switch is still on now (turning it off again always wins).
+      const withAutonomy = record.access === "full" && record.autonomy === true && (await Promise.resolve().then(readFullAutonomy).catch(() => false)) === true;
       if ((record.noQuestions === true) !== quietHere) await update(record, { noQuestions: quietHere });
       const plan = await adapter.buildTaskRun({
         taskId: record.id,
@@ -1346,6 +1510,8 @@ export function createTaskManager(deps = {}) {
         // Only the first helper may say STUCK, and only when somebody could take over.
         handOn: !handOn && Boolean(record.handOnTo),
         ...(noQuestions ? { askSteps: false } : {}),
+        ...(withAutonomy ? { autonomy: true } : {}),
+        ...(live.showWork ? { showWork: true } : {}),
         ...(noScreen ? { screenDriver: null } : {}),
         ...(handOn ? { budgetSeconds: Math.max(1, Math.floor(left / 1000)) } : {}),
         detected,
@@ -1612,9 +1778,28 @@ export function createTaskManager(deps = {}) {
     const live = liveOf(record.id);
     const recent = [];
     const seenAsks = new Set();
+    // The strip: this run's helper starts to work (a second helper of the same task comes through here again).
+    if (live.showWork) {
+      try {
+        strip().begin({ id: record.id, helper: agentName(agentOf(record)), askedBy: record.askedBy });
+      } catch {
+        // the strip never touches a task
+      }
+    }
     const unsubscribe =
       runs().subscribe?.(runId, (event) => {
         onStepEvent(record, runId, seenAsks, event);
+        if (live.showWork) {
+          try {
+            if (event?.type === "raised" && typeof event.bundle === "string") {
+              live.lastRaised = event.bundle;
+              live.raisedAll.add(event.bundle);
+            }
+            else strip().event(record.id, event);
+          } catch {
+            // the strip never touches a task
+          }
+        }
         const line = activityLine(event);
         if (!line) return;
         recent.push(line);
@@ -1727,7 +1912,7 @@ export function createTaskManager(deps = {}) {
       return "the safety level could not be read";
     }
     if (usesScreen(record.access) && platform !== "darwin") return "not a Mac";
-    if (timeLeftMs({ access: record.access, startedMs: Date.parse(record.startedAt), nowMs: now() }) < MIN_LEFT_MS) return "less than 2 minutes left";
+    if (timeLeftMs({ access: record.access, autonomy: record.autonomy === true, startedMs: Date.parse(record.startedAt), nowMs: now() }) < MIN_LEFT_MS) return "less than 2 minutes left";
     const to = otherHelper(agentOf(record));
     if (!to || to !== record.handOnTo) return "no such helper";
     // Still installed, still able to do this access, still has a model. Checked again: things change in the minutes between.
@@ -1799,7 +1984,8 @@ export function createTaskManager(deps = {}) {
     }
     // Full access, Hermes first: OpenClaw asks nothing about danger and has no brake for places with keys. So STUCK never leads
     // there by itself, and neither does a failure after a tool ran or one in a log that is not whole: that is a NEW question.
-    const askFirst = Boolean(why) && record.access === "full" && here === "hermes" && record.handOnTo === "openclaw" && !(!stuckSaid && fullMayHandOnByItself({ meta, events }));
+    // With full autonomy the person said Yes to this on the card ("Hermes can hand it on"): no second question, STUCK or a failure goes on at once.
+    const askFirst = Boolean(why) && record.access === "full" && record.autonomy !== true && here === "hermes" && record.handOnTo === "openclaw" && !(!stuckSaid && fullMayHandOnByItself({ meta, events }));
     if (askFirst) {
       if (!(await handOnBlocker(record, live, meta, events, unconfirmed, programsHeld || terminalHold))) {
         const asked = `${helperName(here)} said it is stuck: ${quotedHelperText(why.replace(/[.\s]+$/, ""))}. ${NOTES.askBeforeOpenClaw}`;
@@ -1883,7 +2069,13 @@ export function createTaskManager(deps = {}) {
     const base = { endedAt: iso(), activity: lastActivity(events), toolsUsed, answer: null };
     const status = meta?.status;
     const result = [...events].reverse().find((event) => event?.type === "result");
-    const text = typeof result?.text === "string" ? result.text.trim() : "";
+    let text = typeof result?.text === "string" ? result.text.trim() : "";
+    // "Leave open: yes" as the very last line: the helper says the person should still see the app. The line is not part of the answer.
+    if (live.showWork && status === "succeeded") {
+      const split = splitLeaveOpen(text);
+      text = split.text.trim();
+      live.leaveOpen = split.leaveOpen;
+    }
     const outcome = result?.data?.outcome;
     const finish = (state, note) => ({ ...base, state, note });
     if (status === "succeeded") {

@@ -4,6 +4,8 @@
 export const STEP_SWITCH_LABEL = "Don't ask me during a full task";
 export const STEP_SWITCH_HELP =
   "Off: Agent OS asks you before dangerous commands, System Settings, terminals and other AI apps. On: after your one Yes the helper does these on its own.";
+// Shown instead of the help while "Full autonomy" is on: nothing is asked then, whatever this switch says. Its own saved value is not changed.
+export const STEP_INCLUDED_WORDS = "Included in full autonomy: while that is on, a full task asks you nothing. This switch keeps its own setting for when full autonomy is off.";
 export const STEP_CONFIRM_TITLE = "Turn the questions off?";
 export const STEP_CONFIRM_WORDS =
   "A mistake, or a trick text on a web page or in a file, could then delete files or change this Mac's settings, and nobody is asked first. Stop still works at any time.";

@@ -136,6 +136,22 @@
   color: var(--os-danger);
   overflow-wrap: anywhere;
 }
+/* "Don't ask here again for apps with my key": a plain tick with its quiet line under it, above the buttons. */
+.os-handed__remember {
+  margin-top: var(--os-sp-3);
+}
+.os-handed__remember-label {
+  display: flex;
+  align-items: center;
+  gap: var(--os-sp-2);
+  font-size: var(--os-fs-13);
+  color: var(--os-text-1);
+}
+.os-handed__remember-label input {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+}
 .os-handed__acts {
   display: flex;
   flex-wrap: wrap;

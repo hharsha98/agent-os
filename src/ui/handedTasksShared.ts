@@ -3,6 +3,9 @@
 // get a short result. No React and no browser: the component only draws what these functions say, and
 // test/handed-tasks-ui.test.js loads this file straight from src/ (only `import type`, so Node can strip the types).
 import type { TaskAccess, TaskView } from "../tasksApi";
+// Node cannot follow an extensionless import when a test loads this file straight from src/; TS5097 is silenced on this one line (the alertsShared.ts pattern).
+// @ts-expect-error TS5097
+import { AUTONOMY_LINE } from "./fullAutonomyShared.ts";
 
 // How often the list is read while the page is visible.
 export const TASKS_POLL_MS = 2000;
@@ -111,7 +114,16 @@ export interface AccessText {
   extra: string[];
 }
 
-export function accessText(task: Pick<TaskView, "agent" | "access" | "apps"> & { hasScreen?: boolean | null }): AccessText {
+export function accessText(task: Pick<TaskView, "agent" | "access" | "apps"> & { hasScreen?: boolean | null; warnings?: unknown }): AccessText {
+  const result = accessTextBase(task);
+  // The one line about full autonomy is written by the server (it is part of the Yes) and shown here, under "It may use".
+  // Only a full task can have it.
+  return result.access === "full" && taskWarnings(task as Pick<TaskView, "warnings">).includes(AUTONOMY_LINE)
+    ? { ...result, extra: [...result.extra, AUTONOMY_LINE] }
+    : result;
+}
+
+function accessTextBase(task: Pick<TaskView, "agent" | "access" | "apps"> & { hasScreen?: boolean | null }): AccessText {
   if (task.access === "talk") return { access: "talk", text: "Nothing. It can only think and answer.", extra: [] };
   if (task.access === "web") return { access: "web", text: "Only the web: search and read pages. No files, no apps.", extra: [] };
   // An OpenClaw with the screen (the server says so) reads like Hermes. An older server says nothing: then it has none.
@@ -220,7 +232,7 @@ export function taskWarnings(task: Pick<TaskView, "warnings">): string[] {
 // The warnings that are not part of the install block (those are drawn there, so they show once).
 export function dataWarnings(task: Pick<TaskView, "warnings" | "install">): string[] {
   const inInstall = new Set(installLinesOf(task));
-  return taskWarnings(task).filter((line) => !inInstall.has(line));
+  return taskWarnings(task).filter((line) => !inInstall.has(line) && line !== AUTONOMY_LINE);
 }
 
 export const NO_WARNINGS_MESSAGE = "Agent OS could not say where your data goes, so this can't be started.";
@@ -557,4 +569,14 @@ export function stepYesState(task: TaskView, shownAt: number, now: number, busy:
   if (busy) return { disabled: true, why: "busy" };
   if (guardLeftMs(shownAt, now) > 0) return { disabled: true, why: "guard" };
   return { disabled: false, why: null };
+}
+
+// ---- "Don't ask here again for apps with my key" ----------------------------------------------------------------
+
+export const REMEMBER_KEY_LABEL = "Don't ask here again for apps with my key";
+export const REMEMBER_KEY_NOTE = "The other app's own question is then the only one. You can take this back in Safety.";
+
+// The tick is only offered on a question that came with the key the person made (never the local key). It is never ticked at first.
+export function offersRememberKey(task: Pick<TaskView, "withKey" | "state">): boolean {
+  return task.withKey === true && task.state === "waiting_for_yes";
 }

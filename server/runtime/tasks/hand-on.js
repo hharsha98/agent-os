@@ -8,6 +8,8 @@
 // The longest the whole task may take, both helpers together. The same numbers as each helper's own limit (a test keeps
 // them equal to hermes.js and openclaw-task.js).
 export const TOTAL_MINUTES = Object.freeze({ talk: 10, web: 10, computer: 10, full: 30 });
+// A full task with "Full autonomy": the helper works unwatched, so it gets longer (hermes.js and openclaw-task.js use this number too).
+export const AUTONOMY_MINUTES = 240;
 // Less time than this is left: no hand-on.
 export const MIN_LEFT_MS = 2 * 60 * 1000;
 // What the second helper may be told about the first one's work.
@@ -70,9 +72,11 @@ export function splitStuck(text) {
 // The sentence on the question (and so part of what the Yes is tied to). Said only when a hand-on is really possible.
 // `fromScreen` / `toScreen`: whether each helper can use the screen in a full task (the manager asks the helper programs).
 const HERMES_DECIDES = "Hermes decides itself which commands are dangerous, and may delete files without asking.";
-export function handOnWarning({ from, to, access, fromScreen = from !== "openclaw", toScreen = to !== "openclaw", askSteps = true }) {
+export function handOnWarning({ from, to, access, fromScreen = from !== "openclaw", toScreen = to !== "openclaw", askSteps = true, autonomy = false }) {
   const a = helperName(from);
   const b = helperName(to);
+  // Full autonomy: either helper may hand on to the other at once, in the same way, and nobody is asked a second time.
+  if (access === "full" && autonomy === true) return `If ${a} gets stuck or can't go on, ${b} takes over at once with the same freedom. Agent OS does not ask you again.`;
   if (access !== "full") return `If ${a} gets stuck, ${b} goes on with the same task and the same limits.`;
   if (to === "openclaw") {
     return toScreen
@@ -97,8 +101,8 @@ export function handedOnSentence({ from, to, why }, finished) {
 }
 
 // How much of the task's time is left. `startedMs`: when the FIRST helper started.
-export function timeLeftMs({ access, startedMs, nowMs }) {
-  const total = (TOTAL_MINUTES[access] || 10) * 60 * 1000;
+export function timeLeftMs({ access, startedMs, nowMs, autonomy = false }) {
+  const total = (autonomy === true && access === "full" ? AUTONOMY_MINUTES : TOTAL_MINUTES[access] || 10) * 60 * 1000;
   return total - Math.max(0, nowMs - startedMs);
 }
 

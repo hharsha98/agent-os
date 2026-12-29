@@ -421,12 +421,16 @@ async function giveTask(tasks, args, ctx) {
     reason: args.reason,
     follows: args.follows,
     whatWasWrong: args.whatWasWrong,
-    askedBy: readableClientName(ctx?.clientInfo)
+    askedBy: readableClientName(ctx?.clientInfo),
+    // Set by the server from the verified key (never from the client name or a header): "Yes for my key" only counts for it.
+    withKey: ctx?.withKey === true
   });
   if (!asked.ok) return refusal(asked.message, asked.error);
   const view = asked.task;
   const sentence =
-    view.state === "waiting_for_yes"
+    view.answeredIn === "key" && view.state !== "waiting_for_yes"
+      ? `The task has started without a question on the Agent OS page, because the person allowed that for apps with their key. Call get_task with waitSeconds 45 until it is finished.`
+      : view.state === "waiting_for_yes"
       ? `The person has been asked${view.install ? " (the Yes also lets Agent OS install Hermes first, because it is not on this computer yet)" : ""}. Nothing has started and nothing will until they say Yes in the Agent OS window. Call get_task with waitSeconds 45 until it is finished.`
       : `This is the task as it stands now (${view.state}).`;
   return taskResult(sentence, view);
@@ -595,7 +599,8 @@ export function createMcpRouter({ manager, tasks, adapters = ADAPTERS, clientCac
       });
       const answer = await handleRpc(message, {
         era,
-        callTool: (name, args, ctx) => callTool({ manager: runs(), tasks: taskManager(), adapters }, name, args, ctx),
+        // `withKey`: the key was checked above and it is NOT the local connection file's key. Only the server sets it.
+        callTool: (name, args, ctx) => callTool({ manager: runs(), tasks: taskManager(), adapters }, name, args, { ...ctx, withKey: req.isLocalKey !== true }),
         instructions: INSTRUCTIONS,
         tools: TOOLS,
         serverInfo: { name: "agent-os", version: RUNTIME_VERSION },

@@ -1234,6 +1234,56 @@ test("a click is refused when the window moved after Hermes looked at it; typing
   }
 });
 
+// The real answer of a look at one exact window names only the app: {"output":"{\"_multimodal\": ... capture mode=som 1456x750 app=Google Chrome ..."}.
+test("full: after a look at one exact window, a step in that window is allowed; another window, or a refused program behind the number, is not", async () => {
+  const SAFARI = 101;
+  const KEYCHAIN = 102;
+  const paths = { [SAFARI]: "/Applications/Safari.app/Contents/MacOS/Safari", [KEYCHAIN]: "/System/Applications/Utilities/Keychain Access.app/Contents/MacOS/Keychain Access" };
+  const answer = JSON.stringify({ output: JSON.stringify({ _multimodal: true, content: [{ type: "text", text: "capture mode=som 1456x750 app=Safari window='News'\n115 interactable element(s):" }] }) });
+  const nameless = answer.replace(" app=Safari", ""); // measured with Chrome: a look by numbers may be answered without the app's name
+  const run = (look, step, said = answer) =>
+    launch({
+      access: "full",
+      apps: [],
+      deps: { psComm: async (pid) => paths[pid] || "" },
+      script: {
+        onSubmit: ({ emit }) => {
+          toolStart(emit, "c1", "computer_use", { action: "capture", app: "Safari", ...look });
+          toolDone(emit, "c1", "computer_use", said);
+          toolStart(emit, "c2", "computer_use", { action: "key", keys: "cmd+t", ...step });
+          emit("approval.request", { prompt_id: "p1", command: "computer_use: key 'cmd+t' [FOREGROUND]" });
+          complete(emit);
+        }
+      }
+    });
+  assert.notEqual(nameless, answer);
+  for (const [look, step, expected, said] of [
+    [{ pid: SAFARI, window_id: 7 }, { pid: SAFARI, window_id: 7 }, "once"],
+    [{ pid: SAFARI, window_id: 7 }, { pid: SAFARI, window_id: 8 }, "deny"],
+    [{}, { pid: SAFARI, window_id: 7 }, "deny"],
+    [{ app: undefined, pid: SAFARI, window_id: 7 }, { pid: SAFARI, window_id: 7 }, "once", nameless],
+    [{ app: undefined, pid: SAFARI, window_id: 7 }, { pid: SAFARI, window_id: 8 }, "deny", nameless],
+    [{}, { pid: SAFARI, window_id: 7 }, "deny", nameless]
+  ]) {
+    const r = await run(look, step, said);
+    try {
+      await r.exited;
+      assert.deepEqual(r.responses(), [expected], JSON.stringify([look, step]));
+    } finally {
+      await r.cleanup();
+    }
+  }
+  for (const said of [answer, nameless]) {
+    const refused = await run({ pid: KEYCHAIN, window_id: 7 }, { pid: KEYCHAIN, window_id: 7 }, said);
+    try {
+      await refused.exited;
+      assert.equal(refused.responses().includes("once"), false);
+    } finally {
+      await refused.cleanup();
+    }
+  }
+});
+
 test("windowsStayed: the known window must be in its place; without one, no window of the app may have moved; unknown is No", () => {
   const w = (id, x, over = {}) => ({ id, x, y: 0, width: 100, height: 100, ...over });
   assert.equal(windowsStayed([w(1, 0), w(2, 0)], [w(1, 0), w(2, 50)], 1), true, "another window may move");

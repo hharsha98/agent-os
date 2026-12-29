@@ -9,6 +9,7 @@ import { withTimeout } from "../homeShared";
 import {
   STEP_CONFIRM_TITLE,
   STEP_CONFIRM_WORDS,
+  STEP_INCLUDED_WORDS,
   STEP_KEEP_ASKING_LABEL,
   STEP_SWITCH_HELP,
   STEP_SWITCH_LABEL,
@@ -24,7 +25,8 @@ import SetupModal from "./SetupModal";
 
 const TIMEOUT_MS = 8000;
 
-export default function SafetyStepQuestions() {
+// `includedInAutonomy`: "Full autonomy" is on. The switch then shows that it is included and can't be changed here; its saved value stays as it was.
+export default function SafetyStepQuestions({ includedInAutonomy = false }: { includedInAutonomy?: boolean } = {}) {
   // null: not read yet, or this server does not know the switch (then nothing is shown).
   const [status, setStatus] = useState<StepQuestionsStatus | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -89,14 +91,14 @@ export default function SafetyStepQuestions() {
         <input
           ref={switchRef}
           type="checkbox"
-          checked={stepSwitchChecked(status)}
-          disabled={busy}
+          checked={includedInAutonomy || stepSwitchChecked(status)}
+          disabled={busy || includedInAutonomy}
           onChange={(event) => flip(event.target.checked)}
           aria-describedby="os-saf-steps-help"
         />
         <span>{STEP_SWITCH_LABEL}</span>
       </label>
-      <p id="os-saf-steps-help" className="os-saf-mcp__note">{STEP_SWITCH_HELP}</p>
+      <p id="os-saf-steps-help" className="os-saf-mcp__note">{includedInAutonomy ? STEP_INCLUDED_WORDS : STEP_SWITCH_HELP}</p>
       {confirming ? (
         <SetupModal
           title={STEP_CONFIRM_TITLE}

@@ -320,6 +320,13 @@ export function openQuestionChannel(gate, { write = writeEventLine, timeoutMs = 
         if (message.kind === "note") {
           if (typeof message.terminalUsed === "string") write({ type: "system", data: { terminalUsed: message.terminalUsed.slice(0, 80) } });
           if (quiet && typeof message.withoutAsking === "string") quiet.note(message.withoutAsking.slice(0, 4000));
+          // "Show the work": the gate says which app a step goes to and what kind of step it is, and which app it brought to the front.
+          // Agent OS reads these field by field (openclaw-ask-line.js), so only fixed words and a short app name get through.
+          if (typeof message.workingIn === "string" || typeof message.step === "string") {
+            write({ type: "working_in", ...(typeof message.workingIn === "string" ? { app: message.workingIn.slice(0, 80) } : {}), ...(typeof message.step === "string" ? { step: message.step.slice(0, 40) } : {}) });
+          }
+          if (Number.isInteger(message.showing) && message.showing > 1) write({ type: "showing", pid: message.showing });
+          if (typeof message.raised === "string") write({ type: "raised", bundle: message.raised.slice(0, 300) });
           socket.end();
           continue;
         }

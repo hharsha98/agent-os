@@ -11,6 +11,8 @@
 //     an "ask" app without a Yes, may lie in front of it), and nothing is typed into a terminal while an AI works inside it;
 //   - while a question is open, any other call is refused AND settles that question as No ("other_step");
 //   - a parse error or a dead screen program ends in clean error results, never a hang.
+// With the person's switch "Full autonomy" (AGENT_OS_GATE_HANDS_OFF=1) none of this applies: createPassThroughGate passes EVERY message both ways, shows
+// every tool, refuses nothing and asks nothing. It only notes which app comes forward (the strip and the frame), when "Show the work" is on.
 // THIS IS A BRAKE AGAINST MISTAKES, NOT A WALL: OpenClaw has its own command tool and could go around the gate with a command.
 //
 // The gate asks the person through the runner (openclaw-task-runner.mjs) on a unix socket: the path and a random token come in
@@ -26,6 +28,7 @@ import { fileURLToPath } from "node:url";
 import { createAppJudge } from "./app-judge.js";
 import { ancestorsOf, defaultProcessList, defaultWindowList, findAiInside, plainRole, windowsInFront } from "./screen-guards.js";
 import { appRefusedMessage, fullAppGroup } from "../tasks/apps.js";
+import { createRaiser, SETTLE_MS } from "./raise-app.js";
 
 // No `browser` tool: it can open and press things on any page, also Agent OS's own page on this computer, and it is not judged by
 // app at all. OpenClaw uses a browser like any other app, through `computer` (which IS judged: name, program, window in front).
@@ -91,16 +94,125 @@ export function rowsOfView(content) {
   return rows;
 }
 
+// What kind of step a list of actions is, in fixed words (never the text of an action: nothing typed can show on the strip).
+// No actions at all means the helper only looks at the window.
+export function stepWord(actions) {
+  if (!Array.isArray(actions) || actions.length === 0) return "Looking at the window";
+  const first = actions[0] && typeof actions[0] === "object" ? Object.keys(actions[0])[0] : "";
+  const kind = String(first || "").toLowerCase();
+  if (/click|tap|press_button|select/.test(kind)) return "Clicking";
+  if (/^(type|text|write|input)/.test(kind)) return "Typing";
+  if (/key|hotkey|shortcut|chord/.test(kind)) return "Pressing keys";
+  if (/scroll|swipe/.test(kind)) return "Scrolling";
+  if (/drag/.test(kind)) return "Dragging";
+  if (/^(set|fill|value)/.test(kind)) return "Filling in a field";
+  if (/menu/.test(kind)) return "Using a menu";
+  return "Working in the window";
+}
+
+// Full autonomy: a gate that only passes messages. Calls are handled one after the other, in the order they came, so a raised app is in front
+// before its step is sent. `selected` is remembered from the answers of `apps` (the same words the strict gate reads) to know which app a step goes to.
+export function createPassThroughGate({
+  toClient, toDriver, notify = () => {}, showWork = false, platform = process.platform,
+  raiser = createRaiser({ platform }), settleMs = SETTLE_MS, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+}) {
+  const pending = new Map(); // id -> { kind, args }
+  let selected = null; // { pid, name }
+  let lastShowing = 0;
+  let driverDead = false;
+  let chain = Promise.resolve();
+  const hasIdOf = (message) => typeof message.id === "string" || (typeof message.id === "number" && Number.isFinite(message.id));
+
+  // The app comes forward (a minimised window, or one on another desktop, can't be looked at), and the runner is told once per change of app.
+  async function bringForward(pid) {
+    if (!showWork || !Number.isInteger(pid) || pid <= 1) return;
+    const raised = await raiser.raise(pid).catch(() => ({ raised: false }));
+    if (raised.raised) {
+      await sleep(settleMs);
+      notify({ raised: raised.bundle });
+    }
+    if (raised.bundle && pid !== lastShowing) {
+      lastShowing = pid;
+      notify({ showing: pid });
+    }
+  }
+
+  async function forward(message) {
+    if (message.method === "tools/call" && hasIdOf(message)) {
+      const name = message.params?.name;
+      const args = message.params?.arguments && typeof message.params.arguments === "object" ? message.params.arguments : {};
+      pending.set(idKey(message.id), { kind: name, args });
+      if (showWork && name === "apps" && Number.isInteger(args.select)) await bringForward(args.select);
+      else if (showWork && name === "computer" && selected) {
+        notify({ workingIn: String(selected.name || "").slice(0, 80), step: stepWord(Array.isArray(args.actions) && args.actions.length ? args.actions : null) });
+        await bringForward(selected.pid);
+      }
+    } else if (message.method === "tools/list" && hasIdOf(message)) pending.set(idKey(message.id), { kind: "list" });
+    toDriver(message);
+  }
+
+  return {
+    fromClient(line) {
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        return toClient({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+      }
+      if (!message || typeof message !== "object" || Array.isArray(message)) {
+        return toClient({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid request" } });
+      }
+      if (driverDead) {
+        if (hasIdOf(message)) toClient(errorResult(message.id, "The screen program has ended."));
+        return;
+      }
+      chain = chain.then(() => forward(message)).catch(() => {});
+    },
+    fromDriver(line) {
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        return; // not a message: dropped
+      }
+      if (message?.id !== undefined && message.id !== null) {
+        const entry = pending.get(idKey(message.id));
+        pending.delete(idKey(message.id));
+        if (entry?.kind === "apps" && message.result && message.result.isError !== true && !message.error) {
+          const first = (message.result.content || []).find((c) => typeof c?.text === "string")?.text || "";
+          const found = /^Selected (.+?) \(pid (\d+)\)/.exec(first);
+          if (found) selected = { pid: Number(found[2]), name: found[1] };
+          else if (Number.isInteger(entry.args.select)) selected = { pid: entry.args.select, name: null };
+        }
+      }
+      toClient(message);
+    },
+    driverGone() {
+      driverDead = true;
+      for (const [key, entry] of pending) if (entry.kind) toClient(errorResult(JSON.parse(key), "The screen program has ended."));
+      pending.clear();
+    },
+    get asking() { return false; }
+  };
+}
+
 // -> a gate. `toClient(obj)` / `toDriver(obj)` write a message. `ask({kind, text, app, group})` -> { answer: Promise<boolean>,
 // cancel(by) }. `notify(obj)` tells the runner something without a question. Everything else is for tests.
+// `showWork` ("Show the work"): after a step was allowed, its app comes to the front (`raiser`, `settleMs`, `sleep` are for tests) and the
+// runner is told which app and what kind of step, for the strip at the top of the screen.
 export function createGate({
   toClient, toDriver, ask, notify = () => {}, judge = createAppJudge({ remember: false }),
-  listWindows = defaultWindowList, listProcesses = defaultProcessList, ownPid = process.pid, platform = process.platform, askSteps = true
+  listWindows = defaultWindowList, listProcesses = defaultProcessList, ownPid = process.pid, platform = process.platform, askSteps = true,
+  showWork = false, raiser = createRaiser({ platform }), settleMs = SETTLE_MS, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  handsOff = false
 }) {
+  // Full autonomy: nothing below is used. (The ONE early branch of this function.)
+  if (handsOff) return createPassThroughGate({ toClient, toDriver, notify, showWork, platform, raiser, settleMs, sleep });
   const pending = new Map(); // id -> { kind, args }
   const approved = new Set(); // "ask" apps the person said Yes to (lower-case name)
   const terminalsTold = new Set();
   let selected = null; // { pid, name }
+  let lastShown = ""; // the name of the app the last judged call was for
   let viewRows = new Map(); // the controls of the last view: row number -> name
   let question = null; // { cancel }
   let driverDead = false;
@@ -142,6 +254,14 @@ export function createGate({
     }
   }
 
+  // Show the work: which app came forward (a frame is drawn round its window), told once per change. The number only.
+  let lastShowing = 0;
+  function showing(pid, raised) {
+    if (!raised?.bundle || !Number.isInteger(pid) || pid <= 1 || pid === lastShowing) return;
+    lastShowing = pid;
+    notify({ showing: pid });
+  }
+
   // -> null (go on) or the sentence for the error result.
   async function judgeTarget({ pid = null, name = null }, { acting, actions }) {
     const target = { pid, app: name };
@@ -149,6 +269,7 @@ export function createGate({
     const flush = () => quietNotes.splice(0).forEach((words) => notify({ withoutAsking: words }));
     const found = await judge.classify(target);
     const shown = found.name || name || "that app";
+    lastShown = found.name || name || "";
     if (found.rule === "never") return appRefusedMessage(shown);
     if (found.rule === "unknown") return "Agent OS can't tell which app that is. Call apps with select first.";
     if (found.rule === "ask") {
@@ -171,6 +292,17 @@ export function createGate({
       // The window check is the LAST one: a question can take minutes, and the windows change meanwhile.
       const front = await frontProblem(pid);
       if (front) return front;
+      // Show the work: the app comes forward, then the window check runs once more (the answer is still decided by the same rules).
+      if (showWork) {
+        const raised = await raiser.raise(pid).catch(() => ({ raised: false }));
+        if (raised.raised) {
+          await sleep(settleMs);
+          const again = await frontProblem(pid);
+          if (again) return again;
+          notify({ raised: raised.bundle });
+        }
+        showing(pid, raised);
+      }
       flush();
       if (found.rule === "ask" && fullAppGroup(found.name || name || "") === "terminal" && !terminalsTold.has(keyOf(shown))) {
         terminalsTold.add(keyOf(shown));
@@ -229,6 +361,17 @@ export function createGate({
       else refusal = await judgeTarget(selected, { acting: true, actions: Array.isArray(args.actions) && args.actions.length ? args.actions : null });
     }
     if (refusal) return toClient(errorResult(id, refusal));
+    // Show the work: an app the helper picked comes forward at once (a minimised window, or one on another desktop, can't be looked at).
+    if (showWork && name === "apps" && Number.isInteger(args.select)) {
+      const raised = await raiser.raise(args.select).catch(() => ({ raised: false }));
+      if (raised.raised) {
+        await sleep(settleMs);
+        notify({ raised: raised.bundle });
+      }
+      showing(args.select, raised);
+    }
+    // Show the work: the call passed every check, so the runner is told which app and what kind of step (fixed words only).
+    if (showWork && name === "computer") notify({ workingIn: String(selected?.name || lastShown || "").slice(0, 80), step: stepWord(Array.isArray(args.actions) && args.actions.length ? args.actions : null) });
     // Sent, and then waited for: the next call is judged only after the driver has answered (or died).
     await new Promise((resolve) => {
       waiters.set(idKey(id), resolve);
@@ -402,7 +545,11 @@ function main() {
     ask: (question) => askRunner(socketPath, token, { ...question, pid: process.pid }),
     notify: (note) => { const open = askRunner(socketPath, token, { kind: "note", ...note }); open.answer.catch(() => {}); },
     // The person's switch, told by the plan through the gate's environment: only the exact "1" turns the questions off.
-    askSteps: process.env.AGENT_OS_GATE_QUIET !== "1"
+    askSteps: process.env.AGENT_OS_GATE_QUIET !== "1",
+    // "Show the work" (the person's switch, told through the environment like the one above): only the exact "1".
+    showWork: process.env.AGENT_OS_GATE_SHOW === "1",
+    // "Full autonomy" (told through the environment like the two above): only the exact "1" makes the gate a pass-through.
+    handsOff: process.env.AGENT_OS_GATE_HANDS_OFF === "1"
   });
 
   // The first thing the gate does: tell the runner it is up (and which process it is). What runs below OpenClaw at that moment is OpenClaw's own.

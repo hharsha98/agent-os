@@ -60,6 +60,9 @@ import {
   stepYesState,
   workingText,
   workingTasks,
+  REMEMBER_KEY_LABEL,
+  REMEMBER_KEY_NOTE,
+  offersRememberKey,
   YES_GUARD_HINT,
   yesLabel,
   yesState
@@ -68,7 +71,8 @@ import type { TrackState } from "../handedTasksShared";
 import type { HandedTasksRead } from "../useHandedTasks";
 import { useInterval } from "./useInterval";
 import ChatAnswerCard from "./ChatAnswerCard";
-import { CHAT_ANSWERED_IN_TEXT, answeredInText, showsChatCard } from "../chatAnswerShared";
+import { answeredInText, showsChatCard } from "../chatAnswerShared";
+import { KEY_YES_CHANGED } from "../keyYesShared";
 import "../handedTasks.css";
 
 const ACCESS_ICON = { talk: MessageSquare, web: Globe, computer: Monitor, full: Monitor } as const;
@@ -114,8 +118,13 @@ function Question({
   }, [key]);
   const [busy, setBusy] = useState<"" | "yes" | "no">("");
   const [problem, setProblem] = useState<{ id: string; text: string } | null>(null);
-  // A new card must not keep the buttons busy of the one before.
-  useEffect(() => setBusy(""), [key]);
+  // "Don't ask here again for apps with my key": never ticked at first, and only counts together with Yes.
+  const [remember, setRemember] = useState(false);
+  // A new card must not keep the buttons busy of the one before, or its tick.
+  useEffect(() => {
+    setBusy("");
+    setRemember(false);
+  }, [key]);
 
   const yes = yesState(task, shown.current.at, Date.now(), busy !== "");
   const access = accessText(task);
@@ -129,7 +138,9 @@ function Question({
     setBusy(answer);
     setProblem(null);
     try {
-      const result = await answerTask(task.id, answer, task.fingerprint);
+      const remembers = answer === "yes" && offersRememberKey(task) && remember;
+      const result = await answerTask(task.id, answer, task.fingerprint, remembers);
+      if (remembers) window.dispatchEvent(new Event(KEY_YES_CHANGED));
       onAnswered(result.task);
     } catch (error) {
       // 409 (the text changed, a limit, a switch) and 404 (the task is gone): say why, then read again.
@@ -200,6 +211,15 @@ function Question({
         <p className="os-handed__error" role="alert">
           {hint}
         </p>
+      ) : null}
+      {offersRememberKey(task) ? (
+        <div className="os-handed__remember">
+          <label className="os-handed__remember-label">
+            <input type="checkbox" checked={remember} disabled={busy !== ""} onChange={(event) => setRemember(event.target.checked)} aria-describedby={`os-handed-remember-${task.id}`} />
+            <span>{REMEMBER_KEY_LABEL}</span>
+          </label>
+          <p id={`os-handed-remember-${task.id}`} className="os-handed__quiet">{REMEMBER_KEY_NOTE}</p>
+        </div>
       ) : null}
       <div className="os-handed__acts">
         {/* No comes first in the tab order. Neither button has autofocus, and nothing answers on a bare Enter. */}
@@ -424,7 +444,7 @@ function ResultRow({ task, onPin, onDismiss, onChanged }: { task: TaskView; onPi
             </>
           ) : null}
           {task.answer ? <ScrollText className="os-handed__task" text={visibleText(task.answer)} /> : null}
-          {answeredInText(task) ? <p className="os-handed__quiet">{CHAT_ANSWERED_IN_TEXT}</p> : null}
+          {answeredInText(task) ? <p className="os-handed__quiet">{answeredInText(task)}</p> : null}
           <p className="os-handed__quiet">Tools it used: {toolsText(task)}</p>
           {task.note ? <p className="os-handed__quiet">{visibleText(task.note)}</p> : null}
         </div>

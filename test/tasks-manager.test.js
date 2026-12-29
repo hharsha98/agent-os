@@ -118,8 +118,11 @@ test("ask: a question carries everything the card shows, keeps the text exactly,
   assert.equal(none.task.askedBy, "An app that gave no name");
   const stored = JSON.parse(await readFile(path.join(s.dir, "tasks", `${view.id}.json`), "utf8"));
   assert.equal(stored.task, task, "the stored record keeps the exact text");
-  assert.equal(((await stat(path.join(s.dir, "tasks", `${view.id}.json`))).mode & 0o777).toString(8), "600");
-  assert.equal(((await stat(path.join(s.dir, "tasks"))).mode & 0o777).toString(8), "700");
+  // Windows has no such file permissions
+  if (process.platform !== "win32") {
+    assert.equal(((await stat(path.join(s.dir, "tasks", `${view.id}.json`))).mode & 0o777).toString(8), "600");
+    assert.equal(((await stat(path.join(s.dir, "tasks"))).mode & 0o777).toString(8), "700");
+  }
 });
 
 test("ask: the same question twice gives the same task and one alert; the sixth waiting question is refused", async () => {

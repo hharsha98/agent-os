@@ -210,7 +210,7 @@ test("a second full task that starts while the first holds does not adopt what w
   assert.deepEqual(files.release(), { ok: true, changed: [] });
 });
 
-test("a file that cannot be put back keeps the lock, and a later call tries again", async () => {
+test("a file that cannot be put back keeps the lock, and a later call tries again", { skip: process.platform === "win32" }, async () => {
   const s = await makeTaskStack();
   const { mkdtemp } = await import("node:fs/promises");
   const files = createPermissionFiles({ configDir: s.configDir, files: ["mcp-access.json"] });

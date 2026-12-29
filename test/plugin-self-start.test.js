@@ -223,10 +223,10 @@ test("the child's environment function drops the secrets and sets the fixed valu
   assert.deepEqual(Object.keys(env).sort(), ["AGENT_OS_ENV_FILE", "AGENT_OS_HOME", "AGENT_OS_PACKAGED", "AGENT_OS_PLUGIN_APP", "AGENT_OS_STARTED_BY", "AGENT_OS_STATIC_DIR", "AGENT_OS_TEST_KNOB", "AGENT_OS_UPDATE_CHECKS", "HOME", "PATH", "PORT"]);
   assert.equal(env.PATH, "/a:/b");
   assert.equal(env.PORT, "0");
-  assert.equal(env.AGENT_OS_STATIC_DIR, "/data/plugin-app/v/web");
+  assert.equal(env.AGENT_OS_STATIC_DIR, path.join("/data/plugin-app/v", "web"));
   // outside a test run a short PATH (a program started from the Dock) gets the usual system folders
   const dock = cleanChildEnv({ env: { PATH: "/only" }, home: "/d", copyDir: "/d/c", platform: "darwin" });
-  assert.ok(dock.PATH.startsWith("/only:") && dock.PATH.includes("/opt/homebrew/bin") && dock.PATH.includes("/usr/bin"));
+  assert.ok(dock.PATH.startsWith(`/only${path.delimiter}`) && dock.PATH.includes("/opt/homebrew/bin") && dock.PATH.includes("/usr/bin"));
 });
 
 test("two and five programs asking at the same moment start ONE server, and every call is answered", skip, async () => {

@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GUARD = path.join(root, "server/runtime/tasks/real-folder-guard.js");
@@ -24,7 +24,7 @@ function child(code, env, scratch) {
 }
 
 const checkCode = `
-import { refuseRealFolderInTests } from ${JSON.stringify(GUARD)};
+import { refuseRealFolderInTests } from ${JSON.stringify(pathToFileURL(GUARD).href)};
 import os from "node:os"; import path from "node:path";
 const real = path.join(os.userInfo().homedir, ".hermes-agent-os");
 const tries = { inside: path.join(real, "config", "x.json"), root: real, dots: path.join(real, "..", ".hermes-agent-os", "a"), other: path.join(os.tmpdir(), "x.json"), sibling: real + "-other/x" };
@@ -54,8 +54,8 @@ test("H: writeJson and the permission files' put-back go through the guard, and 
   try {
     const pretend = path.join(scratch, "pretend-real");
     const code = `
-      import { writeJson } from ${JSON.stringify(STORE)};
-      import { createPermissionFiles, dropChatPairings } from ${JSON.stringify(PERMISSIONS)};
+      import { writeJson } from ${JSON.stringify(pathToFileURL(STORE).href)};
+      import { createPermissionFiles, dropChatPairings } from ${JSON.stringify(pathToFileURL(PERMISSIONS).href)};
       import path from "node:path";
       const pretend = ${JSON.stringify(pretend)};
       const said = {};

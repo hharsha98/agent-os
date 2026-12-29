@@ -22,7 +22,8 @@ test("the plug-in is built with everything in plugin/, the server bundle, every 
       assert.ok(existsSync(path.join(out, file)), file);
     }
     assert.equal(existsSync(path.join(root, "plugin", "server", "app")), false, "no bundle in plugin/ in git");
-    assert.equal((await stat(path.join(out, "server", "start.sh"))).mode & 0o111, 0o111, "start.sh can run");
+    // Windows has no such file permission
+    if (process.platform !== "win32") assert.equal((await stat(path.join(out, "server", "start.sh"))).mode & 0o111, 0o111, "start.sh can run");
     const app = path.join(out, "server", "app");
     for (const file of ["server.mjs", "hermes-task-runner.mjs", "openclaw-task-runner.mjs", "openclaw-screen-gate.mjs", "bundle.json", "web/index.html", "agent-os-mcp.mjs"]) assert.ok(existsSync(path.join(app, file)), file);
     const bundle = JSON.parse(await readFile(path.join(app, "bundle.json"), "utf8"));

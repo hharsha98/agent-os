@@ -181,14 +181,14 @@ async function runFake(documentText) {
 }
 const detected_ = (bin) => ({ ...detected(), path: bin });
 
-test("a fake openclaw: the task arrives on stdin only, and its pretty-printed document becomes events", async () => {
+test("a fake openclaw: the task arrives on stdin only, and its pretty-printed document becomes events", { skip: process.platform === "win32" }, async () => {
   const { events, seen } = await runFake(JSON.stringify(GOOD, null, 2) + "\n");
   assert.ok(seen.input.includes(SECRET_TASK));
   assert.ok(!seen.args.join(" ").includes(SECRET_TASK));
   assert.equal(outcomeOf(events), "completed");
 });
 
-test("a fake openclaw that prints no JSON is never finished", async () => {
+test("a fake openclaw that prints no JSON is never finished", { skip: process.platform === "win32" }, async () => {
   const { events } = await runFake("Segmentation fault\n");
   assert.notEqual(outcomeOf(events ?? []), "completed");
   assert.ok(!(events ?? []).some((e) => e.type === "result"));
@@ -316,7 +316,7 @@ async function inTempDir(fn) {
   }
 }
 
-test("runner: a normal run passes the prompt on stdin, passes output through, and exits with openclaw's code", async () => {
+test("runner: a normal run passes the prompt on stdin, passes output through, and exits with openclaw's code", { skip: process.platform === "win32" }, async () => {
   await inTempDir(async (dir) => {
     const fake = await makeFake(dir, `await stdinDone;
 process.stdout.write("DOC:" + input + "\\n");
@@ -333,7 +333,7 @@ process.exit(7);`);
   });
 });
 
-test("runner: the task text is in argv of neither process", async () => {
+test("runner: the task text is in argv of neither process", { skip: process.platform === "win32" }, async () => {
   await inTempDir(async (dir) => {
     const fake = await makeFake(dir, `writeFileSync(dir + "/cmdline.txt", process.argv.join(" ")); await stdinDone; process.exit(0);`);
     const { child, closed } = startRunner(job(fake, dir, { prompt: "ARGV-SECRET-999" }));
@@ -343,7 +343,7 @@ test("runner: the task text is in argv of neither process", async () => {
   });
 });
 
-test("runner: when stdin closes, openclaw gets SIGTERM, and a child it started that follows SIGTERM is gone too; exit waits for it", async () => {
+test("runner: when stdin closes, openclaw gets SIGTERM, and a child it started that follows SIGTERM is gone too; exit waits for it", { skip: process.platform === "win32" }, async () => {
   await inTempDir(async (dir) => {
     const fake = await makeFake(dir, `
 const kid = spawn(process.execPath, ["-e", "require('fs').writeFileSync(" + JSON.stringify(dir + "/kid.pid") + ", String(process.pid)); setInterval(()=>{},1000); process.on('SIGTERM',()=>process.exit(0))"], { stdio: "ignore" });

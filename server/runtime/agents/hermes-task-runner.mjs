@@ -1273,7 +1273,7 @@ export function startTask(job, io, deps = {}) {
   }
 
   async function body() {
-    if (usesScreen(access) && process.platform === "darwin") {
+    if (usesScreen(access) && (deps.platform || process.platform) === "darwin") {
       for (const app of apps) {
         const appPath = String(app?.path ?? "");
         if (!path.isAbsolute(appPath) || !appPath.endsWith(".app")) throw new Error("One of the apps could not be opened.");

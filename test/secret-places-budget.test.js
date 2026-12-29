@@ -18,6 +18,8 @@ async function withFolders(fn) {
   }
 }
 const ctx = ({ home, own }) => ({ home, agentOsHome: path.join(home, ".agent-os-data"), cwd: own, ownDir: own });
+// 100 ms on a normal computer. A shared build machine (CI) is slower and busy; a runaway loop would still take far longer than this.
+const LIMIT_MS = process.env.CI ? 500 : 100;
 const timed = (fn) => {
   const start = performance.now();
   const value = fn();
@@ -29,7 +31,7 @@ test("a long chain of cd's is cheap: 500, 3000 and 6000 of them each end in unde
     for (const count of [500, 3000, 6000]) {
       const command = `${"cd a && ".repeat(count)}ls`;
       const { value, ms } = timed(() => secretPlace("terminal", { command }, ctx(f)));
-      assert.ok(ms < 100, `${count} cd's took ${ms.toFixed(0)} ms`);
+      assert.ok(ms < LIMIT_MS, `${count} cd's took ${ms.toFixed(0)} ms`);
       assert.ok(value === "" || value === "a place that could not be checked", `${count}: ${value}`);
     }
   });
@@ -42,15 +44,15 @@ test("ordinary long commands pass: a 30 KB heredoc that writes a program, 60 cd'
     assert.ok(heredoc.length > 30000 && heredoc.length < 48000);
     let r = timed(() => secretPlace("terminal", { command: heredoc }, ctx(f)));
     assert.equal(r.value, "", "the heredoc");
-    assert.ok(r.ms < 100, `heredoc ${r.ms.toFixed(0)} ms`);
+    assert.ok(r.ms < LIMIT_MS, `heredoc ${r.ms.toFixed(0)} ms`);
     r = timed(() => secretPlace("terminal", { command: `${"cd a && ".repeat(60)}ls` }, ctx(f)));
     assert.equal(r.value, "", "60 cd's");
-    assert.ok(r.ms < 100, `60 cd's ${r.ms.toFixed(0)} ms`);
+    assert.ok(r.ms < LIMIT_MS, `60 cd's ${r.ms.toFixed(0)} ms`);
     const plain = "just some ordinary words about the weekend and the weather. ".repeat(800);
     assert.ok(plain.length > 46000 && plain.length < 50000);
     r = timed(() => secretPlace("write_file", { path: "notes.txt", content: plain }, ctx(f)));
     assert.equal(r.value, "");
-    assert.ok(r.ms < 100, `48 KB ${r.ms.toFixed(0)} ms`);
+    assert.ok(r.ms < LIMIT_MS, `48 KB ${r.ms.toFixed(0)} ms`);
   });
 });
 
@@ -59,7 +61,7 @@ test("more than 64 KB of text is a hit that says it could not be checked", async
     const big = "x ".repeat(40000);
     const { value, ms } = timed(() => secretPlace("terminal", { command: big }, ctx(f)));
     assert.equal(value, "a place that could not be checked");
-    assert.ok(ms < 100);
+    assert.ok(ms < LIMIT_MS);
   });
 });
 

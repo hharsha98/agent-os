@@ -36,14 +36,16 @@ Do not install it next to another plug-in called agent-os in the same program: t
 
 | Program | Commands |
 | --- | --- |
-| Claude Code | `claude plugin marketplace add hharsha98/agent-os`, then `claude plugin install agent-os@agent-os` |
-| Codex | `codex plugin marketplace add hharsha98/agent-os`, then `codex plugin add agent-os@agent-os` |
-| Cursor (now Grok Build) | Copy this folder to `~/.cursor/plugins/local/agent-os`, then start Cursor again |
+| Claude Code | `claude plugin marketplace add hharsha98/agent-os#plugin`, then `claude plugin install agent-os@agent-os` |
+| Codex | `codex plugin marketplace add hharsha98/agent-os --ref plugin`, then `codex plugin add agent-os@agent-os` |
+| Cursor (now Grok Build) | `git clone --depth 1 --branch plugin https://github.com/hharsha98/agent-os.git ~/.cursor/plugins/local/agent-os`, then start Cursor again |
+
+The branch `plugin` holds the ready-built plug-in with the Agent OS server inside. The folder `plugin/` on `main` is only its source: without the server part it cannot start Agent OS by itself.
 
 Then ask in a chat: "Ask Hermes to read https://example.com and tell me its headline." The question appears in the Agent OS window, and nothing starts before you press Yes.
 
 ## For developers
 
-`npm run build` and then `npm run build:plugin` write the complete plug-in (this folder plus the server bundle in `server/app/`) to `build/plugin/`, which is not in git. Add that folder as a local marketplace to try it.
+`npm run build` and then `npm run build:plugin` write the complete plug-in (this folder plus the server bundle in `server/app/`) to `build/plugin/`, which is not in git. Add that folder as a local marketplace to try it. `npm run plugin:branch` puts it as one commit on the local branch `plugin` (it never pushes); pushing that branch is what gives other people the new version.
 
 `server/agent-os-mcp.mjs` is generated. Don't edit it: change `server/runtime/mcp/stdio.mjs` and run `node scripts/build-mcp-stdio.mjs`. A test fails when the two differ.

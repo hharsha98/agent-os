@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "agent-os",
-      "source": "./plugin",
+      "source": { "source": "github", "repo": "hharsha98/agent-os", "ref": "plugin" },
       "description": "Hand a task to Agent OS on this computer: you say Yes in its window, a helper such as Hermes does it, the answer comes back to this chat."
     }
   ]

@@ -28,6 +28,8 @@ export async function buildPlugin({ outDir = PLUGIN_OUT } = {}) {
       return path.basename(file) !== ".DS_Store" && relative !== "server/app";
     }
   });
+  // The licences ask that their text travels with the software.
+  for (const name of ["LICENSE", "THIRD_PARTY_NOTICES.md"]) await cp(path.join(root, name), path.join(outDir, name));
   // mcpCopies: [] — the program next to the script is the one in plugin/, which a test keeps equal to a fresh build.
   const built = await buildServerBundle({
     outDir: path.join(outDir, "server", "app"),

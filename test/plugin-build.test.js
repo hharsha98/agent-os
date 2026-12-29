@@ -18,7 +18,7 @@ test("the plug-in is built with everything in plugin/, the server bundle, every 
   try {
     await buildPlugin({ outDir: out });
     // everything that is in plugin/ is there (and nothing is committed under plugin/server/app)
-    for (const file of ["README.md", ".claude-plugin/plugin.json", ".codex-plugin/mcp.json", ".cursor-plugin/mcp.json", "server/start.sh", "server/agent-os-mcp.mjs", "skills", "hooks/hooks.json"]) {
+    for (const file of ["README.md", ".claude-plugin/plugin.json", ".codex-plugin/mcp.json", ".cursor-plugin/mcp.json", "server/start.sh", "server/agent-os-mcp.mjs", "skills", "hooks/hooks.json", "LICENSE", "THIRD_PARTY_NOTICES.md"]) {
       assert.ok(existsSync(path.join(out, file)), file);
     }
     assert.equal(existsSync(path.join(root, "plugin", "server", "app")), false, "no bundle in plugin/ in git");

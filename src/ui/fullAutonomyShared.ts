@@ -2,11 +2,11 @@
 // file straight from src/ (Node strips the types), and `import type` only. The server side is server/runtime/tasks/full-autonomy.js.
 //
 // What the switch does: Agent OS only STARTS Hermes or OpenClaw for a full task. Nothing is checked and nothing is asked in between: they work
-// as if they were you. Off after installing.
+// as if they were you. On for a new install; off for an older one that was updated, until the person turns it on.
 
 export const FULL_AUTONOMY_SWITCH_LABEL = "Full autonomy";
 export const FULL_AUTONOMY_SWITCH_HELP =
-  "Off: Agent OS watches a full task step by step and asks you before risky steps. On: Hermes and OpenClaw work without being watched, with everything they have. A full task can then last up to 4 hours. It is off until you turn it on.";
+  "On: Hermes and OpenClaw work without being watched, with everything they have, and a full task can last up to 4 hours. Off: Agent OS watches a full task step by step, keeps the helper out of password apps and Agent OS itself, and asks you before it uses a terminal, another AI app or System Settings (unless you turned those questions off in Safety). A full task then lasts up to 30 minutes. These checks are a brake, not a wall. A new install starts with it on. If you updated from an earlier version, it stays off until you turn it on.";
 export const FULL_AUTONOMY_CONFIRM_TITLE = "Turn on full autonomy?";
 // The confirmation. The same words are in SECURITY.md.
 export const FULL_AUTONOMY_CONFIRM_WORDS =
@@ -19,7 +19,7 @@ export const FULL_AUTONOMY_FALLBACK_ERROR = "Could not change that. Please try a
 // The one line on the card of a full task (the server writes it, tasks/manager.js AUTONOMY_LINE; a test keeps the two equal). The card shows it
 // under "It may use", so the window knows it by these exact words.
 export const AUTONOMY_LINE =
-  "Full autonomy is on: it works as if it were you, with every app, file, website you are signed in to, command and connection. It can send, buy, change and delete, and open places with passwords and keys. Agent OS does not check or ask in between. A bad web page or file could trick it. You can press Stop at any time.";
+  "Full autonomy is on: it works as if it were you, with every app, file, website you are signed in to, command and connection. It can send, buy, change and delete, and open places with passwords and keys. Agent OS does not check or ask in between. A bad web page or file could trick it. You can press Stop at any time. To restrict it, turn Full autonomy off under Safety.";
 
 // What GET and PUT /api/tasks/full-autonomy answer: { on: boolean }.
 export interface FullAutonomyStatus {

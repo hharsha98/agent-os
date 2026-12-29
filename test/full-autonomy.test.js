@@ -185,8 +185,9 @@ test("the line is written once, in plain words, and the window's copy says the s
   assert.match(AUTONOMY_LINE, /does not check or ask in between/);
   assert.match(AUTONOMY_LINE, /could trick it/);
   assert.match(AUTONOMY_LINE, /press Stop at any time/);
+  assert.match(AUTONOMY_LINE, /To restrict it, turn Full autonomy off under Safety\.$/);
   assert.ok(!AUTONOMY_LINE.includes("—"));
-  assert.ok(AUTONOMY_LINE.length < 330, "one short line, not the long list");
+  assert.ok(AUTONOMY_LINE.length < 400, "one short line, not the long list");
   // the confirmation says the same things, for both helpers
   assert.match(words.FULL_AUTONOMY_CONFIRM_WORDS, /Hermes and OpenClaw then work as if they were you/);
   assert.match(words.FULL_AUTONOMY_CONFIRM_WORDS, /open places with passwords and keys/);
@@ -194,7 +195,10 @@ test("the line is written once, in plain words, and the window's copy says the s
   assert.match(words.FULL_AUTONOMY_CONFIRM_WORDS, /trick them/);
   assert.match(words.FULL_AUTONOMY_CONFIRM_WORDS, /press Stop at any time/);
   assert.match(words.FULL_AUTONOMY_SWITCH_HELP, /4 hours/);
-  assert.match(words.FULL_AUTONOMY_SWITCH_HELP, /off until you turn it on/);
+  assert.match(words.FULL_AUTONOMY_SWITCH_HELP, /starts with it on/);
+  assert.match(words.FULL_AUTONOMY_SWITCH_HELP, /stays off until you turn it on/);
+  assert.match(words.FULL_AUTONOMY_SWITCH_HELP, /password apps/);
+  assert.match(words.FULL_AUTONOMY_SWITCH_HELP, /asks you before/);
   for (const text of Object.values(words).filter((value) => typeof value === "string")) assert.ok(!text.includes("—"));
 });
 

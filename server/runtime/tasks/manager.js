@@ -258,7 +258,7 @@ export const HERMES_ASKS_LINE = "Hermes decides itself which commands are danger
 // "Full autonomy" is on (Safety), for a full task. The ONE line of the card for it, in place of the long list of warnings. Part of the card, so
 // part of the fingerprint: the Yes is given for what it says. (The same words are in src/ui/fullAutonomyShared.ts; a test keeps them equal.)
 export const AUTONOMY_LINE =
-  "Full autonomy is on: it works as if it were you, with every app, file, website you are signed in to, command and connection. It can send, buy, change and delete, and open places with passwords and keys. Agent OS does not check or ask in between. A bad web page or file could trick it. You can press Stop at any time.";
+  "Full autonomy is on: it works as if it were you, with every app, file, website you are signed in to, command and connection. It can send, buy, change and delete, and open places with passwords and keys. Agent OS does not check or ask in between. A bad web page or file could trick it. You can press Stop at any time. To restrict it, turn Full autonomy off under Safety.";
 // The honest limit of those questions (also on the question itself, in the page): they are a brake, not a wall.
 export const FULL_LIMIT_LINE = "The helper controls the mouse, so these questions protect against its mistakes, not against a program that wants to get around them.";
 

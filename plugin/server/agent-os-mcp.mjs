@@ -16,7 +16,7 @@ var PERMISSION_FILES = Object.freeze(["execution-gate.json", "mcp-access.json", 
 var UNREADABLE = Symbol("unreadable");
 
 // server/runtime/store.js
-var RUNTIME_VERSION = "0.4.3";
+var RUNTIME_VERSION = "0.4.4";
 var runtimeContext = new AsyncLocalStorage();
 var realSetTimeout = globalThis.setTimeout;
 

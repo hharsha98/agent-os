@@ -2,7 +2,7 @@
 // channel (a real unix socket in a private folder, a fake client, a fake `openclaw`). Nothing real is started.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmod, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rm, stat, writeFile, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -427,7 +427,14 @@ test("6: a program started under a terminal app during an OpenClaw task is repor
 test("8: a Stop (SIGTERM) while a question is open ends the runner in under half a second, and the open question ends as stopped", async () => {
   const work = await mkdtemp(path.join(os.tmpdir(), "aoss-"));
   const fakeOpenclaw = path.join(work, "openclaw");
-  await writeFile(fakeOpenclaw, `#!${process.execPath}\nprocess.stdin.resume();setInterval(()=>{},1000);\n`);
+  // The question must come from a real program below OpenClaw that said hello, as the gate does. A made-up pid is refused at the first look at the
+  // processes ("other_step"), and on a fast computer that look is over before the Stop.
+  const gatePidFile = path.join(work, "gate.pid");
+  await writeFile(fakeOpenclaw, `#!${process.execPath}
+const gate = require("node:child_process").spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] });
+require("node:fs").writeFileSync(${JSON.stringify(gatePidFile)}, String(gate.pid));
+process.stdin.resume();setInterval(()=>{},1000);
+`);
   await chmod(fakeOpenclaw, 0o755);
   const gdir = path.join(os.tmpdir(), `aosg-s${process.pid}${Math.random().toString(36).slice(2, 6)}`);
   const gate = { dir: gdir, socket: path.join(gdir, "g.sock"), token: "S".repeat(32) };
@@ -439,9 +446,17 @@ test("8: a Stop (SIGTERM) while a question is open ends the runner in under half
   try {
     child.stdin.write(`${JSON.stringify(job)}\n`);
     for (let i = 0; i < 200 && !existsSync(gate.socket); i += 1) await sleep(10);
-    const pending = askFromGate(gate).catch(() => "closed");
+    let pid = 0;
+    for (let i = 0; i < 200 && !pid; i += 1) {
+      pid = Number(await readFile(gatePidFile, "utf8").catch(() => 0));
+      if (!pid) await sleep(10);
+    }
+    await talk(gate.socket, [{ token: gate.token, kind: "hello", pid }]);
+    const pending = talk(gate.socket, [{ token: gate.token, kind: "app", app: "Claude", group: "other", text: "t", pid }]).catch(() => "closed");
     for (let i = 0; i < 200 && !stderr.includes('"ask"'); i += 1) await sleep(10);
     assert.match(stderr, /"type":"ask"/, "the question is open");
+    await sleep(600); // more than one look at the processes: the question stays open by itself
+    assert.doesNotMatch(stderr, /"type":"asked"/, "only the Stop ends it");
     const before = performance.now();
     child.kill("SIGTERM");
     await closed;

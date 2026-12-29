@@ -788,11 +788,13 @@ export function startTask(job, io, deps = {}) {
     return pid ? { ...place, pid } : null;
   }
   // Brings the app forward and tells the strip which app it is (once per change of app). Never throws.
-  async function raiseAndShow(pid) {
+  async function raiseAndShow(pid, named) {
     const shown = await raiser.raise(pid).catch(() => ({ raised: false, bundle: null }));
     if (shown.raised) out({ type: "raised", bundle: shown.bundle });
     if (shown.bundle && pid !== showingPid) {
       showingPid = pid;
+      // Hermes often picks a window by number only, without the app's name: then the app's own folder gives it.
+      if (!named) sayWorkingIn(path.basename(shown.bundle).replace(/\.app$/i, ""));
       out({ type: "showing", pid });
     }
     return shown;
@@ -814,7 +816,7 @@ export function startTask(job, io, deps = {}) {
       const usable = handsOff || (full ? (await open.classify(place)).rule === "free" : await appAllowed(place));
       if (!usable) return;
       sayWorkingIn(place.app);
-      await raiseAndShow(place.pid);
+      await raiseAndShow(place.pid, place.app);
     } catch {
       // showing the work never touches a task
     }
@@ -1217,7 +1219,7 @@ export function startTask(job, io, deps = {}) {
       if (INPUT_COMMAND.test(command) && target) {
         sayWorkingIn(target.app);
         const where = await withPid(target).catch(() => null);
-        if (where) await raiseAndShow(where.pid);
+        if (where) await raiseAndShow(where.pid, where.app);
       }
       const number = /^computer_use: (?:click|double_click|right_click|middle_click|move|scroll|set_value)\b.*?\belement #(\d+)\b/.exec(command)?.[1];
       const spot = number ? state.elementPlaces.get(Number(number)) : null;
@@ -1325,7 +1327,7 @@ export function startTask(job, io, deps = {}) {
       if (INPUT_COMMAND.test(command) && target) {
         sayWorkingIn(target.app);
         const where = await withPid(target).catch(() => null);
-        const shown = where ? await raiseAndShow(where.pid) : { raised: false };
+        const shown = where ? await raiseAndShow(where.pid, where.app) : { raised: false };
         if (shown.raised) {
           await pause(deps.raiseSettleMs ?? RAISE_SETTLE_MS);
           if (POINTER_COMMAND.test(command) && isMac && !windowsStayed(state.places, await approvedPlaces(), target.windowId)) {

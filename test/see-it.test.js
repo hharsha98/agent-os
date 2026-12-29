@@ -72,6 +72,9 @@ test("pickWindow: another app's window in front that covers it by more than a fe
   assert.notEqual(pickWindow([win(9, 0, 497, 100, 400, 300), mine], 5), null, "a few points of touching is fine");
   assert.notEqual(pickWindow([win(9, 25, 300, 200, 400, 300), mine], 5), null, "a menu or the strip itself (not layer 0) does not count");
   assert.notEqual(pickWindow([win(9, 0, 600, 600, 400, 300), mine], 5), null, "far away");
+  const sheet = { ...win(9, 0, 0, 0, 2560, 1440), kCGWindowOwnerName: "cua-driver" };
+  assert.notEqual(pickWindow([sheet, mine], 5), null, "the clear sheet of Hermes's screen program covers nothing");
+  assert.equal(pickWindow([{ ...sheet, kCGWindowOwnerName: "Notes" }, mine], 5), null, "any other app's full window does");
 });
 
 test("toAppKit turns a top-left place into a bottom-left one; frame numbers and points are checked", () => {

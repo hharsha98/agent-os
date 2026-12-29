@@ -27,7 +27,7 @@ const LINE_MAX = 120;
 // ES5 only, no back-quote and no dollar-brace inside, because they travel inside a template string to JavaScript for Automation.
 
 // The window to put a frame around: the FIRST on-screen normal window (layer 0) of the app `pid` that is bigger than 60 x 60.
-// `list` is what CGWindowListCopyWindowInfo gives, front to back (bounds, owner and layer need no permission; names are never read).
+// `list` is what CGWindowListCopyWindowInfo gives, front to back (bounds, owner and layer need no permission; titles are never read).
 // null when there is none, or when a normal window of ANOTHER app lies in front of it and covers it by more than 4 points in both
 // directions: a frame is never drawn on top of somebody else's window.
 export function pickWindow(list, pid) {
@@ -51,6 +51,8 @@ export function pickWindow(list, pid) {
       }
       continue;
     }
+    // Hermes's own screen program lays a clear sheet over every whole screen: it covers nothing.
+    if (one.kCGWindowOwnerName === "cua-driver") continue;
     if (!mine) ahead.push(r);
   }
   if (!mine) return null;

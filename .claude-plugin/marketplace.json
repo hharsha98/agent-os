@@ -1,0 +1,14 @@
+{
+  "name": "agent-os",
+  "description": "The Agent OS plug-in",
+  "owner": {
+    "name": "Agent OS"
+  },
+  "plugins": [
+    {
+      "name": "agent-os",
+      "source": "./",
+      "description": "Hand a task to Agent OS on this computer: you say Yes in its window, a helper such as Hermes does it, the answer comes back to this chat."
+    }
+  ]
+}

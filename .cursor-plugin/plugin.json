@@ -1,0 +1,9 @@
+{
+  "name": "agent-os",
+  "version": "0.4.3",
+  "description": "Hand a task to Agent OS on this computer: you say Yes in its window, a helper such as Hermes does it, the answer comes back to this chat.",
+  "author": { "name": "Agent OS" },
+  "license": "MIT",
+  "skills": "./skills/",
+  "mcpServers": "./.cursor-plugin/mcp.json"
+}

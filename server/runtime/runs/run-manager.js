@@ -23,14 +23,26 @@ import {
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
 const MAX_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 const ACTIVE_STATUSES = new Set(["queued", "running"]);
+// Kept when the log is full, within a reserve of their own (the log of a run is cut at its output limit).
+const KEEP_EVENT_TYPES = new Set(["ask", "asked", "result", "error"]);
+const KEEP_RESERVE_BYTES = 256 * 1024;
 // A run in any of these states will never change again.
 export const TERMINAL_RUN_STATUSES = new Set(["succeeded", "failed", "stopped", "timed_out", "interrupted"]);
 // How often waitForRun() re-checks as a safety net, in case the "end" event
 // was missed (a run owned by another process never sends one to us at all).
 const WAIT_POLL_MS = 500;
 // What a plan may put on its run's metadata (plan.meta): which brain paid for
-// it, the task it was given, and which run it continues. Nothing else is copied.
-const PLAN_META_KEYS = ["brain", "task", "continuedFrom"];
+// it, the task it was given, which run it continues, and (only the exact words "mcp" or "mcp-task") that a connected
+// app started it. Nothing else is copied.
+const PLAN_META_KEYS = ["brain", "task", "continuedFrom", "origin", "structuredEvents"];
+// The only origins a plan may record: a run started by a connected app (server/runtime/mcp/server.js), and a task a
+// connected app handed over that the person said Yes to (server/runtime/tasks/manager.js).
+const ALLOWED_ORIGINS = new Set(["mcp", "mcp-task"]);
+// How long the "before stop" step of a plan may take, and (when everything is shutting down) how long the polite
+// wait for the program to end by itself may take. Shutting down must stay quick.
+const BEFORE_STOP_MS = 5000;
+const SHUTDOWN_BEFORE_STOP_MS = 2000;
+const SHUTDOWN_GRACE_MS = 3000;
 // What annotateRun() may change on a finished run.
 const ANNOTATE_KEYS = ["continuedBy"];
 
@@ -172,12 +184,16 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
 
   async function appendEvent(state, partial) {
     return enqueue(state, async () => {
-      if (state.truncated) return null;
+      // The lines that matter are kept even when the log is full (a question to the person and how it ended, the answer, an
+      // error, a note that a terminal was used): losing them would hide what happened. They have a small reserve of their own.
+      const keep = KEEP_EVENT_TYPES.has(partial?.type) || Boolean(partial?.data?.terminalUsed || partial?.data?.leftover || partial?.data?.leftoverUnchecked || partial?.data?.endedProgram || partial?.data?.moreCouldNotEnd);
+      if (state.truncated && !keep) return null;
       const event = { seq: state.nextSeq, t: new Date().toISOString(), ...partial };
       state.nextSeq += 1;
       const line = `${JSON.stringify(event)}\n`;
       const bytes = Buffer.byteLength(line);
-      if (state.storedBytes + bytes > maxOutputBytes) {
+      if (keep && state.storedBytes + bytes > maxOutputBytes + KEEP_RESERVE_BYTES) return null;
+      if (!keep && state.storedBytes + bytes > maxOutputBytes) {
         state.truncated = true;
         state.meta.truncated = true;
         const notice = {
@@ -374,6 +390,7 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
     // plan.meta: the few things an adapter may record on its run (see PLAN_META_KEYS).
     if (plan.meta && typeof plan.meta === "object") {
       for (const key of PLAN_META_KEYS) {
+        if (key === "origin" && !ALLOWED_ORIGINS.has(plan.meta[key])) continue;
         if (plan.meta[key] !== undefined) meta[key] = plan.meta[key];
       }
     }
@@ -392,7 +409,10 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
     // Resolves once the exit has been fully recorded, so stop() can mean
     // "stopped and logged" rather than "signal sent".
     state.done = new Promise((resolve) => {
-      state.markDone = resolve;
+      state.markDone = () => {
+        state.over = true;
+        resolve();
+      };
     });
     runs.set(id, state);
     await persistMeta(state);
@@ -446,7 +466,7 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
     state.timeoutHandle = setTimeout(() => {
       state.timedOut = true;
       appendEvent(state, { stream: "system", type: "system", text: "Run timed out." }).catch(() => {});
-      killProcessTree(child.pid).catch(() => {});
+      endChild(state).catch(() => {});
     }, clampTimeoutMs(plan.timeoutMs));
 
     // Node emits "error" (not a thrown exception) for failures like a
@@ -496,12 +516,31 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
         // the child may exit before reading its input; that is not our error
       });
       child.stdin.write(plan.stdin);
-      child.stdin.end();
+      // plan.keepStdinOpen: the program reads its job from the first line and treats the pipe closing as "stop".
+      if (!plan.keepStdinOpen) child.stdin.end();
     }
 
     await startWrites.catch(() => {});
 
     return { ...meta };
+  }
+
+  // Writes one JSON line on the open input pipe of a running run (how the server answers a question a runner asked).
+  // Only for a run that is still going AND kept its input open (plan.keepStdinOpen). Any trouble is false, never a crash.
+  function sendToRun(id, object) {
+    const state = runs.get(id);
+    if (!state || !ACTIVE_STATUSES.has(state.meta.status) || !state.plan?.keepStdinOpen) return false;
+    const child = state.child;
+    const pipe = child?.stdin;
+    if (!child || child.exitCode !== null || child.signalCode !== null || !pipe || pipe.destroyed || pipe.writableEnded) return false;
+    if (!object || typeof object !== "object" || Array.isArray(object)) return false;
+    try {
+      const line = `${JSON.stringify(object)}\n`;
+      pipe.write(line);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async function stopRun(id) {
@@ -516,9 +555,54 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
     state.meta.status = "stopped";
     await appendEvent(state, { stream: "system", type: "system", text: "Stop requested." });
     await enqueue(state, () => persistMeta(state));
-    if (state.child?.pid) await killProcessTree(state.child.pid);
+    await endChild(state);
     await waitUntilDone(state);
+    state.over = true; // also when the program never reported its end: nobody waits for ever
     return { ...state.meta };
+  }
+
+  // Ends a run's program, politely first. Used by Stop, the time limit and shutting down, so all three behave alike:
+  //   1. plan.beforeStop(meta): the adapter's own way to end the work (for Hermes: ask its gateway to interrupt it,
+  //      because killing the window leaves the work running). Bounded, and never throws.
+  //   2. plan.gracefulStopMs: close the program's input and give it that long to end by itself and say so.
+  //   3. Whatever is still there is killed, with everything it started.
+  // A plan with neither field goes straight to step 3, as it always did. A second call while one is under way waits for
+  // the same round instead of starting another.
+  function endChild(state, { shutdown = false } = {}) {
+    if (state.ending) return state.ending;
+    state.ending = (async () => {
+      const plan = state.plan || {};
+      if (typeof plan.beforeStop === "function") {
+        let timer;
+        try {
+          await Promise.race([
+            Promise.resolve().then(() => plan.beforeStop({ ...state.meta })),
+            new Promise((resolve) => {
+              timer = setTimeout(resolve, shutdown ? SHUTDOWN_BEFORE_STOP_MS : BEFORE_STOP_MS);
+            })
+          ]);
+        } catch {
+          // best-effort: a failing adapter step must not keep the program running
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      const child = state.child;
+      const gone = () => !child || child.exitCode !== null || child.signalCode !== null;
+      const graceMs = Number(plan.gracefulStopMs);
+      if (graceMs > 0 && !gone()) {
+        try {
+          child.stdin?.end();
+        } catch {
+          // the pipe may already be closed
+        }
+        await waitUntilDone(state, shutdown ? Math.min(graceMs, SHUTDOWN_GRACE_MS) : graceMs);
+      }
+      // Old plans: always, as before (a grandchild can outlive its parent). New ones: only if the program is still there.
+      const polite = typeof plan.beforeStop === "function" || graceMs > 0;
+      if (child?.pid && (!polite || !gone())) await killProcessTree(child.pid);
+    })();
+    return state.ending;
   }
 
   // Bounded: a process that somehow never reports "close" must not hang stop().
@@ -628,6 +712,10 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
       }
       async function check() {
         try {
+          // Stop writes "stopped" down first and ends the program after that. Until it has ended, its last lines are missing
+          // (for Hermes: whether it confirmed that the work ended), so the run is not over yet.
+          const own = runs.get(id);
+          if (own?.meta.status === "stopped" && !own.over) return;
           const run = await getRun(id);
           if (run && TERMINAL_RUN_STATUSES.has(run.status)) settle(resolve, run);
         } catch (error) {
@@ -643,6 +731,7 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
       unsubscribe = subscribe(id, (event) => {
         if (event?.type === "end") check();
       });
+      runs.get(id)?.done.then(check);
       poll = setInterval(check, WAIT_POLL_MS);
       poll.unref?.();
       if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
@@ -687,8 +776,9 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
         state.meta.status = "stopped";
         await appendEvent(state, { stream: "system", type: "system", text: "Agent OS is shutting down." });
         await enqueue(state, () => persistMeta(state));
-        if (state.child?.pid) await killProcessTree(state.child.pid);
+        await endChild(state, { shutdown: true });
         await waitUntilDone(state);
+        state.over = true;
       })
     );
   }
@@ -696,6 +786,7 @@ export function createRunManager({ maxConcurrent = 4, maxOutputBytes = 5 * 1024 
   return {
     startRun,
     stopRun,
+    sendToRun,
     getRun,
     readPrompt,
     annotateRun,

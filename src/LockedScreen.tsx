@@ -42,7 +42,7 @@ export default function LockedScreen() {
           <span className="os-micro">Locked</span>
         </div>
         <h2 className="os-locked__title">Agent OS is locked</h2>
-        <p className="os-locked__copy">Open the login link printed in the terminal where you started it.</p>
+        <p className="os-locked__copy">Open it from the app you use it with: in Claude Code, type "open Agent OS". If you started it in a terminal, use the login link printed there.</p>
         <label className="os-field">
           <span className="os-field__label">Login token</span>
           <input

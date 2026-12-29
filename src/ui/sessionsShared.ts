@@ -617,6 +617,11 @@ export function parseServerFrame(text: string): SessionServerFrame | null {
     const endedBy = f.endedBy === "stop" || f.endedBy === "quit" ? f.endedBy : null;
     return { t: "state", status: f.status, exitCode: numberOrNull(f.exitCode), signal: textOrNull(f.signal), endedBy, resetAt: textOrNull(f.resetAt) };
   }
+  if (f.t === "notice") {
+    // One short line for the person (the server drops typing while a helper has full access). Plain text only, cut short.
+    if (typeof f.text !== "string" || !f.text.trim()) return null;
+    return { t: "notice", text: f.text.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 200) };
+  }
   if (f.t === "alert") {
     // SP4's frame (K8): a new or changed alert, or "resolved" when it cleared. SP3's { t: "alert", raw } is not read.
     const kind = f.kind;

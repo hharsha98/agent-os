@@ -104,6 +104,13 @@ if (args[0] === "config" && args[1] === "set") {
 }
 if (args[0] === "config" && args[1] === "get") {
   if (args[2] === "approvals.mode") { print("on"); process.exit(0); }
+  // A model written in the config by a test: "provider|model" in a marker file.
+  const modelMarker = path.join(home, ".fake-hermes-model");
+  if (existsSync(modelMarker) && (args[2] === "model.provider" || args[2] === "model.default")) {
+    const [provider, model] = readFileSync(modelMarker, "utf8").trim().split("|");
+    print(args[2] === "model.provider" ? provider : model);
+    process.exit(0);
+  }
   print("");
   process.exit(0);
 }
@@ -511,6 +518,55 @@ test(
         (e) => (e.argv[0] === "config" && e.argv[1] === "set") || (e.argv[0] === "auth" && e.argv[1] === "add" && !e.argv.includes("--help"))
       );
       assert.equal(touchedConfig, false);
+    });
+  }
+);
+
+test(
+  "currentBrain()/startConfigureJob(): doctor failing but an explicitly chosen provider and model -> configured, and the job keeps it",
+  posixSkip,
+  async () => {
+    await withTempSetupEnv(async ({ home }) => {
+      await installFakeHermesShim(home);
+      await writeFile(path.join(home, ".fake-hermes-doctor-fail"), "1");
+      await writeFile(path.join(home, ".fake-hermes-model"), "openrouter|some/model");
+
+      const check = await systemCheck({ refresh: true });
+      const doctorRuns = async () => (await recordLines(path.join(home, ".fake-hermes-record.jsonl"))).filter((e) => e.argv[0] === "doctor").length;
+      const before = await doctorRuns();
+      const brain = await currentBrain(check);
+      assert.equal(await doctorRuns(), before, "the slow doctor is skipped when the quick reading answers");
+      assert.equal(brain.hermes.configured, true);
+      assert.equal(brain.hermes.installed, true);
+      assert.deepEqual(Object.keys(brain.hermes).sort(), ["configured", "installed", "source", "summary"]);
+
+      const job = await startConfigureJob({ mode: "openrouter", apiKey: VALID_KEY, model: "free/128k" });
+      const finished = await waitForJob(job.id);
+      assert.equal(finished.status, "succeeded");
+      assert.equal(finished.steps.find((s) => s.id === "hermes-brain").action, "keep");
+      const lines = await recordLines(path.join(home, ".fake-hermes-record.jsonl"));
+      assert.equal(lines.some((e) => (e.argv[0] === "config" && e.argv[1] === "set") || (e.argv[0] === "auth" && e.argv[1] === "add")), false);
+    });
+  }
+);
+
+test(
+  "currentBrain(): the sample model (provider auto), a model without a provider, and no model do not count when doctor fails",
+  posixSkip,
+  async () => {
+    await withTempSetupEnv(async ({ home }) => {
+      await installFakeHermesShim(home);
+      for (const reading of ["auto|anthropic/claude-opus-4.6", "AUTO|anthropic/claude-opus-4.6", "|some/model", "openrouter|"]) {
+        await writeFile(path.join(home, ".fake-hermes-model"), reading);
+        const brain = await currentBrain(await systemCheck({ refresh: true }));
+        assert.equal(brain.hermes.configured, false, reading);
+      }
+      await rm(path.join(home, ".fake-hermes-model"), { force: true });
+      assert.equal((await currentBrain(await systemCheck({ refresh: true }))).hermes.configured, false);
+      // doctor says fine: still configured, whatever the reading is
+      await writeFile(path.join(home, ".fake-hermes-model"), "auto|anthropic/claude-opus-4.6");
+      await writeFile(path.join(home, ".fake-hermes-configured"), "1");
+      assert.equal((await currentBrain(await systemCheck({ refresh: true }))).hermes.configured, true);
     });
   }
 );

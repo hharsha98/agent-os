@@ -34,8 +34,11 @@ import {
   allowedOrigins,
   attachSessionsUpgrade,
   checkUpgradeRequest,
-  parseClientFrame
+  parseClientFrame,
+  TYPING_OFF_LINE,
+  typingFilter
 } from "../server/runtime/sessions/ws.js";
+import { setComputerTaskWorking } from "../server/runtime/tasks/lock.js";
 import { FAKE_AGENT_NAMES, FAKE_LOGIN_SHELL, makeFakeAgentBin } from "./helpers/fake-agents.js";
 import { NO_GIT_OPTIONS } from "./helpers/no-git.js";
 
@@ -1516,4 +1519,33 @@ test("test environment: AGENT_OS_LAUNCH_PATH never reaches a test server, and th
   const dropped = /for \(const key of \[([\s\S]*?)\]\) \{\s*delete testEnv\[key\];/.exec(runner);
   assert.ok(dropped, "scripts/run-tests.mjs still deletes a list of keys from the test environment");
   assert.match(dropped[1], /"AGENT_OS_LAUNCH_PATH"/, "the runner deletes AGENT_OS_LAUNCH_PATH");
+});
+
+// ---- typing while a helper has full access ----------------------------------------------------------------------
+
+test("typing is dropped while a full task holds the lock; the window is told once per lock, not once per key", () => {
+  const key = { t: "in", d: "a" };
+  setComputerTaskWorking(null);
+  assert.deepEqual(typingFilter(key, 0), { drop: false, notice: null, seen: 0 }, "no lock: typing goes through");
+  setComputerTaskWorking("task_x", { access: "computer" });
+  assert.equal(typingFilter(key, 0).drop, false, "a computer task does not drop typing");
+  setComputerTaskWorking("task_x", { access: "full" });
+  const first = typingFilter(key, 0);
+  assert.equal(first.drop, true);
+  assert.equal(first.notice, "Typing is off while a helper has full access to this Mac.");
+  assert.equal(first.notice, TYPING_OFF_LINE);
+  for (let i = 0; i < 5; i += 1) {
+    const again = typingFilter(key, first.seen);
+    assert.deepEqual([again.drop, again.notice], [true, null], "dropped, no second line");
+  }
+  assert.equal(typingFilter({ t: "resize", cols: 80, rows: 24 }, first.seen).drop, false, "only typing is dropped");
+  // the same lock stays through "working" -> "not confirmed": still the same number
+  setComputerTaskWorking("task_x", { access: "full", unconfirmed: true });
+  assert.equal(typingFilter(key, first.seen).notice, null);
+  // a new full task is a new lock: the line comes once more
+  setComputerTaskWorking(null);
+  setComputerTaskWorking("task_y", { access: "full" });
+  assert.equal(typingFilter(key, first.seen).notice, TYPING_OFF_LINE);
+  setComputerTaskWorking(null);
+  assert.equal(typingFilter(key, first.seen).drop, false);
 });

@@ -3010,7 +3010,9 @@ export type SessionServerFrame =
   | ({ t: "snapshot" } & SessionSnapshot)
   | { t: "out"; seq: number; d: string }
   | ({ t: "state" } & SessionStateFrame)
-  | { t: "alert"; kind: AlertKind | "resolved"; text: string };
+  | { t: "alert"; kind: AlertKind | "resolved"; text: string }
+  // One line shown in the terminal, not part of the session's output (for example "Typing is off ...").
+  | { t: "notice"; text: string };
 
 // Client to server.
 export type SessionClientFrame =

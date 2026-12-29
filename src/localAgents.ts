@@ -118,6 +118,16 @@ export function chatLabel(agent?: LocalAgentRecord | null) {
   return "Dry run";
 }
 
+// Mission Control's mission asks both Hermes and OpenClaw. A sentence when one of them is out of reach ("not_installed" is only
+// set when no gateway or OmniRoute answers for it either); null when both can answer, or while the list is still loading.
+export function missionBlock(agents: Array<Pick<LocalAgentRecord, "id" | "status">>): string | null {
+  const names = [["hermes", "Hermes"], ["openclaw", "OpenClaw"]]
+    .filter(([id]) => agents.some((agent) => agent.id === id && agent.status === "not_installed"))
+    .map(([, name]) => name);
+  if (names.length === 0) return null;
+  return `This mission needs both Hermes and OpenClaw. ${names.join(" and ")} ${names.length === 1 ? "isn't" : "aren't"} installed.`;
+}
+
 export function liveTurnLabel(result: { transport?: string; mode?: string }) {
   if (result.mode && result.mode !== "executed") return result.mode;
   return result.transport || result.mode || "none";

@@ -40,7 +40,7 @@ const posixSkip = { skip: isWindows ? "spawns shebang fake CLIs (POSIX-only)" : 
 // --help, doctor and the status commands ever ran: no login, no exec, no chat.
 
 const FAKE_CLI_SOURCE = `
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 const [kind, ...args] = process.argv.slice(2);
@@ -54,6 +54,14 @@ const VERSION = { hermes: "Hermes Agent v9.9.9-test", claude: "2.1.900 (Claude C
 if (args[0] === "--version") { out(VERSION[kind]); process.exit(0); }
 if (args.includes("--help")) { out("Usage: " + kind); process.exit(0); }
 
+if (kind === "hermes" && args[0] === "config" && args[1] === "get") {
+  // A model written by a test: "provider|model" in a marker file.
+  if (flag(".fake-hermes-model") && (args[2] === "model.provider" || args[2] === "model.default")) {
+    const [provider, model] = readFileSync(path.join(home, ".fake-hermes-model"), "utf8").trim().split("|");
+    out(args[2] === "model.provider" ? provider : model);
+  }
+  process.exit(0);
+}
 if (kind === "hermes" && args[0] === "doctor") {
   if (flag(".fake-hermes-configured")) { out("All good."); process.exit(0); }
   err("No model provider configured."); process.exit(1);
@@ -256,9 +264,21 @@ test("getOnboarding(): every step turns done from real state, and only read-only
     const calls = await readCalls(home);
     assert.ok(calls.length > 0);
     for (const call of calls) {
-      assert.match(call, /^(hermes|claude|cursor) (--version|.*--help|doctor|auth status|status)$/, `only read-only commands may run: ${call}`);
+      assert.match(call, /^(hermes|claude|cursor) (--version|.*--help|doctor|auth status|status|config get model\.(provider|default)( --json)?)$/, `only read-only commands may run: ${call}`);
     }
     assert.ok(!calls.some((call) => /^cursor (status|auth)/.test(call)), "cursor's status was not asked once claude was signed in");
+  });
+});
+
+test("getOnboarding(): a failing doctor with an explicitly chosen model still ticks the brain step; the sample model (auto) does not", posixSkip, async () => {
+  await withTempEnv(async ({ home }) => {
+    await installFake(home, "hermes");
+    await writeFile(path.join(home, ".fake-hermes-model"), "auto|anthropic/claude-opus-4.6");
+    assert.equal(statusOf(await getOnboarding({ refresh: true })).brain, "todo");
+    await writeFile(path.join(home, ".fake-hermes-model"), "openrouter|some/model");
+    const result = await getOnboarding({ refresh: true });
+    assert.equal(statusOf(result).brain, "done");
+    assert.deepEqual(result.facts.brains, ["hermes"]);
   });
 });
 

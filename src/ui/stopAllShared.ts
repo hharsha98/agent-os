@@ -59,7 +59,20 @@ export interface StoppableSession {
   branch?: string | null;
 }
 
+// A handed task (src/tasksApi.ts TaskView) as far as this logic reads it. A task that waits for a Yes, installs a helper
+// or works is stopped with the same Stop as its row on the page; a finished one is left alone.
+export interface StoppableTask {
+  id: string;
+  state: string;
+  task?: string;
+}
+const TASK_STOPPABLE = new Set(["waiting_for_yes", "installing", "working"]);
+
 export interface StopAllDeps {
+  // Handed tasks (GET /api/tasks) and one task's Stop (POST /api/tasks/:id/stop). Both optional: a caller that has no
+  // handed tasks (an older test, a build without them) simply has none to stop.
+  listTasks?: () => Promise<{ tasks: StoppableTask[] }>;
+  stopTask?: (id: string) => Promise<unknown>;
   listRuns: (limit: number) => Promise<{ runs: StoppableRun[] }>;
   stopRun: (id: string) => Promise<unknown>;
   // `activeRoomId` is the room the server holds its one active slot for (GET /api/team-rooms). Older
@@ -157,6 +170,8 @@ export interface StopLook {
   runs: StoppableRun[];
   rooms: StoppableRoom[];
   sessions: StoppableSession[];
+  tasks?: StoppableTask[];
+  tasksChecked?: boolean;
   // Active runs left alone on purpose because they are setup or service jobs.
   skipped: number;
   // True when the run list was full, so older runs may not have been checked.
@@ -197,6 +212,13 @@ export interface StopAllResult {
   runsChecked: boolean;
   roomsChecked: boolean;
   sessionsChecked: boolean;
+  // Handed tasks (waiting questions, installs and working helpers) and how stopping them went. The installer job itself
+  // may finish, but the task never starts afterwards.
+  tasks?: number;
+  tasksStopped?: number;
+  tasksFailed?: number;
+  tasksTimedOut?: number;
+  tasksChecked?: boolean;
   // Nothing could be read at all: nothing was stopped.
   unreachable: boolean;
   listTruncated: boolean;
@@ -254,10 +276,11 @@ function stoppableSessions(list: StoppableSession[]): StoppableSession[] {
 // server already holds its one active slot and is getting ready to resume it. Asking the server which
 // room that is costs nothing extra: it comes with the same room list.
 export async function lookForStoppable(deps: StopAllDeps): Promise<StopLook> {
-  const [runsAnswer, roomsAnswer, sessionsAnswer] = await Promise.all([
+  const [runsAnswer, roomsAnswer, sessionsAnswer, tasksAnswer] = await Promise.all([
     readWithin(Promise.resolve().then(() => deps.listRuns(MAX_RUNS)), LIST_TIMEOUT_MS),
     readWithin(Promise.resolve().then(() => deps.listRooms()), LIST_TIMEOUT_MS),
-    readWithin(Promise.resolve().then(() => deps.listSessions()), LIST_TIMEOUT_MS)
+    readWithin(Promise.resolve().then(() => deps.listSessions()), LIST_TIMEOUT_MS),
+    deps.listTasks ? readWithin(Promise.resolve().then(() => deps.listTasks!()), LIST_TIMEOUT_MS) : Promise.resolve({ tasks: [] as StoppableTask[] })
   ]);
   // A reply that is not a list is treated like no reply: we could not check.
   const runList = runsAnswer && Array.isArray(runsAnswer.runs) ? runsAnswer.runs : null;
@@ -270,10 +293,14 @@ export async function lookForStoppable(deps: StopAllDeps): Promise<StopLook> {
   // The server holds a room the list did not show (the list is capped): it is still stopped.
   if (activeId !== null && !rooms.some((room) => room.id === activeId)) rooms.push({ id: activeId, status: "running" });
   const sessions = stoppableSessions(sessionList || []);
+  const taskList = tasksAnswer && Array.isArray(tasksAnswer.tasks) ? tasksAnswer.tasks : null;
+  const tasks = (taskList || []).filter((task) => task && typeof task.id === "string" && TASK_STOPPABLE.has(task.state));
   return {
     runs,
     rooms,
     sessions,
+    tasks,
+    tasksChecked: deps.listTasks ? taskList !== null : undefined,
     skipped: active.length - runs.length,
     listTruncated: runList !== null && runList.length >= MAX_RUNS,
     runsChecked: runList !== null,
@@ -336,6 +363,9 @@ export async function stopWhatWasFound(
 ): Promise<StopAllResult> {
   const firstSessions = look.sessions ?? [];
   const sessionsDone = stopSessionsInPlaces(deps, firstSessions);
+  const taskOutcomes = await Promise.all(
+    (look.tasks ?? []).map((task) => attempt(Promise.resolve().then(() => deps.stopTask!(task.id)), STOP_TIMEOUT_MS))
+  );
   const roomOutcomes = await Promise.all(
     look.rooms.map((room) => attempt(Promise.resolve().then(() => deps.stopRoom(room.id)), STOP_TIMEOUT_MS))
   );
@@ -352,7 +382,13 @@ export async function stopWhatWasFound(
   const runs = tally(runOutcomes);
   const rooms = tally(roomOutcomes);
   const sessions = tally(sessionOutcomes);
+  const tasks = tally(taskOutcomes);
   return {
+    tasks: (look.tasks ?? []).length,
+    tasksStopped: tasks.stopped,
+    tasksFailed: tasks.failed,
+    tasksTimedOut: tasks.timedOut,
+    tasksChecked: look.tasksChecked,
     found: look.runs.length,
     stopped: runs.stopped,
     failed: runs.failed,
@@ -388,6 +424,7 @@ export async function stopEverythingWith(deps: StopAllDeps): Promise<StopAllResu
 const runWord = (n: number) => `${n} run${n === 1 ? "" : "s"}`;
 const roomWord = (n: number) => `${n} Team Room${n === 1 ? "" : "s"}`;
 const sessionWord = (n: number) => `${n} session${n === 1 ? "" : "s"}`;
+const taskWord = (n: number) => `${n} handed task${n === 1 ? "" : "s"}`;
 
 // "a", "a and b", "a, b and c".
 function listWords(parts: string[]): string {
@@ -396,8 +433,9 @@ function listWords(parts: string[]): string {
 }
 
 // Where to look afterwards: Sessions for sessions, Runs for runs, Team Room for rooms.
-function checkWhere(runs: number, rooms: number, sessions = 0): string {
+function checkWhere(runs: number, rooms: number, sessions = 0, tasks = 0): string {
   const places: string[] = [];
+  if (tasks > 0) places.push("Handed tasks");
   if (sessions > 0) places.push("Sessions");
   if (runs > 0) places.push("Runs");
   if (rooms > 0) places.push("Team Room");
@@ -405,8 +443,9 @@ function checkWhere(runs: number, rooms: number, sessions = 0): string {
 }
 
 // "2 runs", "1 Team Room", "2 runs and 1 Team Room", "1 session, 2 runs and 1 Team Room".
-export function thingsWord(runs: number, rooms: number, sessions = 0): string {
+export function thingsWord(runs: number, rooms: number, sessions = 0, tasks = 0): string {
   const parts: string[] = [];
+  if (tasks > 0) parts.push(taskWord(tasks));
   if (sessions > 0) parts.push(sessionWord(sessions));
   if (runs > 0) parts.push(runWord(runs));
   if (rooms > 0) parts.push(roomWord(rooms));
@@ -454,6 +493,7 @@ export function stopAllMessage(result: StopAllResult): { message: string; tone: 
   const unread = [
     result.runsChecked ? "" : " Couldn't read the list of runs, so no run was stopped. Check Runs.",
     sessionsChecked ? "" : " Couldn't read the list of sessions, so no session was stopped. Check Sessions.",
+    result.tasksChecked === false ? " Couldn't read the list of handed tasks, so none was stopped. Check the handed tasks on Home." : "",
     result.roomsChecked ? "" : " Couldn't read the list of Team Rooms, so a room that is between two turns may still carry on. Check Team Room."
   ].join("");
   // Said whenever setup or service jobs were left running, so the person knows why.
@@ -463,7 +503,11 @@ export function stopAllMessage(result: StopAllResult): { message: string; tone: 
       : result.skipped === 1
         ? " 1 setup or service job was left running. It is not agent work; manage it in Setup or Agents."
         : ` ${result.skipped} setup or service jobs were left running. They are not agent work; manage them in Setup or Agents.`;
-  const total = result.found + result.rooms + sessionsFound;
+  const tasksFound = result.tasks ?? 0;
+  const tasksStopped = result.tasksStopped ?? 0;
+  const tasksFailed = result.tasksFailed ?? 0;
+  const tasksTimedOut = result.tasksTimedOut ?? 0;
+  const total = result.found + result.rooms + sessionsFound + tasksFound;
   if (total === 0) {
     if (unread) {
       // A list could not be read, so "nothing was running" cannot be said; the run list, if read, had nothing to stop.
@@ -477,26 +521,26 @@ export function stopAllMessage(result: StopAllResult): { message: string; tone: 
     const head = result.skipped > 0 ? "No agent work was running, so there was nothing to stop." : "Nothing was running, so there was nothing to stop.";
     return { message: `${head}${left}`, tone: "neutral" };
   }
-  const stoppedAny = result.stopped + result.roomsStopped + sessionsStopped > 0;
-  const failedAny = result.failed + result.roomsFailed + sessionsFailed > 0;
-  const timedOutAny = result.timedOut + result.roomsTimedOut + sessionsTimedOut > 0;
+  const stoppedAny = result.stopped + result.roomsStopped + sessionsStopped + tasksStopped > 0;
+  const failedAny = result.failed + result.roomsFailed + sessionsFailed + tasksFailed > 0;
+  const timedOutAny = result.timedOut + result.roomsTimedOut + sessionsTimedOut + tasksTimedOut > 0;
   const stillRunningAny = sessionsStillRunning > 0;
   // Rooms and sessions that ended by themselves before the stop reached them: said apart, never as "stopped".
   const roomsEnded = result.roomsAlreadyEnded ?? 0;
   const endedAny = roomsEnded + sessionsEnded > 0;
   const parts: string[] = [];
-  if (stoppedAny) parts.push(`Stopped ${thingsWord(result.stopped, result.roomsStopped, sessionsStopped)}.`);
+  if (stoppedAny) parts.push(`Stopped ${thingsWord(result.stopped, result.roomsStopped, sessionsStopped, tasksStopped)}.`);
   else if (failedAny || timedOutAny || stillRunningAny || !endedAny) parts.push("Nothing was confirmed stopped.");
   if (failedAny) {
     parts.push(
-      `${thingsWord(result.failed, result.roomsFailed, sessionsFailed)} could not be stopped: ${checkWhere(result.failed, result.roomsFailed, sessionsFailed)}.`
+      `${thingsWord(result.failed, result.roomsFailed, sessionsFailed, tasksFailed)} could not be stopped: ${checkWhere(result.failed, result.roomsFailed, sessionsFailed, tasksFailed)}.`
     );
   }
   if (timedOutAny) {
     // No answer is not "could not be stopped": the stop may have gone through.
-    const n = result.timedOut + result.roomsTimedOut + sessionsTimedOut;
+    const n = result.timedOut + result.roomsTimedOut + sessionsTimedOut + tasksTimedOut;
     parts.push(
-      `Agent OS did not answer in time about ${thingsWord(result.timedOut, result.roomsTimedOut, sessionsTimedOut)}, so ${n === 1 ? "it" : "they"} may still be running: ${checkWhere(result.timedOut, result.roomsTimedOut, sessionsTimedOut)}.`
+      `Agent OS did not answer in time about ${thingsWord(result.timedOut, result.roomsTimedOut, sessionsTimedOut, tasksTimedOut)}, so ${n === 1 ? "it" : "they"} may still be running: ${checkWhere(result.timedOut, result.roomsTimedOut, sessionsTimedOut, tasksTimedOut)}.`
     );
   }
   if (stillRunningAny) {

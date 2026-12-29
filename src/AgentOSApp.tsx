@@ -40,8 +40,11 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ApiGuidePage, { type ApiIntegration, type CodexApiStatus } from "./ApiGuidePage";
+import { listAgents } from "./api";
 import { apiFetch } from "./sessionKey";
 import AgentConfirmModal from "./ui/components/AgentConfirmModal";
+import { withTimeout } from "./ui/homeShared";
+import { isKnownMissing, workflowRuntimeBlock } from "./ui/newRun";
 import Logo from "./ui/Logo";
 
 type AgentId = "openclaw" | "hermes";
@@ -783,6 +786,16 @@ function BuilderPage({
   const [selectedNodeId, setSelectedNodeId] = useState(workflow.nodes.find((node) => node.type === "agent")?.id || workflow.nodes[0]?.id || "");
   const [instruction, setInstruction] = useState("");
   const [paletteOpen, setPaletteOpen] = useState(true);
+  // Which agents are installed. null = not known yet (still loading, or it failed): then nothing is called missing.
+  const [installedAgents, setInstalledAgents] = useState<Array<{ id: string; detected: { installed: boolean } }> | null>(null);
+  useEffect(() => {
+    let alive = true;
+    withTimeout(listAgents(), 15000)
+      .then((answer) => { if (alive) setInstalledAgents(answer.agents); })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
+  const runtimeBlock = workflowRuntimeBlock(installedAgents, workflow.runtime || "hermes");
   const statuses = useMemo(() => finalNodeStatuses(run), [run]);
   const selectedNode = workflow.nodes.find((node) => node.id === selectedNodeId) || null;
   const nodeMap = useMemo(() => new Map(workflow.nodes.map((node, index) => [node.id, { node, position: nodePosition(node, index) }])), [workflow.nodes]);
@@ -877,7 +890,12 @@ function BuilderPage({
           <span className="aos-divider" />
           <input value={workflow.name} onChange={(event) => onChange({ ...workflow, name: event.target.value })} />
           <button className={`aos-engine-badge ${codexConfigured ? "" : "missing"}`} onClick={onOpenApis}><Sparkles size={14} /> {codexConfigured ? "Codex API" : "Connect Codex API"}</button>
-          <label className="aos-runtime-select"><span>RUN WITH</span><select value={workflow.runtime || "hermes"} onChange={(event) => onChange({ ...workflow, runtime: event.target.value as "hermes" | "openclaw" })}><option value="hermes">Hermes</option><option value="openclaw">OpenClaw</option></select></label>
+          <label className="aos-runtime-select"><span>RUN WITH</span><select value={workflow.runtime || "hermes"} onChange={(event) => onChange({ ...workflow, runtime: event.target.value as "hermes" | "openclaw" })}>{(["hermes", "openclaw"] as const).map((id) => {
+            const missing = isKnownMissing(installedAgents, id);
+            const name = id === "hermes" ? "Hermes" : "OpenClaw";
+            // A workflow already saved with a missing agent keeps showing it (it is never changed silently).
+            return <option key={id} value={id} disabled={missing && (workflow.runtime || "hermes") !== id}>{name}{missing ? " (not installed)" : ""}</option>;
+          })}</select></label>
         </div>
         <div className="aos-builder-actions">
           <button className="aos-icon-button" onClick={onDuplicate} title="Duplicate"><Copy size={17} /></button>
@@ -885,9 +903,10 @@ function BuilderPage({
           <button className="aos-secondary" disabled={Boolean(busy)} onClick={onSave}>{busy === "saving" ? <Loader2 className="aos-spin" size={16} /> : <Save size={16} />} Save</button>
           {run?.status === "waiting_for_approval" ? <button className="aos-approve" disabled={Boolean(busy)} onClick={onApprove}>{busy === "approving" ? <Loader2 className="aos-spin" size={16} /> : <UserCheck size={16} />} Approve & continue</button> : null}
           <button className="aos-secondary" disabled={Boolean(busy) || !codexConfigured} onClick={() => onRun("preview")}>{busy === "running-preview" ? <Loader2 className="aos-spin" size={16} /> : <TestTube2 size={16} />} Codex preview</button>
-          <button className="aos-primary" disabled={Boolean(busy)} onClick={() => onRun("native")}>{busy === "running-native" || busy === "enabling-native" ? <Loader2 className="aos-spin" size={16} /> : nativeEnabled ? <Play size={16} /> : <ShieldCheck size={16} />} {nativeEnabled ? "Run" : "Enable & run"} {workflow.runtime === "openclaw" ? "OpenClaw" : "Hermes"}</button>
+          <button className="aos-primary" disabled={Boolean(busy) || runtimeBlock !== null} onClick={() => onRun("native")}>{busy === "running-native" || busy === "enabling-native" ? <Loader2 className="aos-spin" size={16} /> : nativeEnabled ? <Play size={16} /> : <ShieldCheck size={16} />} {nativeEnabled ? "Run" : "Enable & run"} {workflow.runtime === "openclaw" ? "OpenClaw" : "Hermes"}</button>
         </div>
       </header>
+      {runtimeBlock ? <p className="aos-runtime-note" role="status">{runtimeBlock}</p> : null}
 
       <div className="aos-builder-body">
         <aside className={`aos-palette ${paletteOpen ? "" : "collapsed"}`}>

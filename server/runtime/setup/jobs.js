@@ -83,6 +83,11 @@ const activeJobs = new Map(); // id -> { job, controller }
 let runningJobId = null;
 let persistHookForTest = null; // see setPersistHookForTest
 
+// Is a Setup job running (or being started) right now? The plug-in's server ends by itself only when none is.
+export function isSetupJobRunning() {
+  return runningJobId !== null;
+}
+
 function jobError(code, message) {
   const error = new Error(message);
   error.code = code;
@@ -906,18 +911,71 @@ function makeConfigureStep(id, agentId, action) {
   return { id, agentId, action, status: "pending", runIds: [], error: null, log: [], warnings: [] };
 }
 
-// Runs one plan to completion as part of a configure step, recording its run
-// id on the step and throwing if it didn't succeed. Mirrors runInstallerOnce
-// above but for the smaller, single-command configure/service plans.
-async function runConfigureCommand(manager, plan, step, { optional = false } = {}) {
+// OpenClaw's own sentence when its background service did not answer and so
+// nothing was changed. Because it says nothing happened, running the same
+// command again is safe.
+const OPENCLAW_NOT_CHANGED = "No local mutation was attempted";
+// `openclaw onboard --install-daemon` restarts that service; for a few seconds
+// after, the next command is refused. Wait this long between tries, at most
+// this long in all.
+let serviceRetryWaits = { everyMs: 2000, giveUpMs: 45 * 1000 };
+
+// Has the person pressed Cancel on the job that owns this step?
+function stepCancelled(step) {
+  for (const { job } of activeJobs.values()) {
+    if (job.steps?.includes(step)) return Boolean(job.cancelRequested);
+  }
+  return false;
+}
+
+// Waits `ms`, but ends at once (returns false) when the job is cancelled.
+async function waitUnlessCancelled(isCancelled, ms) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (isCancelled()) return false;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(25, Math.max(1, until - Date.now()))));
+  }
+  return !isCancelled();
+}
+
+async function runOnce(manager, plan, step) {
   const run = await manager.startRun(plan);
   step.runIds.push(run.id);
   const finished = await waitForRunEnd(manager, run.id);
   const stdout = await runStdout(manager, run.id);
-  if (finished.status !== "succeeded" && !optional) {
+  return { run: finished, stdout };
+}
+
+// Runs one plan to completion as part of a configure step, recording its run
+// id on the step and throwing if it didn't succeed. Mirrors runInstallerOnce
+// above but for the smaller, single-command configure/service plans.
+// OpenClaw only: a run that failed with "No local mutation was attempted" is
+// tried again every couple of seconds (up to 45 s), every try's run id kept.
+export async function runConfigureCommand(manager, plan, step, { optional = false, isCancelled = () => stepCancelled(step) } = {}) {
+  const startedAt = Date.now();
+  let result = await runOnce(manager, plan, step);
+  let announced = false;
+  while (result.run.status !== "succeeded" && plan.agentId === "openclaw") {
+    const events = await manager.readEvents(result.run.id, 0);
+    const text = events.map((event) => event.text || "").join("\n");
+    if (!text.includes(OPENCLAW_NOT_CHANGED)) break;
+    if (Date.now() - startedAt + serviceRetryWaits.everyMs > serviceRetryWaits.giveUpMs) break;
+    if (!announced) {
+      timestampedLog(step, "OpenClaw's background service is still starting; trying again.");
+      announced = true;
+    }
+    if (!(await waitUnlessCancelled(isCancelled, serviceRetryWaits.everyMs))) break;
+    result = await runOnce(manager, plan, step);
+  }
+  if (result.run.status !== "succeeded" && !optional) {
     throw jobError("configure_failed", `${plan.title} failed; see the run log.`);
   }
-  return { run: finished, stdout };
+  return result;
+}
+
+// Test-only: shorter waits for the retry above.
+export function setServiceRetryWaitsForTest(waits) {
+  serviceRetryWaits = waits || { everyMs: 2000, giveUpMs: 45 * 1000 };
 }
 
 // How the OpenRouter key reaches Hermes (checked against `hermes auth add
@@ -2231,6 +2289,7 @@ export function resetSetupJobsForTest() {
   activeJobs.clear();
   runningJobId = null;
   persistHookForTest = null;
+  serviceRetryWaits = { everyMs: 2000, giveUpMs: 45 * 1000 };
 }
 
 // Test-only: `hook(job)` is awaited before every save of a job, so a suite can

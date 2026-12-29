@@ -1,15 +1,19 @@
+import { fullTaskLockGuard } from "./runtime/tasks/full-lock-guard.js";
 import express from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertAdminRequest, authRequired, clearAdminCookie, requireAdminWhenPublic, sessionStatus, setAdminCookie } from "./runtime/auth.js";
 import {
+  claimOpenHandler,
   claimSessionHandler,
   hostAllowlistMiddleware,
   isLocalMode,
   localSessionGate,
   localSessionStatusHandler,
   loginLine,
+  openAddressHandler,
   originCheckMiddleware,
+  requestIsFromWindow,
   requireLocalMode,
   securityHeadersMiddleware
 } from "./runtime/local-session.js";
@@ -41,7 +45,8 @@ import {
   getElizaStatus
 } from "./runtime/eliza.js";
 import { loadLocalEnv } from "./runtime/env.js";
-import { RUNTIME_VERSION } from "./runtime/store.js";
+import { RUNTIME_VERSION, runtimePaths } from "./runtime/store.js";
+import { createAlwaysReady, createAlwaysReadyRouter } from "./runtime/always-ready.js";
 import {
   getExecutionGateStatus,
   getMachineControlStatus,
@@ -195,6 +200,18 @@ import { createSecretsRouter } from "./runtime/secrets/routes.js";
 import { createOpenRouterCallbackHandler, createOpenRouterStartHandler } from "./runtime/setup/openrouter-oauth.js";
 import { setServerPort } from "./runtime/server-info.js";
 import { createHooksRouter } from "./runtime/sessions/hooks.js";
+import { createMcpAccessRouter } from "./runtime/mcp/routes.js";
+import { connectionFilePath, createConnectionFile } from "./runtime/mcp/connection-file.js";
+import { createLocalDoor } from "./runtime/mcp/local-door.js";
+import { createMcpRouter } from "./runtime/mcp/server.js";
+import { refuseTurningOnWhileComputerTaskWorks } from "./runtime/tasks/lock.js";
+import { createTasksRouter } from "./runtime/tasks/routes.js";
+import { createChatAnswerRouter, createChatRouter, isShownInChat, onPairingWaiting } from "./runtime/tasks/chat-answer.js";
+import { getTaskManager, onQuestionWaiting } from "./runtime/tasks/manager.js";
+import { checkStart as checkCleanStart } from "./runtime/tasks/clean-stop.js";
+import { createPluginHost, isPluginStarted, notePageSeen } from "./runtime/plugin-host.js";
+import { isSetupJobRunning } from "./runtime/setup/jobs.js";
+import { localConnectIsUndecided, setMcpLocalConnect } from "./runtime/mcp-access.js";
 import { createClaudeAgentsPoller } from "./runtime/sessions/claude-agents-poll.js";
 import { getSessionManager } from "./runtime/sessions/manager.js";
 import { createOpenclawApprovals } from "./runtime/sessions/openclaw-approvals.js";
@@ -258,6 +275,9 @@ const bindHost = bindAddress();
 app.use(hostAllowlistMiddleware());
 app.use(originCheckMiddleware());
 app.use(securityHeadersMiddleware());
+// While a helper has FULL access to this Mac, every change over HTTP is refused except Stop, No and switching things off
+// (tasks/full-lock-guard.js). Before every route on purpose: /hooks, /mcp, /chat and everything under /api.
+app.use(fullTaskLockGuard());
 // Claude Code's hook endpoints (spec SP4, Task X2a). Claude calls them, not a
 // browser, so they sit outside the cookie-gated /api/ prefix and check a
 // bearer token per session instead; they come before the 2 MB JSON parser
@@ -265,6 +285,16 @@ app.use(securityHeadersMiddleware());
 // before any work (H5). The Host allowlist and the Origin check above still
 // run first, and outside local mode every /hooks address answers 403.
 app.use("/hooks", createHooksRouter({ manager: getSessionManager() }));
+// "Connected apps (MCP)" (server/runtime/mcp/server.js): another app on this computer, such as LoopBay, calls
+// /mcp, not a browser, so it has no session cookie and sits outside the cookie-gated /api/ prefix. Instead EVERY
+// request (any method) needs the key the person made on the Safety page, as "Authorization: Bearer <key>", or it
+// answers 401. It comes before the 2 MB JSON parser because the router reads its own body (at most 1 MB). The
+// Host allow-list and the Origin check above still run first, so a web page from another origin is refused
+// before the key is even looked at, and outside local mode every /mcp address answers 404.
+app.use("/mcp", createMcpRouter());
+// "The Yes in the chat" (server/runtime/tasks/chat-answer.js): the Claude Code plug-in calls /chat like /mcp: same place,
+// same Host allow-list and Origin check above, MCP key needed, no session cookie, local mode only.
+app.use("/chat", requireLocalMode, createChatRouter({ manager: getTaskManager() }));
 app.use(express.json({ limit: "2mb" }));
 // Local-mode only: every /api and /oauth request needs
 // the session cookie or the x-agent-os-token header. Demo and public mode
@@ -275,6 +305,18 @@ app.use(localSessionGate(() => port));
 
 app.get("/api/session", localSessionStatusHandler(() => port));
 app.post("/api/session/claim", claimSessionHandler(() => port));
+// A server the plug-in started (AGENT_OS_STARTED_BY=plugin) opens the page at a one-time address, never at the launch link.
+// Only there do these two routes exist (everywhere else the address stays unknown, as before).
+const pluginStarted = isPluginStarted();
+if (pluginStarted) {
+  app.get("/open/:nonce", openAddressHandler(() => port));
+  app.post("/api/session/claim-open", claimOpenHandler(() => port));
+  // An open Agent OS page asks for the tasks every 2 seconds: that is how the server knows a page is looking.
+  app.use("/api/tasks", (req, _res, next) => {
+    if (requestIsFromWindow(req, () => port)) notePageSeen();
+    next();
+  });
+}
 
 // Where OpenRouter sends the person's normal browser back to after they press
 // Authorize. That browser has no Agent OS session cookie, so this ONE path is
@@ -313,7 +355,8 @@ app.get("/api/execution-gate", requireAdminWhenPublic, async (_req, res, next) =
   }
 });
 
-app.post("/api/admin/execution-gate", async (req, res, next) => {
+// While a helper controls this Mac, the level can go down but not up (tasks/lock.js): the helper could be the one clicking.
+app.post("/api/admin/execution-gate", refuseTurningOnWhileComputerTaskWorks("enabled"), async (req, res, next) => {
   try {
     assertAdminRequest(req);
     const enabling = req.body?.enabled === true || req.body?.enabled === "true" || req.body?.enabled === 1 || req.body?.enabled === "1";
@@ -335,7 +378,7 @@ app.get("/api/admin/machine-control", requireAdminWhenPublic, async (_req, res, 
   }
 });
 
-app.post("/api/admin/machine-control", async (req, res, next) => {
+app.post("/api/admin/machine-control", refuseTurningOnWhileComputerTaskWorks("enable"), async (req, res, next) => {
   try {
     assertAdminRequest(req);
     res.json(await setMachineControlStatus(req.body || {}));
@@ -1079,6 +1122,39 @@ const sessionManager = getSessionManager();
 // person's click (POST /api/sessions/approvals/resolve).
 const openclawApprovals = createOpenclawApprovals({ manager: sessionManager });
 registerShutdownTask("openclaw-approvals", () => openclawApprovals.stop());
+// The Safety page's controls for the key and the start switch: cookie-gated like every /api address.
+// The two ways in besides the main address: the private connection file ("Programs on this Mac") and the fixed-port door
+// ("Another app with a key"). Both are opened and closed to match the switches, and both are taken away when Agent OS quits.
+const mcpConnectionFile = createConnectionFile({ getPort: () => port });
+const mcpDoor = createLocalDoor();
+registerShutdownTask("mcp-connection-file", () => mcpConnectionFile.remove());
+registerShutdownTask("mcp-door", () => mcpDoor.close());
+process.on("exit", () => mcpConnectionFile.removeSync());
+// The plug-in's own server: it opens the page when a question waits, and ends by itself when nobody needs it (plugin-host.js).
+const alwaysReady = createAlwaysReady({ home: runtimePaths().root });
+const pluginHost = pluginStarted
+  ? createPluginHost({
+      alwaysReady: { isOn: alwaysReady.isOn, turnOff: alwaysReady.disable, findNewer: alwaysReady.findNewer, remember: alwaysReady.remember },
+      getPort: () => port,
+      connectionFile: mcpConnectionFile,
+      connectionFilePath,
+      isStillWaiting: async (id) => (await getTaskManager().get(id))?.state === "waiting_for_yes",
+      // A question that Claude Code already shows needs no page; the first Allow does, at once.
+      isShownInChat,
+      onPairingWaiting,
+      probes: {
+        tasks: async () => (await getTaskManager().list()).some((task) => ["waiting_for_yes", "installing", "working"].includes(task.state)),
+        runs: async () => (await getRunManager().listRuns({ limit: 50 })).some((run) => run.status === "queued" || run.status === "running"),
+        sessions: async () => (await sessionManager.list({ liveOnly: true })).length > 0,
+        setup: async () => isSetupJobRunning()
+      }
+    })
+  : null;
+app.use("/api/always-ready", requireLocalMode, createAlwaysReadyRouter({ alwaysReady, isWindow: (req) => requestIsFromWindow(req, () => port) }));
+app.use("/api/mcp-access", requireLocalMode, createMcpAccessRouter({ getPort: () => port, connectionFile: mcpConnectionFile, door: mcpDoor }));
+// Tasks handed over by a connected app: the person's Yes or No lives here, behind the session like every /api address.
+app.use("/api/tasks", requireLocalMode, createTasksRouter({ manager: getTaskManager(), isWindow: (req) => requestIsFromWindow(req, () => port) }));
+app.use("/api/chat-answer", requireLocalMode, createChatAnswerRouter({ isWindow: (req) => requestIsFromWindow(req, () => port) }));
 app.use("/api/sessions", requireLocalMode, createSessionsRouter({ manager: sessionManager, approvals: openclawApprovals }));
 app.use("/api/recordings", requireLocalMode, createRecordingsRouter({ manager: sessionManager }));
 // Agent updates (SP5): which agents have a newer version, and the one service that updates them (a Setup
@@ -1828,6 +1904,16 @@ app.use((error, _req, res, _next) => {
   });
 });
 
+// FIRST of all (macOS, local mode): was the last end a normal one? If not, every chat pairing and "let apps start" are dropped,
+// before anything reads them and before the server answers its first request (tasks/clean-stop.js).
+if (isLocalMode()) {
+  try {
+    await checkCleanStart();
+  } catch (error) {
+    console.error(error);
+  }
+}
+
 // Sessions (planning decision Q13): a session still marked live on disk
 // belonged to a server that is gone now. Mark it "ended (Agent OS quit)"
 // BEFORE listening, so no request (and no reopened window) ever sees it as
@@ -1846,6 +1932,8 @@ if (isLocalMode()) {
   } catch (error) {
     console.error(error);
   }
+  // A handed task from before the restart may still keep the lock (tasks/lock.js), so that is known before the first request.
+  await getTaskManager().load();
 }
 
 const server = app.listen(port, bindHost, () => {
@@ -1861,13 +1949,33 @@ const server = app.listen(port, bindHost, () => {
       ? `Agent OS public demo · sandboxed http://${bindHost}:${port}`
       : `Agent OS (local v1, dry-run default) http://${bindHost}:${port}`
   );
-  if (!demoPublic && !authRequired()) {
+  // The launch link is printed only for a person who starts the server by hand. The plug-in's server prints it nowhere:
+  // nothing it writes (output, log) may carry the launch token.
+  if (!demoPublic && !authRequired() && !pluginStarted) {
     console.log(loginLine(port, bindHost));
   }
   startSchedulerLoop();
   // Any run left "running"/"queued" on disk belonged to a process that is
   // gone now; mark it interrupted instead of leaving stale state around.
   getRunManager().recoverStaleRuns().catch((error) => console.error(error));
+  // Handed tasks that were waiting or working when the last process died: say so on their records.
+  getTaskManager().recover().catch((error) => console.error(error));
+  // Now the real port is known: write the connection file (if "Programs on this Mac" is on) and open the door (if a key is set).
+  // A problem is shown on the Safety page, never printed (nothing here may carry a key).
+  // The plug-in's server: "Programs on this Mac" is on from the start on a new computer (installing the plug-in was the
+  // person's choice); a person who switched it off keeps it off. Then the connection file is written, as below.
+  const ways = async () => {
+    if (pluginHost && (await localConnectIsUndecided().catch(() => false))) await setMcpLocalConnect(true).catch(() => {});
+    await mcpConnectionFile.sync().catch(() => {});
+    await mcpDoor.sync().catch(() => {});
+  };
+  ways();
+  if (pluginHost) {
+    pluginHost.start();
+    onQuestionWaiting((id) => void pluginHost.onQuestion(id).catch(() => {}));
+    // Started only so that the person can get to the page (see self-start.mjs openWhileOff).
+    if (process.env.AGENT_OS_OPEN_PAGE === "1") void pluginHost.openPage({ explicit: true }).catch(() => {});
+  }
   // Same for Team Rooms that were mid-discussion when the last process died.
   recoverStaleRooms().catch((error) => console.error(error));
   // Planning decision Q23: start reading the login shell's environment now,

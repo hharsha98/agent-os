@@ -66,6 +66,20 @@ export function pageKeyProtocols(): string[] | undefined {
   return key ? [`${PAGE_KEY_SUBPROTOCOL_PREFIX}${key}`] : undefined;
 }
 
+// The page of a server the plug-in started is opened at a one-time address that sets the session cookie and a one-time
+// ticket cookie. This asks for the page key against that ticket, once. false when there is no ticket (a normal login).
+export async function claimOpenTicket(): Promise<boolean> {
+  const response = await fetch("/api/session/claim-open", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: "{}"
+  });
+  if (!response.ok) return false;
+  const body = await response.json().catch(() => null);
+  return storePageKey(body?.pageKey);
+}
+
 // The login claim, shared by the launch link (main.tsx) and the pasted token (LockedScreen.tsx): sends the token,
 // and keeps the page key the server answers with. true when the server accepted the token; a network failure throws.
 export async function claimSession(token: string): Promise<boolean> {

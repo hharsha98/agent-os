@@ -466,6 +466,12 @@ export function openSessionSocket(sessionId: string, handlers: SessionSocketHand
         .catch(() => undefined);
       return;
     }
+    if (frame.t === "notice") {
+      // A line for the person, written on the screen in dim text; it has no seq, so nothing is acknowledged.
+      const line = `\r\n\u001b[2m${frame.text}\u001b[0m\r\n`;
+      void ready.then(() => (closedHere ? undefined : handlers.onOut(line))).catch(() => undefined);
+      return;
+    }
     const alert = { kind: frame.kind, text: frame.text };
     void ready
       .then(() => {

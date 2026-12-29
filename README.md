@@ -168,6 +168,22 @@ Three levels. A fresh install starts at level 0. [More on this below](#safety-by
 
 The Safeguards table words each row by the mode that is on, for example "OpenClaw asks before risky commands" when OpenClaw is on `auto`. When a session would use another Hermes or OpenClaw profile than the one the Agents page reads, that page says so and the Safety row shows its status as unknown instead of repeating a setting the session does not use.
 
+### Connect your AI program (MCP)
+
+Claude Code, Codex, Cursor or any other MCP client (MCP is a common way for AI programs to use tools from other apps) can hand a task to Hermes through Agent OS. You ask in the chat you are already in. Agent OS shows a card with the exact task and what Hermes may use, and nothing starts before you press Yes. Then you see the progress and a Stop button, and the answer comes back into the same chat.
+
+If Hermes is not on this computer yet, the same card says so and asks whether Agent OS should install it first. One Yes runs the same install as the Setup page (official source, the list of what it changes and a rough size are on the card), then the task starts by itself. Hermes still needs an AI model or a sign-in, which only you can choose in Setup; the task waits until then. A computer that already has a Hermes folder, even a broken one, is never installed over: the card sends you to Setup.
+
+**How to connect, with one line to copy per program: [Connect the Agent OS MCP server](docs/CONNECT-MCP.md).**
+
+- **Two ways in.** Programs on this computer connect without a key through a small program that comes with Agent OS. Other apps use a web address on this computer and a key. Both are off until you turn them on under Safety, Connected apps (MCP).
+- **What a task may use** is one of three: only think, only search and read the web, or control 1 to 3 apps that the card names. For the last one, your Yes allows app control for that one task only; level 2 stays off. Terminals, code editors, System Settings, password managers and other AI apps are always refused.
+- **Hermes only, for now.** Agent OS cannot yet limit OpenClaw to one app or to reading, so it refuses those tasks.
+- **Read-only Claude Code runs** can be started too: at most 2 at once, only Claude Code's reading tools, in a folder inside the Workspace. A run can read the files in that folder, and other files only if your own Claude Code settings allow it.
+- A connected app can never press Yes, change the safety level, open a terminal, or see your other runs.
+
+What a helper reads and writes goes to the AI model it uses and back to the app that asked, so connect only programs you trust. The limits in detail are in [SECURITY.md](SECURITY.md#connected-apps-mcp).
+
 ### What each agent runs with
 
 This is what Agent OS passes when you start a **run** from the Runs page (checked in `server/runtime/agents/`). A session is different: it is the agent's own terminal, and the agent asks its own permissions inside your folder, as it does in Terminal.
@@ -190,7 +206,7 @@ There are three levels. A fresh install is at level 0, "Look only". If you turn 
 | --- | --- | --- |
 | 0 | Look only | Agents are detected and past runs are shown. **No new agent run, session or Team Room starts**, and a running room stops before its next turn. A run or session that is already going keeps going until it ends or you stop it. Setup's own install, sign-in and config steps, and an agent's Update, still run when you press them. Read-only version checks run at every level. |
 | 1 | Run agents | You can start agents you choose. A run starts in a folder inside the Workspace (OpenClaw's Gateway uses its own folder). A session starts in a folder you pick inside your home folder, where the agent asks its own permissions. Every run shows its command and folder on the Runs page, and every session is recorded. |
-| 2 | Machine control | Voice, typing, clicking, screen reading and shell commands. **macOS only.** |
+| 2 | Machine control | Voice, typing, clicking, screen reading and shell commands. **macOS only.** A handed-over task does not need it: your Yes covers the apps it names, for that task only. |
 
 Level 2 is hard to turn on on purpose:
 

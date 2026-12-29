@@ -15,8 +15,10 @@ import {
   folderProblem,
   folderSuggestions,
   gateBlock,
+  isKnownMissing,
   levelWord,
   noEditsNote,
+  orderInstalledFirst,
   peekDraft,
   pickAgent,
   rememberDraft,
@@ -305,12 +307,13 @@ export default function NewRunDialog({ request, onClose }: { request: NewRunRequ
               setError(null);
             }}
           >
-            {AGENTS_ORDER.map((id) => {
-              const found = agents?.find((item) => item.id === id);
+            {/* An agent known to be missing is listed last and can't be chosen; the one the dialog was opened for stays enabled, so its banner still shows. */}
+            {orderInstalledFirst(agents, AGENTS_ORDER).map((id) => {
+              const missing = isKnownMissing(agents, id);
               return (
-                <option key={id} value={id}>
+                <option key={id} value={id} disabled={missing && id !== agentId}>
                   {AGENT_LABEL[id]}
-                  {found && !found.detected.installed ? " (not installed)" : ""}
+                  {missing ? " (not installed)" : ""}
                 </option>
               );
             })}

@@ -31,6 +31,7 @@ import {
   liveSessionCount,
   maxLiveNote,
   needsFolder,
+  nextSessionAgent,
   peekSessionDraft,
   pickSessionAgent,
   quickStartChoice,
@@ -40,6 +41,7 @@ import {
   worktreeOffer
 } from "../newSession";
 import type { NewSessionRequest, StartProblem } from "../newSession";
+import { isKnownMissing } from "../newRun";
 import { useSessionsList } from "../useSessionsList";
 import AgentConfirmModal from "./AgentConfirmModal";
 import Banner from "./Banner";
@@ -243,8 +245,7 @@ export default function NewSessionDialog({ request, onClose }: { request: NewSes
     const step = STEP[event.key];
     if (!step) return;
     event.preventDefault();
-    const index = SESSION_AGENT_ORDER.indexOf(agentId);
-    const next = SESSION_AGENT_ORDER[(index + step + SESSION_AGENT_ORDER.length) % SESSION_AGENT_ORDER.length];
+    const next = nextSessionAgent(agents, agentId, step as 1 | -1);
     selectAgent(next);
     chipsRef.current?.querySelector<HTMLButtonElement>(`[data-agent="${next}"]`)?.focus();
   }
@@ -431,7 +432,7 @@ export default function NewSessionDialog({ request, onClose }: { request: NewSes
             <div ref={chipsRef} className="os-newsess__chips" role="radiogroup" aria-labelledby="os-newsess-agent-label">
               {SESSION_AGENT_ORDER.map((id) => {
                 const on = id === agentId;
-                const found = agents?.find((item) => item.id === id);
+                const missing = isKnownMissing(agents, id);
                 return (
                   <button
                     key={id}
@@ -439,6 +440,8 @@ export default function NewSessionDialog({ request, onClose }: { request: NewSes
                     role="radio"
                     data-agent={id}
                     aria-checked={on}
+                    // A missing agent can't be picked, except the one the dialog was opened for: it stays on screen with its banner.
+                    disabled={missing && !on}
                     tabIndex={on ? 0 : -1}
                     className="os-chip"
                     onClick={() => selectAgent(id)}
@@ -446,7 +449,7 @@ export default function NewSessionDialog({ request, onClose }: { request: NewSes
                   >
                     {on ? <Check size={14} aria-hidden="true" /> : null}
                     {AGENT_LABEL[id]}
-                    {found && !found.detected.installed ? <span className="os-visually-hidden"> (not installed)</span> : null}
+                    {missing ? <span className="os-newsess__missing"> not installed</span> : null}
                   </button>
                 );
               })}

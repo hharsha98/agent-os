@@ -70,7 +70,7 @@ export default function SafetySafeguards({
                 ? "Needs Level 2 and a typed phrase, and turns itself off after 30 minutes."
                 : machine.on
                   ? "Agent OS can see the screen and use the mouse and keyboard in other apps until the timer runs out."
-                  : "Agent OS cannot see the screen or use the mouse and keyboard in other apps. It needs Level 2 and a typed phrase, and turns itself off after 30 minutes."}
+                  : "Agent OS cannot see the screen or use the mouse and keyboard in other apps. It needs Level 2 and a typed phrase, and turns itself off after 30 minutes. One exception: a handed-over task you said Yes to can control the apps it names, until that task ends."}
             </span>
           </div>
           <div className="os-table__cell" role="cell">Agent OS</div>

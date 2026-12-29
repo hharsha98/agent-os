@@ -1,4 +1,5 @@
 import { listRuns, listTeamRooms, request, stopRun, stopTeamRoom } from "../api";
+import { listTasks, stopTask } from "../tasksApi";
 import { isAgentWork } from "./agentWork";
 import type { StoppableSession } from "./stopAllShared";
 import { lookForStoppable, stopEverythingWith, stopWhatWasFound, withEndedRooms, withSessionAnswers } from "./stopAllShared";
@@ -37,6 +38,10 @@ export const realStopAllDeps = withSessionAnswers(
     // list time out (then no session would be stopped).
     listSessions: () => request<{ sessions: StoppableSession[] }>("/api/sessions?kind=all&live=1"),
     stopSession: (id) => request<unknown>(`/api/sessions/${encodeURIComponent(id)}/stop`, { method: "POST", body: "{}" }),
+    // Handed tasks (a connected app asked Hermes for something): a waiting question is withdrawn, an install or a working
+    // helper is stopped, with the same Stop as the task's row on Home.
+    listTasks: async () => ({ tasks: await listTasks() }),
+    stopTask: (id) => stopTask(id),
     isAgentWork
   })
 );

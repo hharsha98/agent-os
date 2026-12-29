@@ -547,7 +547,8 @@ test("the stop only ever uses the list and stop requests it is given (runs, room
     }
   });
   await stop.stopEverythingWith(watched);
-  assert.deepEqual([...used].sort(), ["isAgentWork", "listRooms", "listRuns", "listSessions", "stopRun", "stopSession"]);
+  // listTasks is looked at (and found missing in this fake): handed tasks are the only extra kind of thing it knows.
+  assert.deepEqual([...used].sort(), ["isAgentWork", "listRooms", "listRuns", "listSessions", "listTasks", "stopRun", "stopSession"]);
   assert.deepEqual(calls.stopRun, ["a1"]);
   assert.deepEqual(calls.stopSession.sort(), ["h1", "o1"]);
 });
@@ -1455,3 +1456,60 @@ test(
     }
   }
 );
+
+// ---- F2: handed tasks -------------------------------------------------------------------------------------------
+
+const handed = (id, state) => ({ id, state, task: `task ${id}` });
+
+test("hold to stop all also stops handed tasks that wait, install or work, with the same Stop as the task row", async () => {
+  const stopped = [];
+  const { deps: d } = deps({
+    listTasks: async () => ({ tasks: [handed("task_w", "waiting_for_yes"), handed("task_i", "installing"), handed("task_k", "working"), handed("task_d", "done"), handed("task_x", "declined")] }),
+    stopTask: async (id) => {
+      stopped.push(id);
+      return { task: { id } };
+    }
+  });
+  const result = await stop.stopEverythingWith(d);
+  assert.deepEqual(stopped.sort(), ["task_i", "task_k", "task_w"], "a finished task is left alone");
+  assert.equal(result.tasks, 3);
+  assert.equal(result.tasksStopped, 3);
+  assert.equal(result.unreachable, false);
+  const words = stop.stopAllMessage(result);
+  assert.match(words.message, /Stopped 3 handed tasks\./);
+  assert.equal(words.tone, "ok");
+});
+
+test("handed tasks are counted in the result text like the other kinds: failed, timed out and unread", async () => {
+  const failing = deps({
+    listTasks: async () => ({ tasks: [handed("task_a", "working")] }),
+    stopTask: async () => {
+      throw new Error("boom");
+    }
+  });
+  const failed = await stop.stopEverythingWith(failing.deps);
+  assert.equal(failed.tasksFailed, 1);
+  assert.match(stop.stopAllMessage(failed).message, /1 handed task could not be stopped: check Handed tasks\./);
+  const slow = deps({ listTasks: async () => ({ tasks: [handed("task_a", "installing")] }), stopTask: never });
+  const timedOut = await withFastClock(() => stop.stopEverythingWith(slow.deps));
+  assert.equal(timedOut.tasksTimedOut, 1);
+  assert.match(stop.stopAllMessage(timedOut).message, /did not answer in time about 1 handed task/);
+  const unread = deps({ listTasks: never });
+  const result = await withFastClock(() => stop.stopEverythingWith(unread.deps));
+  assert.equal(result.tasksChecked, false);
+  assert.match(stop.stopAllMessage(result).message, /Couldn't read the list of handed tasks/);
+  assert.equal(stop.thingsWord(1, 0, 0, 2), "2 handed tasks and 1 run");
+});
+
+test("the palette's look lists handed tasks and stops only what it showed", async () => {
+  const stopped = [];
+  const { deps: d } = deps({
+    listTasks: async () => ({ tasks: [handed("task_a", "waiting_for_yes")] }),
+    stopTask: async (id) => stopped.push(id)
+  });
+  const look = await stop.lookForStoppable(d);
+  assert.deepEqual(look.tasks.map((t) => t.id), ["task_a"]);
+  const result = await stop.stopWhatWasFound(d, look);
+  assert.deepEqual(stopped, ["task_a"]);
+  assert.equal(result.tasksStopped, 1);
+});

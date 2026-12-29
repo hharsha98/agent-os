@@ -10,6 +10,8 @@
     "dev": "concurrently \"node --watch scripts/dev-server.mjs\" \"vite --host 127.0.0.1\"",
     "build": "tsc -b && vite build",
     "build:server-bundle": "node scripts/build-server-bundle.mjs",
+    "build:plugin": "npm run build && node scripts/build-plugin.mjs",
+    "plugin:branch": "node scripts/plugin-branch.mjs",
     "desktop:fetch-node": "node scripts/fetch-node.mjs",
     "desktop:prepare": "node scripts/prepare-desktop.mjs",
     "desktop:dev": "cd desktop && tauri dev",

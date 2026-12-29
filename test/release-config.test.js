@@ -26,6 +26,11 @@ async function versions(base = root) {
     "Cargo.toml": cargoToml.match(/\[package\][\s\S]*?\nversion\s*=\s*"([^"]+)"/)[1],
     "Cargo.lock": cargoLock.match(/name = "agent-os-desktop"\r?\nversion = "([^"]+)"/)[1],
     "store.js RUNTIME_VERSION": store.match(/export const RUNTIME_VERSION = "([^"]+)"/)[1],
+    // The plug-in: an app such as Claude Code compares this number to notice an update.
+    "plugin for Claude Code": JSON.parse(await get("plugin/.claude-plugin/plugin.json")).version,
+    "plugin for Codex": JSON.parse(await get("plugin/.codex-plugin/plugin.json")).version,
+    "plugin for Cursor": JSON.parse(await get("plugin/.cursor-plugin/plugin.json")).version,
+    "plugin program": (await get("plugin/server/agent-os-mcp.mjs")).match(/var RUNTIME_VERSION = "([^"]+)"/)[1],
   };
 }
 
@@ -47,6 +52,10 @@ describe("app version", () => {
         "desktop/src-tauri/Cargo.toml",
         "desktop/src-tauri/Cargo.lock",
         "server/runtime/store.js",
+        "plugin/.claude-plugin/plugin.json",
+        "plugin/.codex-plugin/plugin.json",
+        "plugin/.cursor-plugin/plugin.json",
+        "plugin/server/agent-os-mcp.mjs",
       ]) {
         await mkdir(path.dirname(path.join(copy, file)), { recursive: true });
         await cp(path.join(root, file), path.join(copy, file));

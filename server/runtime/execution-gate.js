@@ -17,6 +17,13 @@ function configPath() {
 // never written to disk — so a restart (or a crash) always comes back up
 // disarmed, and it also expires on its own after a while.
 let machineControlState = { armed: false, expiresAt: null };
+// How often it was switched off by hand. A handed-over task that a person's Yes allowed to control apps stops when this
+// changes while it works; running out after 30 minutes does not count, because that task never used level 2.
+let switchedOffCount = 0;
+
+export function machineControlSwitchedOffCount() {
+  return switchedOffCount;
+}
 
 function machineControlTtlMs() {
   // The short override only works in tests, so a stray env var can never
@@ -49,6 +56,7 @@ function machineControlError(status, message) {
 
 export async function setMachineControlStatus(input = {}) {
   if (input.enable === false) {
+    switchedOffCount += 1;
     machineControlState = { armed: false, expiresAt: null };
     return getMachineControlStatus();
   }

@@ -11,7 +11,8 @@
 // HERMES_AGENT_OS_EXECUTABLE_PATHS is removed too, so detection never finds
 // the owner's real agents ahead of a test's fake folder.
 import { spawn } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { FAKE_LOGIN_SHELL } from "../test/helpers/fake-agents.js";
@@ -83,6 +84,13 @@ if (process.platform !== "win32") testEnv.SHELL = FAKE_LOGIN_SHELL;
 // dead loopback address (the only override checks.js honours).
 testEnv.AGENT_OS_UPDATE_CHECKS = "0";
 testEnv.AGENT_OS_TEST_NPM_REGISTRY = "http://127.0.0.1:9";
+// Agent OS's own data folder is a throwaway one for the whole run. Most tests set their own; one that forgets would
+// otherwise read and write the owner's real ~/.hermes-agent-os (it happened: a test switched the real start switch off).
+const throwawayHome = mkdtempSync(path.join(os.tmpdir(), "agent-os-test-home-"));
+// The older name, because it is the weaker one (store.js reads AGENT_OS_HOME first): a test that sets either name still wins.
+testEnv.HERMES_AGENT_OS_HOME = throwawayHome;
+delete testEnv.AGENT_OS_HOME;
+process.on("exit", () => rmSync(throwawayHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
 // Node 22 writes TAP when its output is not a terminal; Node 23 and later write
 // their "spec" format everywhere. A log (CI, a file, a test that reads the

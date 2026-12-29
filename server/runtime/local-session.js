@@ -294,7 +294,7 @@ export function localSessionGate(port) {
       next();
       return;
     }
-    if (req.method === "POST" && exactPath === "/api/session/claim") {
+    if (req.method === "POST" && (exactPath === "/api/session/claim" || exactPath === "/api/session/claim-open")) {
       next();
       return;
     }
@@ -311,6 +311,16 @@ export function localSessionGate(port) {
       message: "Open the Agent OS login link printed in the terminal (or restart the app)."
     });
   };
+}
+
+// "Is this request from the Agent OS window itself?" The launch token also lets a SCRIPT in (see hasSessionProof), so
+// for the few things only the window may do (a Yes on a handed task) the token header is ignored on purpose: only the
+// session cookie AND the page key count. Same compare rules as the gate, no second copy. `port` is a number or a getter.
+export function requestIsFromWindow(req, port) {
+  return hasSessionProof(
+    { cookieHeader: req.get("cookie") || "", tokenHeader: "", keyHeader: req.get(PAGE_KEY_HEADER) || "" },
+    cookieNameFor(resolvePort(port))
+  );
 }
 
 // Single-user localhost app: keyed on remote address, reset every minute.
@@ -381,4 +391,86 @@ function isLoopbackLike(host) {
 export function loginLine(port, bindHost) {
   const host = isLoopbackLike(bindHost) ? bindHost : "localhost";
   return `Agent OS is running. Open: http://${host}:${port}/?launch=${sessionToken}`;
+}
+
+// ---- the one-time page address of a server the plug-in started ----------------------------------------------------
+// The launch link above is never printed, logged, returned or passed to a program in that case. The page is opened with
+// "/open/<nonce>" instead: 32 random bytes, good for ONE use and for 60 seconds. It sets the normal session cookie and
+// sends the browser to "/". The cookie alone passes nothing (the page key is needed too, see hasSessionProof), and the
+// page key is handed over only against a second one-time ticket that the same answer sets as a cookie (60 seconds, one
+// use, path /api/session): the page then asks "claim-open" once and keeps the key like after a login claim.
+export const OPEN_NONCE_PATTERN = /^[a-f0-9]{64}$/;
+export const OPEN_TTL_MS = 60000;
+const MAX_OPEN_NONCES = 20;
+const openNonces = new Map(); // nonce -> expires at (ms)
+const openTickets = new Map(); // ticket -> expires at (ms)
+
+function prune(map, now) {
+  for (const [key, expires] of map) if (expires <= now) map.delete(key);
+}
+
+export function ticketCookieName(port) {
+  return `agent_os_open_${port}`;
+}
+
+// A new address path, "/open/<nonce>". Nothing else holds the nonce except the caller's browser opener.
+export function newOpenPath(now = Date.now()) {
+  prune(openNonces, now);
+  while (openNonces.size >= MAX_OPEN_NONCES) openNonces.delete(openNonces.keys().next().value);
+  const nonce = crypto.randomBytes(32).toString("hex");
+  openNonces.set(nonce, now + OPEN_TTL_MS);
+  return `/open/${nonce}`;
+}
+
+// True exactly once per nonce, and only within its 60 seconds.
+export function consumeOpenNonce(nonce, now = Date.now()) {
+  const expires = openNonces.get(nonce);
+  openNonces.delete(nonce);
+  return typeof expires === "number" && expires > now && OPEN_NONCE_PATTERN.test(nonce);
+}
+
+export function openAddressHandler(port) {
+  return (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const key = req.ip || req.socket?.remoteAddress || "local";
+    if (claimRateLimited(key) || !isLocalMode() || !consumeOpenNonce(String(req.params.nonce || ""))) {
+      recordClaimFailure(key);
+      res.status(404).end();
+      return;
+    }
+    const p = resolvePort(port);
+    const ticket = crypto.randomBytes(24).toString("hex");
+    prune(openTickets, Date.now());
+    openTickets.set(ticket, Date.now() + OPEN_TTL_MS);
+    res.setHeader("Set-Cookie", [
+      `${cookieNameFor(p)}=${encodeURIComponent(cookieSecret)}; HttpOnly; SameSite=Strict; Path=/`,
+      `${ticketCookieName(p)}=${ticket}; HttpOnly; SameSite=Strict; Path=/api/session; Max-Age=60`
+    ]);
+    res.redirect(302, "/");
+  };
+}
+
+// POST /api/session/claim-open: the page's one question after /open. Needs the ticket cookie, uses it up, answers the page key.
+export function claimOpenHandler(port) {
+  return (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const p = resolvePort(port);
+    const key = req.ip || req.socket?.remoteAddress || "local";
+    let ticket = "";
+    try {
+      ticket = parseCookieHeader(req.get("cookie") || "")[ticketCookieName(p)] || "";
+    } catch {
+      ticket = "";
+    }
+    const expires = openTickets.get(ticket);
+    openTickets.delete(ticket);
+    if (claimRateLimited(key) || !isLocalMode() || !ticket || !(expires > Date.now())) {
+      recordClaimFailure(key);
+      res.status(401).json({ error: "invalid_ticket" });
+      return;
+    }
+    // The ticket cookie is spent.
+    res.setHeader("Set-Cookie", `${ticketCookieName(p)}=; HttpOnly; SameSite=Strict; Path=/api/session; Max-Age=0`);
+    res.json({ ok: true, pageKey });
+  };
 }
